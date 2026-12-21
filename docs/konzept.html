@@ -436,7 +436,7 @@ footer{color:var(--mute);font-size:14px}
 │  ├─ blatt-plugin-host/    Registry; wasmtime folgt
 │  └─ blatt-app/            Fenster und UI mit Slint
 ├─ tools/render-spike/      Messwerkzeug für Renderer
-├─ spikes/                  GUI-Prototypen iced und Slint
+├─ spikes/                  Slint-Prototypen: Scrollen, Kacheln, Zoom
 ├─ corpus/                  Test-PDFs, nicht eingecheckt
 └─ Cargo.toml               Workspace</pre></div>
   </div>
@@ -600,7 +600,7 @@ world plugin {
   <h2>Fahrplan: erst messen, dann bauen</h2>
   <div class="steps">
     <div class="step"><small>erledigt, Dezember 2026</small><b>Spike</b><p>PDFium gegen hayro, iced gegen Slint – gemessen auf synthetischen und drei echten PDFs.</p><em>Vorläufig: hayro und Slint</em></div>
-    <div class="step"><small>als Nächstes</small><b>Spike, Teil 2</b><p>Darstellungstreue auf 50–100 echten PDFs, Slint mit Kacheln, Nachrendern und Zoom, Lizenz.</p><em>Technikentscheidung endgültig</em></div>
+    <div class="step"><small>läuft</small><b>Spike, Teil 2</b><p>Slint mit Kacheln, Nachrendern und Zoom: erledigt. Offen: Darstellungstreue auf 50–100 echten PDFs, Lizenz, Startzeit.</p><em>Technikentscheidung endgültig</em></div>
     <div class="step"><small>Version 0.1</small><b>Viewer</b><p>Lesen komplett: Kacheln, Cache, Suche, Gliederung, Miniaturen.</p><em>Alle Zielwerte erreicht</em></div>
     <div class="step"><small>Version 0.2</small><b>Bearbeiten</b><p>Befehle, Undo, Anmerkungen, Seiten, Formulare, inkrementelles Speichern.</p><em>Alltagstauglich</em></div>
     <div class="step"><small>Version 0.3</small><b>Interne API</b><p>Eigene Funktionen als eingebaute Erweiterungen umbauen, API als 0.x veröffentlichen.</p><em>API von innen erprobt</em></div>
@@ -629,8 +629,9 @@ world plugin {
     <li>Corpus mit 50–100 frei lizenzierten PDFs füllen: Scans, Formulare, Transparenz, eingebettete und fehlende Schriften, absichtlich kaputte Dateien.</li>
     <li>Darstellungstreue von hayro gegen PDFium per <code>render-spike diff</code> auf dem Corpus prüfen – danach den Renderer festlegen.</li>
     <li>Slints Lizenz gegen den aktuellen Text prüfen und die Oberfläche festlegen.</li>
-    <li>GUI-Spike, Teil 2: Slint mit 256-px-GPU-Kacheln, Nachrendern beim Scrollen und Zoom – halten die 120 Hz unter Last?</li>
-    <li>Seiten-Cache mit Speicherbudget und Startzeit: vorwärmen, Skia-Renderer messen.</li>
+    <li>Viewer-Kern als eigene Crate: Seitenlayout, Kachel-Cache mit Speicherbudget, Planer mit festem Vorausladefenster.</li>
+    <li>Text mit Positionen und Gliederung lesen – Grundlage für Suche, Markieren und die Gliederungsleiste.</li>
+    <li>Startzeit verkürzen (Fenster sofort, Slint-Renderer messen) und das Nachschärfen nach dem Zoom beschleunigen.</li>
   </ol>
 </div>
 </section>

@@ -23,7 +23,7 @@ Heute nutzt `blatt-app` nur `blatt-pdf`; die übrigen Crates kommen mit der Ober
 
 Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md).
 
-Unter [spikes/](spikes) liegen Wegwerf-Prototypen außerhalb des Workspace: `gui-iced` und `gui-slint` vergleichen die beiden GUI-Toolkits ([docs/spike-gui.md](docs/spike-gui.md)); das Programm `tiles` in `gui-slint` prüft Kacheln, Nachrendern und Zoom unter Last ([docs/spike-gui-2.md](docs/spike-gui-2.md)). Sie bauen getrennt, damit `cargo test --workspace` schnell bleibt.
+Unter [spikes/](spikes) liegen Wegwerf-Prototypen außerhalb des Workspace: `gui-slint` ist der Slint-Prototyp aus dem Toolkit-Vergleich ([docs/spike-gui.md](docs/spike-gui.md); der iced-Gegenpart ist nach der Entscheidung entfernt und liegt in der Git-Historie), das Programm `tiles` darin prüft Kacheln, Nachrendern und Zoom unter Last ([docs/spike-gui-2.md](docs/spike-gui-2.md)). Sie bauen getrennt, damit `cargo test --workspace` schnell bleibt.
 
 ## Entwickeln
 
@@ -71,9 +71,7 @@ Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro s
 
 ## Nächste Schritte
 
-1. Testkorpus sammeln.
-2. Renderer-Spike: PDFium (über `pdfium-render`) und hayro hinter `blatt_render::Renderer` messen.
-3. GUI-Spike: gekachelter Canvas in iced und Slint, Ziel 120 Hz beim Scrollen.
+Gewählt sind vorläufig hayro als Renderer und Slint als Oberfläche. Die Schritte bis zum Viewer 0.1 und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
 
 ## Lizenz
 
