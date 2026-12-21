@@ -1,25 +1,29 @@
-//! Renderer spike: measures how fast a backend opens and renders PDFs.
+//! Renderer spike: measures how fast a backend opens and renders PDFs, and
+//! how robustly it copes with broken ones.
 //!
 //! ```text
 //! render-spike gen <dir>
 //! render-spike run [--backend pdfium|hayro] [--raster-threads N] [--scale S] [--tile PX|page]
-//!                  [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
-//! render-spike diff <dir-a> <dir-b>
+//!                  [--pages N] [--out DIR] [--pdfium DIR] [--isolate] [--timeout SECS]
+//!                  <file-or-dir>...
+//! render-spike diff [--out DIR] [--report FILE] [--sources TSV] <dir-a> <dir-b>
 //! ```
 //!
 //! Build with `--release`; debug numbers are meaningless.
 
 mod diff;
+mod isolate;
 mod synth;
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::BufWriter;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use blatt_render::{
     CancelToken, DEFAULT_TILE_EDGE, Priority, Renderer, Tile, TileGrid, TileRequest,
@@ -27,22 +31,23 @@ use blatt_render::{
 use blatt_render_hayro::HayroRenderer;
 use blatt_render_pdfium::PdfiumRenderer;
 
+use isolate::{Outcome, Status};
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage:
   render-spike gen <dir>
   render-spike run [--backend pdfium|hayro] [--raster-threads N] [--scale S] [--tile PX|page]
-                   [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
-  render-spike diff <dir-a> <dir-b>";
+                   [--pages N] [--out DIR] [--pdfium DIR] [--isolate] [--timeout SECS]
+                   <file-or-dir>...
+  render-spike diff [--out DIR] [--report FILE] [--sources TSV] <dir-a> <dir-b>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("gen") if args.len() == 2 => synth::write_all(Path::new(&args[1])),
         Some("run") => Options::parse(&args[1..]).and_then(|o| run(&o)),
-        Some("diff") if args.len() == 3 => {
-            diff::compare_dirs(Path::new(&args[1]), Path::new(&args[2]))
-        }
+        Some("diff") => diff::Options::parse(&args[1..]).and_then(|o| diff::run(&o)),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -83,6 +88,11 @@ struct Options {
     pages: u32,
     out: PathBuf,
     pdfium: PathBuf,
+    /// Renders every file in its own child process, so crashes and hangs are counted, not fatal.
+    isolate: bool,
+    timeout: Duration,
+    /// Set in the child process that `--isolate` starts for one file.
+    child: bool,
     inputs: Vec<PathBuf>,
 }
 
@@ -99,6 +109,9 @@ impl Options {
             pdfium: std::env::var_os("BLATT_PDFIUM_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.pdfium")),
+            isolate: false,
+            timeout: Duration::from_secs(120),
+            child: false,
             inputs: Vec::new(),
         };
         let mut it = args.iter();
@@ -123,6 +136,9 @@ impl Options {
                 "--pages" => o.pages = value()?.parse()?,
                 "--out" => o.out = PathBuf::from(value()?),
                 "--pdfium" => o.pdfium = PathBuf::from(value()?),
+                "--isolate" => o.isolate = true,
+                "--timeout" => o.timeout = Duration::from_secs_f64(value()?.parse()?),
+                "--child" => o.child = true,
                 _ => o.inputs.push(PathBuf::from(arg)),
             }
         }
@@ -130,6 +146,34 @@ impl Options {
             return Err(USAGE.into());
         }
         Ok(o)
+    }
+
+    /// Returns the arguments a child process needs to render one file like this run.
+    fn child_args(&self) -> Vec<String> {
+        vec![
+            "run".into(),
+            "--child".into(),
+            "--backend".into(),
+            match self.backend {
+                Backend::Pdfium => "pdfium".into(),
+                Backend::Hayro => "hayro".into(),
+            },
+            "--raster-threads".into(),
+            self.raster_threads.to_string(),
+            "--scale".into(),
+            self.scale.to_string(),
+            "--tile".into(),
+            match self.tile {
+                TileEdge::Pixels(px) => px.to_string(),
+                TileEdge::WholePage => "page".into(),
+            },
+            "--pages".into(),
+            self.pages.to_string(),
+            "--out".into(),
+            self.out.to_string_lossy().into_owned(),
+            "--pdfium".into(),
+            self.pdfium.to_string_lossy().into_owned(),
+        ]
     }
 }
 
@@ -139,40 +183,126 @@ fn run(o: &Options) -> Result<()> {
         return Err("no PDF files found".into());
     }
     fs::create_dir_all(&o.out)?;
+    install_panic_recorder();
 
+    if o.child {
+        return with_backend(o, false, |r| {
+            isolate::child_main(r, &files[0], o);
+            Ok(())
+        });
+    }
+    if o.isolate {
+        return isolate::run_isolated(&files, o);
+    }
+    with_backend(o, true, |r| run_in_process(r, &files, o))
+}
+
+/// Constructs the chosen backend and hands it to `f`.
+fn with_backend(
+    o: &Options,
+    verbose: bool,
+    f: impl FnOnce(&dyn DynRenderer) -> Result<()>,
+) -> Result<()> {
     match o.backend {
         Backend::Pdfium => {
             let t = Instant::now();
             let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))?;
-            println!("PDFium loaded in {:.1} ms", ms(t));
-            run_with(&renderer, &files, o)
+            if verbose {
+                println!("PDFium loaded in {:.1} ms", ms(t));
+            }
+            f(&renderer)
         }
         Backend::Hayro => {
-            println!("hayro, {} raster threads", o.raster_threads);
-            run_with(
-                &HayroRenderer::with_raster_threads(o.raster_threads),
-                &files,
-                o,
-            )
+            if verbose {
+                println!("hayro, {} raster threads", o.raster_threads);
+            }
+            f(&HayroRenderer::with_raster_threads(o.raster_threads))
         }
     }
 }
 
-fn run_with<R: Renderer>(r: &R, files: &[PathBuf], o: &Options) -> Result<()> {
+/// Object-safe view of a [`Renderer`], so the run loop is not generic twice over.
+trait DynRenderer {
+    fn measure(&self, path: &Path, o: &Options) -> Result<Row>;
+}
+
+impl<R: Renderer> DynRenderer for R {
+    fn measure(&self, path: &Path, o: &Options) -> Result<Row> {
+        measure(self, path, o)
+    }
+}
+
+fn run_in_process(r: &dyn DynRenderer, files: &[PathBuf], o: &Options) -> Result<()> {
     println!("scale {}, tiles {}\n", o.scale, o.tile);
     let mut rows = Vec::new();
+    let mut statuses = Vec::new();
     for path in files {
-        match measure(r, path, o) {
-            Ok(row) => rows.push(row),
-            Err(e) => eprintln!("{}: {e}", path.display()),
+        let (row, status) = measure_guarded(r, path, o);
+        if status.outcome != Outcome::Ok {
+            eprintln!("{}: {} {}", status.name, status.outcome, status.message);
         }
+        rows.extend(row);
+        statuses.push(status);
     }
+    finish(&rows, &statuses, o)
+}
 
-    let table = render_table(&rows);
-    println!("{table}");
-    fs::write(o.out.join("results.md"), &table)?;
-    println!("page images and results.md in {}", o.out.display());
+/// Measures one file and turns errors and panics into a [`Status`] instead of aborting the run.
+fn measure_guarded(r: &dyn DynRenderer, path: &Path, o: &Options) -> (Option<Row>, Status) {
+    take_recorded_panic();
+    let name = file_name(path);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| r.measure(path, o)));
+    // A panic on a backend worker thread surfaces here as an ordinary error,
+    // so the recorder decides whether it was a panic.
+    let panicked = take_recorded_panic();
+    match (result, panicked) {
+        (Ok(Ok(row)), None) => {
+            let status = Status::from_row(&row);
+            (Some(row), status)
+        }
+        (Ok(Ok(row)), Some(msg)) => {
+            let status = Status::new(&name, Outcome::Panic, row.pages, msg);
+            (Some(row), status)
+        }
+        (Ok(Err(e)), None) => (None, Status::new(&name, Outcome::Error, 0, e.to_string())),
+        (_, Some(msg)) => (None, Status::new(&name, Outcome::Panic, 0, msg)),
+        (Err(_), None) => (
+            None,
+            Status::new(&name, Outcome::Panic, 0, "panic without message".into()),
+        ),
+    }
+}
+
+fn finish(rows: &[Row], statuses: &[Status], o: &Options) -> Result<()> {
+    let mut report = render_table(rows);
+    report.push('\n');
+    report.push_str(&isolate::render_statuses(statuses));
+    println!("{report}");
+    fs::write(o.out.join("results.md"), &report)?;
+    isolate::write_statuses(&o.out.join("status.tsv"), statuses)?;
+    println!(
+        "page images, results.md and status.tsv in {}",
+        o.out.display()
+    );
     Ok(())
+}
+
+static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+/// Records panic messages from any thread, so a panic inside a backend's
+/// worker thread is reported as a panic and not as a lost worker.
+fn install_panic_recorder() {
+    panic::set_hook(Box::new(|info| {
+        let msg = info.to_string().replace('\n', " ");
+        eprintln!("{msg}");
+        if let Ok(mut last) = LAST_PANIC.lock() {
+            last.get_or_insert(msg);
+        }
+    }));
+}
+
+fn take_recorded_panic() -> Option<String> {
+    LAST_PANIC.lock().ok().and_then(|mut last| last.take())
 }
 
 fn collect_pdfs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -193,6 +323,12 @@ fn collect_pdfs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn file_name(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(|| "?".into(), |s| s.to_string_lossy().into_owned())
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct Row {
     name: String,
     kb: usize,
@@ -207,13 +343,13 @@ struct Row {
     /// One-based page number and render time of the slowest page after the first.
     slowest_page: Option<(u32, f64)>,
     deep_tile: Option<f64>,
+    /// One-based page number and message of every page that failed after the first.
+    page_errors: Vec<(u32, String)>,
 }
 
 fn measure<R: Renderer>(r: &R, path: &Path, o: &Options) -> Result<Row> {
     let bytes: Arc<[u8]> = fs::read(path)?.into();
-    let name = path
-        .file_stem()
-        .map_or_else(|| "?".into(), |s| s.to_string_lossy().into_owned());
+    let name = file_name(path);
 
     let t = Instant::now();
     let blatt_open = blatt_pdf::Document::open(Arc::clone(&bytes))
@@ -229,48 +365,55 @@ fn measure<R: Renderer>(r: &R, path: &Path, o: &Options) -> Result<Row> {
     }
 
     let t = Instant::now();
-    let (image, times) = render_page(r, &doc, 0, o.scale, o.tile)?;
+    let (image, times) =
+        render_page(r, &doc, 0, o.scale, o.tile).map_err(|e| format!("page 1: {e}"))?;
     let first_page = open + ms(t);
     image.write_png(&o.out.join(format!("{name}-p1.png")))?;
 
+    // Later pages may fail on their own; that is recorded but does not hide
+    // the pages that did render, which still count for the comparison.
+    let mut page_errors = Vec::new();
     let mut next_times = Vec::new();
-    let mut slowest: Option<(u32, f64, Image)> = None;
+    let mut slowest: Option<(u32, f64)> = None;
     for page in 1..pages.min(o.pages.max(1)) {
         let t = Instant::now();
-        let (image, _) = render_page(r, &doc, page, o.scale, o.tile)?;
-        let took = ms(t);
-        next_times.push(took);
-        if slowest.as_ref().is_none_or(|(_, max, _)| took > *max) {
-            slowest = Some((page, took, image));
+        match render_page(r, &doc, page, o.scale, o.tile) {
+            Ok((image, _)) => {
+                let took = ms(t);
+                next_times.push(took);
+                if slowest.is_none_or(|(_, max)| took > max) {
+                    slowest = Some((page + 1, took));
+                }
+                image.write_png(&o.out.join(format!("{name}-p{}.png", page + 1)))?;
+            }
+            Err(e) => page_errors.push((page + 1, e.to_string())),
         }
     }
     let next_pages_avg =
         (!next_times.is_empty()).then(|| next_times.iter().sum::<f64>() / next_times.len() as f64);
-    let slowest_page = slowest
-        .map(|(page, took, image)| {
-            image.write_png(&o.out.join(format!("{name}-p{}.png", page + 1)))?;
-            Ok::<_, Box<dyn Error>>((page + 1, took))
-        })
-        .transpose()?;
 
     // A single tile from the middle of the document shows whether deep pages
     // cost more than early ones, which they should not with lazy loading.
-    let deep_tile = if pages > 2 {
+    let mut deep_tile = None;
+    if pages > 2 {
         let page = pages / 2;
-        let req = TileRequest {
-            page,
-            scale: o.scale,
-            edge: grid(r, &doc, page, o.scale, o.tile)?.edge,
-            col: 0,
-            row: 0,
-            priority: Priority::Visible,
-        };
         let t = Instant::now();
-        r.render_tile(&doc, &req, &CancelToken::new())?;
-        Some(ms(t))
-    } else {
-        None
-    };
+        let result = grid(r, &doc, page, o.scale, o.tile).and_then(|grid| {
+            let req = TileRequest {
+                page,
+                scale: o.scale,
+                edge: grid.edge,
+                col: 0,
+                row: 0,
+                priority: Priority::Visible,
+            };
+            Ok(r.render_tile(&doc, &req, &CancelToken::new())?)
+        });
+        match result {
+            Ok(_) => deep_tile = Some(ms(t)),
+            Err(e) => page_errors.push((page + 1, e.to_string())),
+        }
+    }
 
     Ok(Row {
         name,
@@ -283,8 +426,9 @@ fn measure<R: Renderer>(r: &R, path: &Path, o: &Options) -> Result<Row> {
         tile_avg: times.iter().sum::<f64>() / times.len().max(1) as f64,
         tile_max: times.iter().copied().fold(0.0, f64::max),
         next_pages_avg,
-        slowest_page,
+        slowest_page: slowest,
         deep_tile,
+        page_errors,
     })
 }
 
@@ -361,13 +505,28 @@ impl Image {
     }
 
     fn write_png(&self, path: &Path) -> Result<()> {
-        let mut encoder =
-            png::Encoder::new(BufWriter::new(File::create(path)?), self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&self.rgba)?;
-        Ok(())
+        write_png(
+            path,
+            self.width,
+            self.height,
+            png::ColorType::Rgba,
+            &self.rgba,
+        )
     }
+}
+
+fn write_png(
+    path: &Path,
+    width: u32,
+    height: u32,
+    color: png::ColorType,
+    data: &[u8],
+) -> Result<()> {
+    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(data)?;
+    Ok(())
 }
 
 fn ms(since: Instant) -> f64 {
@@ -377,7 +536,7 @@ fn ms(since: Instant) -> f64 {
 fn render_table(rows: &[Row]) -> String {
     let opt = |v: Option<f64>| v.map_or_else(|| "–".into(), |v| format!("{v:.1}"));
     let mut s = String::from(
-        "| File | KB | Pages | blatt-pdf open | PDFium open | First page | Tiles | Tile avg | Tile max | Next pages avg | Slowest page | Deep tile |\n\
+        "| File | KB | Pages | blatt-pdf open | Backend open | First page | Tiles | Tile avg | Tile max | Next pages avg | Slowest page | Deep tile |\n\
          |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for r in rows {
@@ -399,6 +558,6 @@ fn render_table(rows: &[Row]) -> String {
             opt(r.deep_tile),
         );
     }
-    s.push_str("\nAll times in ms. First page = PDFium open + all tiles of page 1.\n");
+    s.push_str("\nAll times in ms. First page = backend open + all tiles of page 1.\n");
     s
 }
