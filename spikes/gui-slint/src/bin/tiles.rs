@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! tiles [--bench] [--workers N] [--raster-threads N] [--render-edge PX]
-//!       [--gpu-edge PX] [--budget-mb MB] [--speed PX_PER_S] [--hz HZ] [--snapshot DIR] [FILE]
+//!       [--gpu-edge PX] [--budget-mb MB] [--prefetch fixed|motion] [--lookahead-s S]
+//!       [--speed PX_PER_S] [--hz HZ] [--snapshot DIR] [FILE]
 //! ```
 
 #[path = "../../../shared/spike.rs"]
@@ -75,6 +76,18 @@ slint::slint! {
 const ZOOMS: [f32; 8] = [0.75, 1.0, 1.25, 1.5, 1.875, 2.344, 2.93, 3.66];
 const START_ZOOM: usize = 3;
 const MARGIN: f32 = 16.0;
+/// Below this speed (physical px/s) the view counts as resting and prefetches evenly.
+const MOVING: f32 = 200.0;
+/// Time constant of the velocity smoothing, in seconds.
+const VELOCITY_TAU: f32 = 0.1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Prefetch {
+    /// One viewport above and below, ordered by distance to the center.
+    Fixed,
+    /// Extends ahead in scroll direction by the distance covered within the lookahead time.
+    Motion,
+}
 
 struct Opts {
     file: PathBuf,
@@ -84,6 +97,9 @@ struct Opts {
     render_edge: u32,
     gpu_edge: u32,
     budget: usize,
+    prefetch: Prefetch,
+    /// How far ahead to prefetch while scrolling, as time at the current speed.
+    lookahead: f32,
     speed: f32,
     hz: f64,
     /// Saves window images at fixed points of the benchmark; distorts the timings.
@@ -101,6 +117,9 @@ impl Opts {
             render_edge: 1024,
             gpu_edge: 256,
             budget: 256 << 20,
+            // Measured: motion-aware prefetch never filled a gap the fixed one left, but cost 25 % more renders.
+            prefetch: Prefetch::Fixed,
+            lookahead: 0.6,
             speed: 3000.0,
             hz: 120.0,
             snapshot: None,
@@ -119,6 +138,14 @@ impl Opts {
                 "--speed" => o.speed = num(value()?)? as f32,
                 "--hz" => o.hz = num(value()?)?,
                 "--snapshot" => o.snapshot = Some(PathBuf::from(value()?)),
+                "--prefetch" => {
+                    o.prefetch = match value()?.as_str() {
+                        "fixed" => Prefetch::Fixed,
+                        "motion" => Prefetch::Motion,
+                        other => return Err(format!("unknown prefetch mode {other}")),
+                    }
+                }
+                "--lookahead-s" => o.lookahead = num(value()?)? as f32,
                 _ => o.file = PathBuf::from(arg),
             }
         }
@@ -210,7 +237,11 @@ struct Phase {
     continuous: bool,
     stats: spike::FrameStats,
     frames: usize,
+    /// Frames before the view was first complete in this phase, e.g. after a zoom change.
+    startup: usize,
+    /// Frames with a missing visible tile after that: the prefetch fell behind.
     incomplete: usize,
+    settled: bool,
 }
 
 enum Step {
@@ -218,6 +249,7 @@ enum Step {
     ScrollCold { start: Instant, y0: f32 },
     Zoom { start: Instant, applied: usize },
     ScrollZoomed { start: Instant, y0: f32 },
+    ScrollFast { start: Instant, y0: f32 },
     Finished,
 }
 
@@ -250,6 +282,10 @@ struct State {
     step: Option<Step>,
     status: String,
     snapped: HashSet<&'static str>,
+    /// Smoothed scroll speed in physical px/s, positive downwards.
+    velocity: f32,
+    last_motion: Option<(Instant, f32)>,
+    direction: i8,
 }
 
 thread_local! {
@@ -343,6 +379,9 @@ fn main() {
         step: bench.then_some(Step::Warmup),
         status: String::new(),
         snapped: HashSet::new(),
+        velocity: 0.0,
+        last_motion: None,
+        direction: 0,
     }));
     state.borrow_mut().relayout(&ui);
     STATE.with(|s| *s.borrow_mut() = Some(state));
@@ -484,8 +523,11 @@ impl State {
     fn update_wanted(&mut self) {
         let (vx, vy, vw, vh) = self.view;
         let (cx, cy) = (vx + vw / 2.0, vy + vh / 2.0);
-        // One viewport of prefetch above and below.
-        let (top, bottom) = (vy - vh, vy + 2.0 * vh);
+        let (top, bottom) = match self.direction {
+            1 => (vy - 0.5 * vh, vy + vh + self.ahead(vh)),
+            -1 => (vy - self.ahead(vh), vy + vh + 0.5 * vh),
+            _ => (vy - vh, vy + 2.0 * vh),
+        };
         let (scale, edge) = (self.scale(), self.opts.render_edge);
         let mut jobs = Vec::new();
         self.visible.clear();
@@ -515,7 +557,14 @@ impl State {
                     if self.cache.contains_key(&key) {
                         continue;
                     }
-                    let dist = (x + w / 2.0 - cx).hypot(y + h / 2.0 - cy);
+                    // Ahead tiles in scroll direction come first, nearest to the leading edge first.
+                    let (class, dist) = match (visible, self.direction) {
+                        (true, _) => (0, (x + w / 2.0 - cx).hypot(y + h / 2.0 - cy)),
+                        (false, 1) if y >= vy + vh => (1, y - (vy + vh)),
+                        (false, -1) if y + h <= vy => (1, vy - (y + h)),
+                        (false, 0) => (1, (x + w / 2.0 - cx).hypot(y + h / 2.0 - cy)),
+                        _ => (2, (x + w / 2.0 - cx).hypot(y + h / 2.0 - cy)),
+                    };
                     let req = TileRequest {
                         page: page as u32,
                         scale,
@@ -528,12 +577,38 @@ impl State {
                             Priority::Neighbor
                         },
                     };
-                    jobs.push((!visible, dist, Job { key, req }));
+                    jobs.push((class, dist, Job { key, req }));
                 }
             }
         }
         jobs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         self.queue.replace(jobs.into_iter().map(|j| j.2).collect());
+    }
+
+    fn ahead(&self, vh: f32) -> f32 {
+        (vh + self.velocity.abs() * self.opts.lookahead).min(4.0 * vh)
+    }
+
+    /// Updates the smoothed velocity; returns `true` when the direction class changed.
+    fn track_motion(&mut self, now: Instant) -> bool {
+        let y = self.view.1;
+        if let Some((t0, y0)) = self.last_motion {
+            let dt = now.duration_since(t0).as_secs_f32();
+            if dt > 0.0 {
+                let alpha = 1.0 - (-dt / VELOCITY_TAU).exp();
+                self.velocity += alpha * ((y - y0) / dt - self.velocity);
+            }
+        }
+        self.last_motion = Some((now, y));
+        let direction = match self.opts.prefetch {
+            Prefetch::Fixed => 0,
+            Prefetch::Motion if self.velocity > MOVING => 1,
+            Prefetch::Motion if self.velocity < -MOVING => -1,
+            Prefetch::Motion => 0,
+        };
+        let changed = direction != self.direction;
+        self.direction = direction;
+        changed
     }
 
     fn covered(&self) -> bool {
@@ -644,7 +719,10 @@ impl State {
         if let Some(phase) = self.phases.last_mut() {
             phase.stats.record(now);
             phase.frames += 1;
-            if !covered {
+            phase.settled |= covered;
+            if !phase.settled {
+                phase.startup += 1;
+            } else if !covered {
                 phase.incomplete += 1;
             }
         }
@@ -677,8 +755,9 @@ impl State {
             ui.get_view_width() * d,
             ui.get_view_height() * d,
         );
-        if view != self.view {
-            self.view = view;
+        let moved = view != self.view;
+        self.view = view;
+        if self.track_motion(now) || moved {
             self.update_wanted();
         }
         self.drive_bench(now, ui);
@@ -696,10 +775,11 @@ impl State {
         }
     }
 
-    fn scroll_to(&mut self, ui: &MainWindow, y: f32) {
+    fn scroll_to(&mut self, ui: &MainWindow, now: Instant, y: f32) {
         let y = y.clamp(0.0, (self.doc_h - self.view.3).max(0.0));
         ui.set_view_y(-y / self.dpr);
         self.view.1 = y;
+        self.track_motion(now);
         self.update_wanted();
     }
 
@@ -718,7 +798,7 @@ impl State {
             Step::ScrollCold { start, y0 } => {
                 let t = now.duration_since(start).as_secs_f32();
                 if t < 5.0 {
-                    self.scroll_to(ui, y0 + speed * t);
+                    self.scroll_to(ui, now, y0 + speed * t);
                     if t >= 2.5 {
                         self.snap(ui, "2-scrolling");
                     }
@@ -764,10 +844,24 @@ impl State {
             Step::ScrollZoomed { start, y0 } => {
                 let t = now.duration_since(start).as_secs_f32();
                 if t < 4.0 {
-                    self.scroll_to(ui, y0 + speed * t);
+                    self.scroll_to(ui, now, y0 + speed * t);
                     Step::ScrollZoomed { start, y0 }
                 } else {
                     self.snap(ui, "5-scroll-zoomed");
+                    self.set_zoom(ui, START_ZOOM);
+                    self.begin("fast scroll at 150 %", true);
+                    Step::ScrollFast {
+                        start: now,
+                        y0: self.view.1,
+                    }
+                }
+            }
+            Step::ScrollFast { start, y0 } => {
+                let t = now.duration_since(start).as_secs_f32();
+                if t < 2.5 {
+                    self.scroll_to(ui, now, y0 + 2.0 * speed * t);
+                    Step::ScrollFast { start, y0 }
+                } else {
                     self.report();
                     let _ = slint::quit_event_loop();
                     Step::Finished
@@ -797,20 +891,23 @@ impl State {
     fn report(&self) {
         let hz = self.opts.hz;
         println!(
-            "display scale {:.2}, tiles rendered at device resolution",
-            self.dpr
+            "display scale {:.2}, tiles rendered at device resolution, prefetch {:?} (lookahead {} s), {} workers",
+            self.dpr, self.opts.prefetch, self.opts.lookahead, self.opts.workers
         );
         for p in self.phases.iter().filter(|p| !p.continuous) {
             println!(
                 "{}: {} frames, incomplete {}",
-                p.name, p.frames, p.incomplete
+                p.name,
+                p.frames,
+                p.startup + p.incomplete
             );
         }
         for p in self.phases.iter().filter(|p| p.continuous) {
             println!(
-                "{}: {} | incomplete {} of {} frames ({:.1} %)",
+                "{}: {} | startup {} frames | incomplete {} of {} frames ({:.1} %)",
                 p.name,
                 p.stats.report(hz),
+                p.startup,
                 p.incomplete,
                 p.frames,
                 p.incomplete as f64 * 100.0 / p.frames.max(1) as f64
