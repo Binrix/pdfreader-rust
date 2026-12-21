@@ -1,0 +1,13 @@
+[package]
+name = "blatt-view"
+description = "GUI-independent viewer core: page layout, tile cache, render planning and fallback tiles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+blatt-render.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,202 @@
+//! Tile cache with a memory budget.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::gpu::{GpuTile, RenderKey};
+
+/// How strongly the planner needs a cached tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retention {
+    /// On screen, as a sharp tile or as a fallback; never evicted.
+    Protected,
+    /// In the prefetch window; the value is its rank in the plan, 0 first.
+    Prefetch(usize),
+    /// Not needed right now.
+    Idle,
+}
+
+struct Entry {
+    tiles: Vec<Arc<GpuTile>>,
+    bytes: usize,
+    last_used: u64,
+    // Breaks ties between entries used in the same tick, so eviction is deterministic.
+    seq: u64,
+}
+
+/// Rendered tiles by render key, with eviction against a byte budget.
+pub(crate) struct TileCache {
+    entries: HashMap<RenderKey, Entry>,
+    bytes: usize,
+    budget: usize,
+    seq: u64,
+    evicted: Vec<u64>,
+}
+
+impl TileCache {
+    pub(crate) fn new(budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            budget,
+            seq: 0,
+            evicted: Vec::new(),
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn set_budget(&mut self, budget: usize) {
+        self.budget = budget;
+    }
+
+    pub(crate) fn contains(&self, key: &RenderKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub(crate) fn tiles(&self, key: &RenderKey) -> Option<&[Arc<GpuTile>]> {
+        self.entries.get(key).map(|e| e.tiles.as_slice())
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&RenderKey, &[Arc<GpuTile>])> {
+        self.entries.iter().map(|(k, e)| (k, e.tiles.as_slice()))
+    }
+
+    /// Marks `key` as used at `clock`.
+    pub(crate) fn touch(&mut self, key: &RenderKey, clock: u64) {
+        if let Some(e) = self.entries.get_mut(key) {
+            e.last_used = e.last_used.max(clock);
+        }
+    }
+
+    pub(crate) fn insert(&mut self, key: RenderKey, tiles: Vec<Arc<GpuTile>>, clock: u64) {
+        let bytes = tiles.iter().map(|t| t.rgba.len()).sum();
+        self.seq += 1;
+        let entry = Entry {
+            tiles,
+            bytes,
+            last_used: clock,
+            seq: self.seq,
+        };
+        self.bytes += bytes;
+        if let Some(old) = self.entries.insert(key, entry) {
+            self.forget(old);
+        }
+    }
+
+    /// Evicts until the budget holds or only protected tiles are left.
+    ///
+    /// Idle tiles go first, least recently used first; then prefetch tiles,
+    /// last in the plan first. Returns the number of evicted render tiles.
+    pub(crate) fn evict(&mut self, retention: impl Fn(&RenderKey) -> Retention) -> usize {
+        let mut count = 0;
+        while self.bytes > self.budget {
+            let victim = self
+                .entries
+                .iter()
+                .filter_map(|(k, e)| match retention(k) {
+                    Retention::Protected => None,
+                    Retention::Idle => Some(((0u8, e.last_used, e.seq), *k)),
+                    Retention::Prefetch(rank) => Some(((1u8, u64::MAX - rank as u64, e.seq), *k)),
+                })
+                .min_by_key(|(order, _)| *order)
+                .map(|(_, k)| k);
+            let Some(key) = victim else { break };
+            if let Some(old) = self.entries.remove(&key) {
+                self.forget(old);
+            }
+            count += 1;
+        }
+        count
+    }
+
+    /// Returns the ids of GPU tiles dropped since the last call.
+    pub(crate) fn drain_evicted(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.evicted)
+    }
+
+    fn forget(&mut self, entry: Entry) {
+        self.bytes -= entry.bytes;
+        self.evicted.extend(entry.tiles.iter().map(|t| t.id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(col: u32) -> RenderKey {
+        RenderKey::new(0, 1.0, 16, col, 0)
+    }
+
+    fn tiles(id: u64, bytes: usize) -> Vec<Arc<GpuTile>> {
+        vec![Arc::new(GpuTile {
+            id,
+            page: 0,
+            scale: 1.0,
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            rgba: vec![0; bytes],
+        })]
+    }
+
+    fn filled(n: u32) -> TileCache {
+        let mut c = TileCache::new(usize::MAX);
+        for col in 0..n {
+            c.insert(key(col), tiles(u64::from(col), 100), u64::from(col));
+        }
+        c
+    }
+
+    #[test]
+    fn idle_tiles_go_least_recently_used_first() {
+        let mut c = filled(4);
+        c.touch(&key(0), 10);
+        c.set_budget(200);
+        assert_eq!(c.evict(|_| Retention::Idle), 2);
+        assert!(c.contains(&key(0)) && c.contains(&key(3)));
+        assert_eq!(c.drain_evicted(), [1, 2]);
+        assert!(c.drain_evicted().is_empty());
+    }
+
+    #[test]
+    fn prefetch_tiles_go_after_idle_ones_farthest_first() {
+        let mut c = filled(4);
+        c.set_budget(100);
+        let retention = |k: &RenderKey| match k.col {
+            0 => Retention::Protected,
+            1 => Retention::Prefetch(0),
+            2 => Retention::Prefetch(1),
+            _ => Retention::Idle,
+        };
+        assert_eq!(c.evict(retention), 3);
+        let mut gone = c.drain_evicted();
+        gone.sort();
+        assert_eq!(gone, [1, 2, 3]);
+        assert!(c.contains(&key(0)));
+    }
+
+    #[test]
+    fn protected_tiles_may_exceed_the_budget() {
+        let mut c = filled(3);
+        c.set_budget(0);
+        assert_eq!(c.evict(|_| Retention::Protected), 0);
+        assert_eq!(c.bytes(), 300);
+    }
+
+    #[test]
+    fn replacing_an_entry_keeps_the_byte_count() {
+        let mut c = filled(1);
+        c.insert(key(0), tiles(9, 40), 5);
+        assert_eq!((c.bytes(), c.len()), (40, 1));
+        assert_eq!(c.drain_evicted(), [0]);
+    }
+}

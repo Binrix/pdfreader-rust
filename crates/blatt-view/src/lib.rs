@@ -1,0 +1,59 @@
+//! Viewer core of Blatt, independent of any GUI toolkit.
+//!
+//! A [`Viewer`] lays pages out one below the other, decides which tiles a
+//! viewport needs, keeps rendered tiles in a cache with a memory budget and
+//! tells the GUI what to draw, including stand-ins from other zoom levels
+//! while sharp tiles are still missing. It owns no threads and never blocks;
+//! the GUI moves [`Job`]s to render threads, for example through a
+//! [`JobQueue`] and [`run_worker`].
+//!
+//! All coordinates are device pixels in document space: the stack of pages
+//! starts at (0, 0) and the viewport is a window into it. Rendering happens
+//! at zoom × device scale, so text stays sharp on scaled displays.
+//!
+//! Render calls cover [`Config::render_edge`] pixels (1024 by default) and
+//! are cut into GPU tiles of [`Config::gpu_edge`] pixels (256).
+//!
+//! # Examples
+//!
+//! ```
+//! use blatt_render::{Size, Tile, TileGrid};
+//! use blatt_view::{Config, Outcome, Rect, Viewer};
+//!
+//! let a4 = Size { width: 595.0, height: 842.0 };
+//! let mut viewer = Viewer::new(vec![a4; 3], Config::default());
+//! let plan = viewer.set_viewport(Rect::new(0.0, 0.0, 800.0, 600.0));
+//!
+//! // A real GUI sends the jobs to render threads; here they are "rendered" white.
+//! for job in &plan.jobs {
+//!     let r = &job.request;
+//!     let grid = TileGrid::with_edge(a4, r.scale, r.edge);
+//!     let (width, height) = grid.tile_size(r.col, r.row);
+//!     let tile = Tile {
+//!         page: r.page, scale: r.scale, edge: r.edge, col: r.col, row: r.row,
+//!         width, height, rgba: vec![255; (width * height * 4) as usize],
+//!     };
+//!     viewer.finish(job, Outcome::Rendered(tile));
+//! }
+//!
+//! let frame = viewer.frame();
+//! assert!(frame.complete);
+//! assert!(frame.tiles.iter().all(|d| d.sharp));
+//! ```
+
+mod cache;
+mod geom;
+mod gpu;
+mod layout;
+mod plan;
+mod queue;
+mod viewer;
+
+pub use geom::{Point, Rect};
+pub use gpu::{GpuTile, RenderKey};
+pub use layout::{Layout, PagePoint, PageSlot};
+pub use queue::{JobQueue, run_worker};
+pub use viewer::{
+    Config, Drawable, Frame, Job, MAX_DEVICE_SCALE, MAX_ZOOM, MIN_DEVICE_SCALE, MIN_ZOOM, Outcome,
+    Plan, Viewer,
+};
