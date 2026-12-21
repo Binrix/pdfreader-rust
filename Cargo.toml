@@ -18,6 +18,8 @@ blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
 blatt-render-hayro = { path = "crates/blatt-render-hayro" }
 blatt-api = { path = "crates/blatt-api" }
 hayro = "0.10.0"
+# Same version hayro uses; text extraction needs the interpreter, not the rasterizer.
+hayro-interpret = "0.10.0"
 # Same version hayro uses; the extra feature lets one page rasterize on several threads.
 vello_cpu = { version = "0.4.0", default-features = false, features = ["multithreading"] }
 # Pinned to the PDFium API that tools/fetch-pdfium.ps1 downloads.

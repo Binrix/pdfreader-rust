@@ -1,0 +1,211 @@
+//! An open document for reading text and navigation.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::{ControlFlow, Range};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, OnceLock};
+
+use hayro_interpret::hayro_syntax::Pdf;
+use hayro_interpret::hayro_syntax::object::ObjRef;
+use hayro_interpret::kurbo::Rect as KurboRect;
+use hayro_interpret::{
+    Context, InterpreterCache, InterpreterSettings, RenderContent, interpret_page,
+};
+
+use crate::extract::Collector;
+use crate::layout::PageText;
+use crate::nav::{Destination, Link, NamedDests, Nav, OutlineItem, page_transform};
+use crate::search::{SearchMatch, SearchQuery};
+use crate::Error;
+
+/// A PDF opened for reading text, outline, labels and links.
+///
+/// It is `Send` and `Sync`: pages can be extracted on several threads at once.
+/// Parsing is independent of any renderer, so a document shown by the render
+/// backend is opened here a second time from the same shared bytes.
+pub struct TextDocument {
+    pdf: Pdf,
+    page_index: HashMap<ObjRef, usize>,
+    names: OnceLock<NamedDests>,
+}
+
+impl fmt::Debug for TextDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextDocument")
+            .field("pages", &self.page_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextDocument {
+    /// Parses the document's structure; page contents are read on demand.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Load`] if hayro cannot parse or decrypt the file.
+    pub fn open(data: Arc<[u8]>) -> Result<Self, Error> {
+        // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
+        let pdf = catch_unwind(|| Pdf::new(Arc::new(data)))
+            .map_err(|_| Error::Load("parser panicked".into()))?
+            .map_err(|e| Error::Load(e.to_string()))?;
+        let page_index = pdf
+            .pages()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, page)| Some((ObjRef::from(page.raw().obj_id()?), i)))
+            .collect();
+        Ok(Self {
+            pdf,
+            page_index,
+            names: OnceLock::new(),
+        })
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pdf.pages().len()
+    }
+
+    /// Extracts the text of one page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PageOutOfRange`] for a bad index and [`Error::Interpret`]
+    /// if hayro panics on the page.
+    pub fn page_text(&self, page: usize) -> Result<PageText, Error> {
+        self.extract(page, &InterpreterCache::new())
+    }
+
+    /// Extracts the text of `pages` in order and hands each result to `f`,
+    /// which can stop early by returning [`ControlFlow::Break`].
+    ///
+    /// Faster than calling [`page_text`](Self::page_text) per page, because
+    /// fonts are parsed once for all pages.
+    pub fn for_each_page_text(
+        &self,
+        pages: Range<usize>,
+        mut f: impl FnMut(usize, Result<PageText, Error>) -> ControlFlow<()>,
+    ) {
+        let mut cache = InterpreterCache::new();
+        for page in pages {
+            let result = self.extract(page, &cache);
+            if matches!(result, Err(Error::Interpret { .. })) {
+                // A panic may have left half-built entries behind.
+                cache = InterpreterCache::new();
+            }
+            if f(page, result).is_break() {
+                break;
+            }
+        }
+    }
+
+    /// Searches all pages and returns the matches with their page index.
+    ///
+    /// Pages that cannot be read are skipped. Meant for small documents and
+    /// tests; a viewer should search page by page with
+    /// [`for_each_page_text`](Self::for_each_page_text) so it can cancel.
+    pub fn find_all(&self, query: &SearchQuery) -> Vec<(usize, SearchMatch)> {
+        let mut out = Vec::new();
+        self.for_each_page_text(0..self.page_count(), |page, text| {
+            if let Ok(text) = text {
+                out.extend(text.find(query).into_iter().map(|m| (page, m)));
+            }
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
+    /// Returns the outline (bookmarks); empty if the document has none.
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        self.nav().outline()
+    }
+
+    /// Returns the label of every page, or `None` if the document defines none
+    /// and the viewer should show plain page numbers.
+    pub fn page_labels(&self) -> Option<Vec<String>> {
+        self.nav().page_labels()
+    }
+
+    /// Returns the link annotations of a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PageOutOfRange`] for a bad index.
+    pub fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
+        self.check_page(page)?;
+        Ok(self.nav().links(page))
+    }
+
+    /// Resolves a named destination, as used in `file.pdf#nameddest=…` links.
+    pub fn named_destination(&self, name: &str) -> Option<Destination> {
+        self.named_dests().get(name.as_bytes()).cloned()
+    }
+
+    fn named_dests(&self) -> &NamedDests {
+        self.names.get_or_init(|| {
+            Nav {
+                names: None,
+                ..self.nav_parts()
+            }
+            .named_dests()
+        })
+    }
+
+    fn nav(&self) -> Nav<'_, '_> {
+        Nav {
+            names: Some(self.named_dests()),
+            ..self.nav_parts()
+        }
+    }
+
+    fn nav_parts(&self) -> Nav<'_, '_> {
+        Nav {
+            xref: self.pdf.xref(),
+            pages: self.pdf.pages(),
+            page_index: &self.page_index,
+            names: None,
+        }
+    }
+
+    fn check_page(&self, page: usize) -> Result<(), Error> {
+        let count = self.page_count();
+        if page < count {
+            Ok(())
+        } else {
+            Err(Error::PageOutOfRange { page, count })
+        }
+    }
+
+    fn extract<'a>(&'a self, page: usize, cache: &InterpreterCache<'a>) -> Result<PageText, Error> {
+        self.check_page(page)?;
+        let p = &self.pdf.pages()[page];
+        let (width, height) = p.render_dimensions();
+        let (chars, runs) = catch_unwind(AssertUnwindSafe(|| {
+            let settings = InterpreterSettings {
+                // Annotation appearances are form fields and stamps, not page text.
+                render_content: RenderContent::PAGE,
+                ..Default::default()
+            };
+            let bbox = KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height));
+            let mut ctx = Context::new(page_transform(p), bbox, cache, p.xref(), settings);
+            let mut collector = Collector::default();
+            interpret_page(p, &mut ctx, &mut collector);
+            (collector.chars, collector.runs)
+        }))
+        .map_err(|_| Error::Interpret { page })?;
+        Ok(PageText::new(width, height, chars, runs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_can_move_between_threads() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<TextDocument>();
+        assert_send_sync::<PageText>();
+        assert_send_sync::<OutlineItem>();
+    }
+}
