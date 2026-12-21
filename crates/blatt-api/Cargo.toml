@@ -1,0 +1,10 @@
+[package]
+name = "blatt-api"
+description = "Extension API: the only door between core and extensions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

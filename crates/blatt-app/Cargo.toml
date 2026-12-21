@@ -1,0 +1,17 @@
+[package]
+name = "blatt-app"
+description = "The application. A small CLI until the GUI spike."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "blatt"
+path = "src/main.rs"
+
+[dependencies]
+blatt-pdf.workspace = true
+
+[lints]
+workspace = true

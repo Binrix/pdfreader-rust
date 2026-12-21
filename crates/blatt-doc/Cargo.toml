@@ -1,0 +1,10 @@
+[package]
+name = "blatt-doc"
+description = "Document state: edits as commands, undo/redo, opt-in change log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

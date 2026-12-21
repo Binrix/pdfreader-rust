@@ -1,0 +1,10 @@
+[package]
+name = "blatt-pdf"
+description = "PDF core: lazy parser, object model, writer. No UI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

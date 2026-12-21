@@ -1,0 +1,13 @@
+[package]
+name = "blatt-plugin-host"
+description = "Installs extensions, checks API versions, dispatches commands and events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+blatt-api.workspace = true
+
+[lints]
+workspace = true

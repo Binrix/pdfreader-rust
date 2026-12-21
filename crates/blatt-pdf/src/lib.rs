@@ -1,0 +1,240 @@
+//! PDF core of Blatt.
+//!
+//! Opening a file is lazy: only the header and the trailing `startxref` are
+//! read, so opening takes the same time for 5 pages as for 5,000. Everything
+//! else is parsed on demand.
+//!
+//! The crate has no UI dependencies and runs headless (CLI, tests, fuzzing).
+
+use std::fmt;
+use std::sync::Arc;
+
+// ISO 32000 lets the header start anywhere in the first 1024 bytes and
+// requires `startxref`/`%%EOF` within the last 1024 bytes.
+const HEADER_WINDOW: usize = 1024;
+const TAIL_WINDOW: usize = 1024;
+const STARTXREF: &[u8] = b"startxref";
+
+/// PDF version declared in the file header, such as 1.7 or 2.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version {
+    pub major: u8,
+    pub minor: u8,
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// Error returned by [`Document::open`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// No `%PDF-` marker within the first 1024 bytes.
+    NotAPdf,
+    /// The `%PDF-` marker is not followed by a `major.minor` version.
+    BadVersion,
+    /// No `startxref` keyword within the last 1024 bytes.
+    MissingStartXref,
+    /// The `startxref` offset is missing or points past the end of the file.
+    BadStartXref,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAPdf => "not a PDF file (missing %PDF- header)",
+            Self::BadVersion => "unreadable PDF version in header",
+            Self::MissingStartXref => "missing startxref at end of file",
+            Self::BadStartXref => "startxref points to an invalid offset",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// An opened PDF file.
+///
+/// The bytes are held in an [`Arc`] so that renderer and parser can share
+/// them without copying.
+#[derive(Debug, Clone)]
+pub struct Document {
+    data: Arc<[u8]>,
+    header_offset: usize,
+    version: Version,
+    startxref: usize,
+}
+
+impl Document {
+    /// Opens a PDF from its bytes, reading only the header and the trailer offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotAPdf`] or [`Error::BadVersion`] if the header is
+    /// missing or malformed, and [`Error::MissingStartXref`] or
+    /// [`Error::BadStartXref`] if the cross-reference offset cannot be found.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let pdf = b"%PDF-1.7\nxref\ntrailer\n<<>>\nstartxref\n9\n%%EOF\n";
+    /// let doc = blatt_pdf::Document::open(pdf.to_vec())?;
+    /// assert_eq!(doc.version().to_string(), "1.7");
+    /// assert_eq!(doc.startxref(), 9);
+    /// # Ok::<(), blatt_pdf::Error>(())
+    /// ```
+    pub fn open(data: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
+        let data = data.into();
+        let (header_offset, version) = parse_header(&data)?;
+        let startxref = parse_startxref(&data)?;
+        Ok(Self {
+            data,
+            header_offset,
+            version,
+            startxref,
+        })
+    }
+
+    /// Returns the version declared in the header.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Returns the byte offset of the most recent cross-reference section.
+    pub fn startxref(&self) -> usize {
+        self.startxref
+    }
+
+    /// Returns the number of bytes before `%PDF-`.
+    ///
+    /// Non-zero for files with leading garbage, which some producers emit.
+    pub fn header_offset(&self) -> usize {
+        self.header_offset
+    }
+
+    /// Returns the raw bytes of the file.
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+fn is_pdf_whitespace(b: u8) -> bool {
+    matches!(b, b'\0' | b'\t' | b'\n' | b'\x0C' | b'\r' | b' ')
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+fn parse_header(data: &[u8]) -> Result<(usize, Version), Error> {
+    let window = &data[..data.len().min(HEADER_WINDOW)];
+    let start = find(window, b"%PDF-").ok_or(Error::NotAPdf)?;
+    match &data[start + 5..] {
+        [major @ b'0'..=b'9', b'.', minor @ b'0'..=b'9', ..] => Ok((
+            start,
+            Version {
+                major: major - b'0',
+                minor: minor - b'0',
+            },
+        )),
+        _ => Err(Error::BadVersion),
+    }
+}
+
+fn parse_startxref(data: &[u8]) -> Result<usize, Error> {
+    let tail = &data[data.len().saturating_sub(TAIL_WINDOW)..];
+    // Incremental updates append a new trailer each; only the last one is current.
+    let pos = rfind(tail, STARTXREF).ok_or(Error::MissingStartXref)?;
+    let after = &tail[pos + STARTXREF.len()..];
+    let skip = after.iter().take_while(|&&b| is_pdf_whitespace(b)).count();
+    let digits = &after[skip..];
+    let len = digits.iter().take_while(|b| b.is_ascii_digit()).count();
+    if len == 0 {
+        return Err(Error::BadStartXref);
+    }
+    let offset = std::str::from_utf8(&digits[..len])
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .ok_or(Error::BadStartXref)?;
+    if offset >= data.len() {
+        return Err(Error::BadStartXref);
+    }
+    Ok(offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal(prefix: &str) -> (Vec<u8>, usize) {
+        let body = format!("{prefix}%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n");
+        let xref = body.len();
+        let pdf = format!(
+            "{body}xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        );
+        (pdf.into_bytes(), xref)
+    }
+
+    #[test]
+    fn opens_minimal_pdf() {
+        let (pdf, xref) = minimal("");
+        let doc = Document::open(pdf).unwrap();
+        assert_eq!(doc.version(), Version { major: 1, minor: 7 });
+        assert_eq!(doc.version().to_string(), "1.7");
+        assert_eq!(doc.startxref(), xref);
+        assert_eq!(doc.header_offset(), 0);
+    }
+
+    #[test]
+    fn tolerates_garbage_before_header() {
+        let (pdf, _) = minimal("garbage\n");
+        let doc = Document::open(pdf).unwrap();
+        assert_eq!(doc.header_offset(), 8);
+    }
+
+    #[test]
+    fn uses_last_startxref_after_incremental_update() {
+        let (mut pdf, _) = minimal("");
+        let second = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 >>\nstartxref\n{second}\n%%EOF\n")
+                .as_bytes(),
+        );
+        assert_eq!(Document::open(pdf).unwrap().startxref(), second);
+    }
+
+    #[test]
+    fn rejects_non_pdf() {
+        let err = Document::open(b"hello world".to_vec()).unwrap_err();
+        assert_eq!(err, Error::NotAPdf);
+    }
+
+    #[test]
+    fn rejects_bad_version() {
+        let err = Document::open(b"%PDF-x.y\nstartxref\n0\n%%EOF".to_vec()).unwrap_err();
+        assert_eq!(err, Error::BadVersion);
+    }
+
+    #[test]
+    fn rejects_missing_startxref() {
+        let err = Document::open(b"%PDF-1.4\n%%EOF\n".to_vec()).unwrap_err();
+        assert_eq!(err, Error::MissingStartXref);
+    }
+
+    #[test]
+    fn rejects_offset_past_end() {
+        let err = Document::open(b"%PDF-1.4\nstartxref\n999999\n%%EOF\n".to_vec()).unwrap_err();
+        assert_eq!(err, Error::BadStartXref);
+    }
+
+    #[test]
+    fn rejects_empty_input() {
+        assert_eq!(Document::open(Vec::new()).unwrap_err(), Error::NotAPdf);
+    }
+}

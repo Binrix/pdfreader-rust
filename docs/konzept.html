@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF-Reader Konzept</title>
+<meta name="claude:search" content="Bewertung und Konzept für einen schlanken, sehr schnellen PDF-Reader in Rust mit nacktem Kern, Plugin-System auf WebAssembly-Basis und optionalem Änderungsverlauf in der Datei. Mit klickbarem Prototyp der Oberfläche: lesen, suchen, zoomen, markieren, Notizen, Freihand, Seiten drehen und löschen, speichern, Befehlspalette und Erweiterungen ein- und ausschalten. Schlichtes Design in Aluminiumgrau mit orangem Akzent, ähnlich einem Architektur-Dokument mit interaktivem Mock-up.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#0c0c0d,#ececee);--mute:light-dark(#575a62,#9da0a8);--card:light-dark(#fff,#1c1d21);--chrome:light-dark(#f7f7f8,#18191c);--line:light-dark(#d3d5d9,#2d2f35);--soft:light-dark(#ecedef,#26282d);--desk:light-dark(#d9dade,#0e0f11);--acc:#ff4f00;--acci:light-dark(#c93d00,#ff7a3d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.band.w{background:var(--card)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,52px);line-height:1.05;font-weight:600;letter-spacing:-.025em;margin:0 0 14px;max-width:20ch}
+h2{font-size:clamp(26px,3vw,38px);line-height:1.08;font-weight:600;letter-spacing:-.02em;margin:0 0 14px;max-width:26ch}
+h3{font-size:18px;line-height:1.3;margin:0 0 6px;font-weight:600}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:18px;color:var(--mute);max-width:66ch}
+.lead b{color:var(--ink);font-weight:600}
+.tag{display:inline-block;font-size:14px;color:var(--mute);margin-bottom:14px}
+code,kbd,pre{font-family:"Geist Mono",ui-monospace,Consolas,monospace}
+code{font-size:.9em;overflow-wrap:anywhere}
+kbd{font-size:13px;padding:1px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--card);color:var(--ink);white-space:nowrap}
+pre{margin:0;padding:16px;background:var(--soft);border-radius:10px;font-size:13.5px;line-height:1.55;overflow-x:auto}
+.scroll{overflow-x:auto}
+a{color:var(--acci)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.nav{display:flex;gap:4px;margin:22px 0 26px;padding-bottom:4px}
+.nav a{flex:none;padding:8px 12px;border-radius:999px;background:var(--card);color:var(--ink);text-decoration:none;font-size:14px;border:1px solid var(--line)}
+.nav a:hover{border-color:var(--ink)}
+
+/* ---------- App-Demo ---------- */
+.app{position:relative;display:flex;flex-direction:column;height:clamp(540px,80vh,800px);background:var(--chrome);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 40px 80px -40px rgb(0 0 0/.45),0 2px 6px rgb(0 0 0/.06);font-size:14px;line-height:1.4}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:7px 10px;border-bottom:1px solid var(--line);background:var(--chrome)}
+.ib{width:40px;height:40px;display:grid;place-items:center;border:0;border-radius:9px;background:transparent;color:var(--ink);cursor:pointer;flex:none}
+.ib:hover{background:var(--soft)}
+.ib.on{background:var(--ink);color:var(--card)}
+.ib:disabled{opacity:.35;cursor:default;background:transparent}
+.doc{display:flex;align-items:center;gap:8px;font-weight:500;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+.doc span{overflow:hidden;text-overflow:ellipsis}
+#dirty{width:8px;height:8px;border-radius:50%;background:var(--acc);flex:none}
+.seg{display:flex;background:var(--soft);border-radius:10px;padding:3px;flex:none}
+.seg button{height:34px;padding:0 13px;border:0;border-radius:8px;background:transparent;color:var(--mute);font:inherit;font-weight:500;cursor:pointer}
+.seg button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 2px rgb(0 0 0/.14)}
+.grow{flex:1}
+.pg{display:flex;align-items:center;gap:6px;color:var(--mute);flex:none}
+.pg input{width:46px;height:34px;text-align:center;font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px}
+.zoom{display:flex;align-items:center;flex:none}
+.zoom .ib{width:34px}
+#zVal{height:34px;min-width:62px;border:0;background:transparent;color:var(--ink);font:inherit;font-variant-numeric:tabular-nums;border-radius:8px;cursor:pointer}
+#zVal:hover{background:var(--soft)}
+.pri{height:38px;padding:0 15px;border:0;border-radius:9px;background:var(--soft);color:var(--ink);font:inherit;font-weight:600;cursor:pointer;flex:none}
+.pri.hot{background:var(--acc);color:#fff}
+.find{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--chrome)}
+.find input{flex:1;max-width:340px;height:36px;padding:0 12px;font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px}
+#fCount{color:var(--mute);min-width:90px;font-variant-numeric:tabular-nums}
+.body{position:relative;flex:1;min-height:0;display:flex}
+.side{width:158px;flex:none;overflow:auto;border-right:1px solid var(--line);padding:10px;--w:104px;background:var(--chrome);position:relative}
+.noside .side{display:none}
+.narrow .side{position:absolute;z-index:6;top:0;bottom:0;left:0;box-shadow:8px 0 24px rgb(0 0 0/.18)}
+.narrow .hn{display:none}
+.tb{display:grid;justify-items:center;gap:6px;width:100%;padding:8px 4px;border:0;border-radius:10px;background:none;color:var(--mute);font:inherit;cursor:pointer}
+.tb:hover{background:var(--soft)}
+.tb.on{background:var(--soft);color:var(--ink);font-weight:600}
+.tb .page{pointer-events:none}
+.tb .pc{box-shadow:0 1px 3px rgb(0 0 0/.2)}
+.tb.on .pc{outline:2px solid var(--acc);outline-offset:1px}
+.view{flex:1;overflow:auto;background:var(--desk);position:relative}
+@media (prefers-reduced-motion:no-preference){.view{scroll-behavior:smooth}}
+.stk{width:max-content;min-width:100%;display:flex;flex-direction:column;align-items:center;gap:22px;padding:24px 24px 110px}
+.page{position:relative;width:var(--w);height:calc(var(--w)*1.4142);flex:none}
+.page.r{width:calc(var(--w)*1.4142);height:var(--w)}
+.pc{position:absolute;left:50%;top:50%;width:var(--w);height:calc(var(--w)*1.4142);transform:translate(-50%,-50%) rotate(var(--r,0deg));background:#fff;color:#1b1b1d;font-size:calc(var(--w)*.0205);line-height:1.5;padding:9% 9.5% 0;overflow:hidden;box-shadow:0 1px 3px rgb(0 0 0/.16),0 10px 30px -12px rgb(0 0 0/.35)}
+.night .pc{filter:invert(.9) hue-rotate(180deg)}
+.pc p{margin:0 0 .85em;max-width:none}
+.pc ul{margin:0 0 .9em;padding-left:1.2em}
+.pc li{margin:.2em 0}
+.pc .k{font-size:.8em;color:#d84300;font-weight:600;margin-bottom:.7em}
+.pc .pt{font-size:2.25em;line-height:1.08;font-weight:600;letter-spacing:-.02em;margin:0 0 .55em}
+.pc .ps{font-size:1.12em;font-weight:600;margin:1.1em 0 .35em}
+.pc .kp{display:grid;grid-template-columns:repeat(3,1fr);gap:.8em;margin:1.1em 0 1.3em;padding:1em 0;border-top:1px solid #ddd;border-bottom:1px solid #ddd}
+.pc .kp b{display:block;font-size:1.7em;font-weight:600;line-height:1.1;letter-spacing:-.01em}
+.pc .kp span{font-size:.8em;color:#6a6a6a}
+.pc .br{margin:1em 0 1.3em}
+.pc .br div{display:grid;grid-template-columns:7em 1fr 3.2em;align-items:center;gap:.7em;margin:.45em 0;font-size:.92em}
+.pc .br i{display:block;height:1em;background:#1b1b1d}
+.pc .br div:first-child i{background:#ff4f00}
+.pc .br em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.pc .ft{position:absolute;left:9.5%;right:9.5%;bottom:3.5%;font-size:.72em;color:#8a8a8a;display:flex;justify-content:space-between;gap:1em}
+.pc.cv .pt{font-size:3.2em;margin-top:5em}
+.pc mark{background:#ffd84d;color:inherit;border-radius:2px}
+.pc mark.cur{background:#ff4f00;color:#fff}
+.an{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.an .hi{fill:#ffd200;fill-opacity:.45;mix-blend-mode:multiply}
+.an .rd{fill:#000}
+.an .ink{fill:none;stroke:#e03a00;stroke-width:4.5;stroke-linecap:round;stroke-linejoin:round}
+.nn{position:absolute;width:13em;min-height:3.2em;padding:.65em .75em;background:#fff1a8;color:#2a2508;font-size:.86em;line-height:1.4;box-shadow:0 2px 8px rgb(0 0 0/.2);border-radius:3px;transform:translate(-6px,-6px);white-space:pre-wrap;overflow-wrap:anywhere;outline:none}
+.nn[contenteditable=true]{cursor:text}
+.nn:focus{box-shadow:0 0 0 2px #ff4f00,0 2px 8px rgb(0 0 0/.2)}
+.nn:empty::before{content:"Notiz schreiben …";color:#8b7d2e}
+.view[data-tool=hi] .pc,.view[data-tool=rd] .pc,.view[data-tool=ink] .pc{cursor:crosshair;user-select:none;touch-action:none}
+.view[data-tool=nt] .pc{cursor:copy;user-select:none}
+.view[data-tool=er] .pc{cursor:not-allowed;user-select:none}
+.tools{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:2px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px -10px rgb(0 0 0/.35);max-width:calc(100% - 20px);overflow-x:auto}
+.tools .sep{width:1px;height:24px;background:var(--line);margin:0 5px;flex:none}
+.ext{position:absolute;top:0;right:0;bottom:0;z-index:8;width:min(370px,94%);background:var(--card);border-left:1px solid var(--line);box-shadow:-10px 0 30px rgb(0 0 0/.16);overflow:auto;padding:16px}
+.exth{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.exth b{font-size:17px}
+.ext .sub{color:var(--mute);font-size:13.5px;margin:0 0 14px}
+.pl{padding:14px 0;border-top:1px solid var(--line)}
+.plh{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.plh small{color:var(--mute);font-size:13px}
+.pl p{margin:6px 0 8px;color:var(--mute);font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chips span{font-size:13px;padding:2px 8px;border-radius:999px;background:var(--soft)}
+.chips .add{background:transparent;border:1px dashed var(--line);color:var(--mute)}
+.sw{width:46px;height:28px;border-radius:999px;border:0;background:var(--line);position:relative;cursor:pointer;flex:none}
+.sw i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.3);transition:left .15s}
+.sw[aria-checked=true]{background:var(--acc)}
+.sw[aria-checked=true] i{left:21px}
+.ovl{position:absolute;inset:0;z-index:20;background:rgb(10 10 12/.32);display:grid;align-items:start;justify-items:center;padding:60px 12px 12px}
+.box{width:min(540px,100%);background:var(--card);border-radius:14px;box-shadow:0 30px 60px -20px rgb(0 0 0/.5);overflow:hidden;border:1px solid var(--line)}
+#pIn{width:100%;height:52px;padding:0 18px;border:0;border-bottom:1px solid var(--line);font:inherit;font-size:16px;background:transparent;color:var(--ink);outline:none}
+#pList{list-style:none;margin:0;padding:6px;max-height:min(340px,52vh);overflow:auto;position:relative}
+#pList button{width:100%;display:flex;align-items:center;gap:10px;min-height:42px;padding:0 12px;border:0;border-radius:9px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+#pList button span{flex:1}
+#pList button.on{background:var(--soft)}
+#pList em{font-style:normal;font-size:13px;color:var(--mute)}
+#pList em.plg{color:var(--acci);font-weight:500}
+#pList .none{padding:14px;color:var(--mute)}
+.dbox{padding:16px}
+.dbox pre{max-height:min(320px,46vh);margin:10px 0 14px;white-space:pre-wrap}
+.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.btn{height:40px;padding:0 16px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-weight:500;cursor:pointer}
+.btn.p{background:var(--ink);color:var(--card);border-color:var(--ink)}
+.st{display:flex;justify-content:space-between;gap:4px 14px;flex-wrap:wrap;padding:7px 12px;border-top:1px solid var(--line);font-size:13px;color:var(--mute);background:var(--chrome)}
+.toast{position:absolute;left:50%;bottom:86px;transform:translateX(-50%);z-index:30;background:var(--ink);color:var(--card);padding:10px 16px;border-radius:10px;font-weight:500;max-width:calc(100% - 32px);opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.on{opacity:1}
+@media (prefers-reduced-motion:reduce){.toast,.sw i{transition:none}}
+@media (pointer:coarse){.ib{width:44px;height:44px}}
+.hint{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;color:var(--mute);font-size:14px}
+.hint small{font-size:13px}
+
+/* ---------- Konzept ---------- */
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:clamp(20px,3vw,40px)}
+.three{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:16px}
+.cond{background:var(--soft);border-radius:14px;padding:20px}
+.cond b{display:block;font-size:20px;line-height:1.2;margin-bottom:6px}
+.cond p{margin:0;color:var(--mute)}
+.pm{list-style:none;margin:0;padding:0}
+.pm li{padding:10px 0 10px 28px;border-top:1px solid var(--line);position:relative}
+.pm li::before{content:"+";position:absolute;left:4px;top:9px;font-weight:700;color:var(--acci)}
+.pm.minus li::before{content:"–";color:var(--mute)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:600;padding:10px 12px 10px 0;border-bottom:2px solid var(--ink);vertical-align:bottom}
+td{padding:11px 12px 11px 0;border-bottom:1px solid var(--line);vertical-align:top}
+tr.me td{font-weight:600}
+tr.me td:first-child{color:var(--acci)}
+.take{font-size:19px;font-weight:500;margin-top:20px;max-width:62ch}
+.col h3{padding-bottom:10px;border-bottom:2px solid var(--ink);margin-bottom:4px}
+.col ul{list-style:none;margin:0;padding:0}
+.col li{padding:8px 0;border-bottom:1px solid var(--line)}
+.col li small{display:block;color:var(--mute);font-size:13.5px}
+.cl{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.cl span{padding:7px 12px;border:1px dashed var(--mute);border-radius:999px;font-size:14px}
+.arch{display:grid;gap:12px}
+.grp{border-radius:14px;padding:12px;background:var(--soft)}
+.grp>small{display:block;font-size:13px;color:var(--mute);margin:0 4px 8px}
+.ly{display:grid;grid-template-columns:150px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:13px 14px;background:var(--card);border-radius:10px;margin-top:6px;border:1px solid var(--line)}
+.ly b{font-size:16px}
+.ly span{color:var(--mute);font-size:14.5px}
+.ly code{font-size:13px;color:var(--mute)}
+.ly.api{border:2px solid var(--acc)}
+.ly.api b{color:var(--acci)}
+.ly.plg{border-style:dashed}
+@media(max-width:620px){.ly{grid-template-columns:minmax(0,1fr) auto}.ly span{grid-column:1/-1;grid-row:2}}
+.tl{list-style:none;margin:0 0 14px;padding:0 0 0 22px;border-left:2px solid var(--line)}
+.tl li{position:relative;padding:4px 0 18px}
+.tl li::before{content:"";position:absolute;left:-30px;top:7px;width:14px;height:14px;border-radius:50%;background:var(--bg);border:2px solid var(--ink)}
+.tl b{display:block}
+.tl span{color:var(--mute);font-size:15px}
+.tl .san::before{background:var(--acc);border-color:var(--acc)}
+.tl .san b{color:var(--acci)}
+.tl .gap::before{border-style:dashed;border-color:var(--mute)}
+.tl .gap b{color:var(--mute);font-weight:500}
+.rules{display:grid;gap:0;align-content:start}
+.rules div{padding:12px 0;border-top:1px solid var(--line)}
+.rules b{display:block}
+.rules span{color:var(--mute);font-size:15px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin:8px 0 26px}
+.fig{background:var(--card);padding:20px}
+.fig b{display:block;font-size:clamp(30px,3.4vw,42px);line-height:1;font-weight:600;letter-spacing:-.02em;margin-bottom:10px}
+.fig:first-child b{color:var(--acci)}
+.fig span{color:var(--mute);font-size:15px}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:10px 0 24px}
+.flow div{flex:1 1 150px;padding:12px 14px;border-radius:10px;background:var(--soft)}
+.flow b{display:block;font-size:15px}
+.flow span{font-size:13.5px;color:var(--mute)}
+.note{font-size:14px;color:var(--mute)}
+.code{position:relative;margin-top:10px}
+.code .cp{position:absolute;top:8px;right:8px;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
+.code pre{padding-top:20px}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:0;border-top:3px solid var(--ink)}
+.step{padding:16px 16px 16px 0;position:relative}
+.step::before{content:"";position:absolute;top:-9px;left:0;width:15px;height:15px;border-radius:50%;background:var(--bg);border:3px solid var(--ink)}
+.step:first-child::before{background:var(--acc);border-color:var(--acc)}
+.step b{display:block;font-size:18px;margin:6px 0 4px}
+.step small{display:block;color:var(--acci);font-weight:500;font-size:13.5px}
+.step p{font-size:15px;color:var(--mute);margin:0 0 8px}
+.step em{font-style:normal;font-size:14px;display:block;border-left:2px solid var(--line);padding-left:8px}
+.risk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px 28px;padding:14px 0;border-top:1px solid var(--line)}
+.risk b{font-weight:600}
+.risk span{color:var(--mute)}
+@media(max-width:600px){.risk{grid-template-columns:1fr}}
+ol.next{margin:0;padding-left:1.3em;max-width:70ch}
+ol.next li{padding:6px 0}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute);font-weight:400}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+  <span class="tag">Konzept · Arbeitstitel „Blatt“ · Stand Dezember 2026</span>
+  <h1>Ein PDF-Reader in Rust mit nacktem Kern</h1>
+  <p class="lead"><b>Urteil: Die Idee trägt</b> – wenn „ultra-performant“ zu messbaren Zielwerten wird, „Bearbeiten“ auf Seiten, Anmerkungen und Formulare begrenzt bleibt und die Plugin-Fähigkeit von Anfang an in der Architektur steckt, die Plugin-Laufzeit aber erst nach einem stabilen Kern kommt.</p>
+  <nav class="nav scroll" aria-label="Abschnitte">
+    <a href="#demo">Demo</a><a href="#bewertung">Bewertung</a><a href="#abgrenzung">Abgrenzung</a><a href="#umfang">Kernumfang</a><a href="#verlauf">Verlauf</a><a href="#architektur">Architektur</a><a href="#performance">Performance</a><a href="#plugins">Plugins</a><a href="#technik">Technik</a><a href="#fahrplan">Fahrplan</a><a href="#risiken">Risiken</a>
+  </nav>
+
+  <div class="app" id="app">
+    <div class="bar">
+      <button class="ib" id="bSide" data-ic="side" title="Seitenleiste" aria-label="Seitenleiste ein- oder ausblenden"></button>
+      <div class="doc hn"><span id="fname">Quartalsbericht-Q3.pdf</span><i id="dirty" hidden aria-label="Ungespeichert"></i></div>
+      <div class="seg" aria-label="Modus"><button id="mRead" class="on">Lesen</button><button id="mEdit">Bearbeiten</button></div>
+      <div class="grow"></div>
+      <div class="pg"><input id="pgIn" inputmode="numeric" aria-label="Seite" value="1"><span>/ <span id="pgN">6</span></span></div>
+      <div class="zoom hn"><button class="ib" id="zOut" title="Verkleinern (−)" aria-label="Verkleinern"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12"/></svg></button><button id="zVal" title="Seitenbreite / 100 %">100 %</button><button class="ib" id="zIn" title="Vergrößern (+)" aria-label="Vergrößern"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 12h12M12 6v12"/></svg></button></div>
+      <span id="pBtns" style="display:contents"></span>
+      <button class="ib" id="bFind" data-ic="find" title="Suchen (Strg F)" aria-label="Suchen"></button>
+      <button class="ib" id="bCmd" data-ic="cmd" title="Befehle (Strg K)" aria-label="Befehlspalette"></button>
+      <button class="ib" id="bExt" data-ic="ext" title="Erweiterungen" aria-label="Erweiterungen"></button>
+      <button class="pri" id="bSave" title="Speichern (Strg S)">Speichern</button>
+    </div>
+    <div class="find" id="find" hidden>
+      <input id="fIn" type="search" placeholder="Im Dokument suchen" aria-label="Suchbegriff" autocomplete="off">
+      <span id="fCount" aria-live="polite"></span>
+      <button class="ib" id="fPrev" data-ic="up" title="Vorheriger Treffer (Umschalt Enter)" aria-label="Vorheriger Treffer"></button>
+      <button class="ib" id="fNext" data-ic="dn" title="Nächster Treffer (Enter)" aria-label="Nächster Treffer"></button>
+      <button class="ib" id="fClose" data-ic="x" title="Schließen (Esc)" aria-label="Suche schließen"></button>
+    </div>
+    <div class="body">
+      <aside class="side" id="side" aria-label="Seitenübersicht"></aside>
+      <main class="view" id="view"><div class="stk" id="stk"></div></main>
+      <div class="tools" id="tools" hidden aria-label="Werkzeuge"></div>
+      <aside class="ext" id="ext" hidden aria-label="Erweiterungen">
+        <div class="exth"><b>Erweiterungen</b><button class="ib" id="extClose" data-ic="x" aria-label="Schließen"></button></div>
+        <p class="sub">Jede Erweiterung läuft isoliert und sieht nur, was ihre Rechte erlauben. Einschalten fügt Befehle, Werkzeuge oder Anzeigen hinzu – der Kern bleibt unverändert.</p>
+        <div id="extList"></div>
+      </aside>
+    </div>
+    <div class="st"><span id="stL"></span><span id="stR"></span></div>
+    <div class="ovl" id="pal" hidden><div class="box" role="dialog" aria-label="Befehlspalette"><input id="pIn" placeholder="Befehl eingeben …" autocomplete="off" aria-label="Befehl suchen"><ul id="pList"></ul></div></div>
+    <div class="ovl" id="dlg" hidden><div class="box dbox" role="dialog" aria-labelledby="dTitle"><b id="dTitle"></b><pre id="dPre"></pre><div class="row"><button class="btn" id="dClose">Schließen</button><button class="btn p" id="dCopy">Kopieren</button></div></div></div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <div class="hint" id="demo">
+    <span><kbd>Strg</kbd> <kbd>K</kbd> alle Befehle</span>
+    <span><kbd>Strg</kbd> <kbd>F</kbd> suchen</span>
+    <span><kbd>E</kbd> Bearbeiten, dann über eine Seite ziehen</span>
+    <span>Kachel-Symbol oben rechts: Erweiterungen einschalten</span>
+    <small>Beispieldokument und Erweiterungen sind frei erfunden.</small>
+  </div>
+</div>
+</header>
+
+<section class="band w" id="bewertung">
+<div class="wrap">
+  <h2>Bewertung: tragfähig, wenn zwei Begriffe geschärft werden</h2>
+  <p class="lead">Ein nackter Kern mit Plugins ist für PDF-Reader der richtige Schnitt: Die meisten Menschen nutzen nur einen kleinen Teil großer PDF-Suiten, tragen aber Startzeit, Speicherbedarf und Angriffsfläche des ganzen Rests. Rust passt dazu – ohne Garbage Collector, mit echter Parallelität und Speichersicherheit beim Parsen fremder Dateien, die bei PDF ein klassischer Angriffsweg sind.</p>
+  <div class="three" style="margin:26px 0 34px">
+    <div class="cond"><b>„Ultra-performant“ messbar machen</b><p>Als Zielwerte mit Zahlen, die jede Änderung in der CI bestehen muss. Ohne Budget bleibt es ein Adjektiv.</p></div>
+    <div class="cond"><b>„Bearbeiten“ eng fassen</b><p>Seiten, Anmerkungen, Formulare. Fließtext in PDFs zu ändern ist schwer, weil Text dort aus einzeln platzierten Glyphen besteht – das gehört in ein Plugin.</p></div>
+    <div class="cond"><b>Plugins offenhalten, aber richtig</b><p>Erweiterungspunkte ab dem ersten Commit, eigene Funktionen darüber bauen. Die öffentliche Plugin-Laufzeit folgt, wenn der Kern stabil ist.</p></div>
+  </div>
+  <div class="two">
+    <div><h3>Stärken</h3><ul class="pm">
+      <li>Startzeit und Speicherbedarf als sichtbares Unterscheidungsmerkmal</li>
+      <li>Sicherheit doppelt: Rust im Parser, Sandbox für Plugins</li>
+      <li>Kleiner Kern bleibt verständlich und von wenigen Leuten wartbar</li>
+      <li>Nischenfunktionen kommen von der Community statt aus dem Kernteam</li>
+      <li>Der PDF-Kern läuft auch ohne Oberfläche: CLI, Server, Tests</li>
+    </ul></div>
+    <div><h3>Schwächen und offene Punkte</h3><ul class="pm minus">
+      <li>Korrektes Rendern ist das härteste Teilproblem, nicht die Oberfläche</li>
+      <li>Eine veröffentlichte Plugin-API bindet für Jahre</li>
+      <li>Der Markt hat starke kostenlose Viewer; Tempo allein reicht nur in einer Nische</li>
+      <li>„Nackt“ darf nicht „unbenutzbar“ heißen: Suche, Gliederung und Drucken gehören in den Kern</li>
+    </ul></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="abgrenzung">
+<div class="wrap">
+  <h2>Abgrenzung: die Lücke liegt zwischen Sumatra und Zathura</h2>
+  <div class="scroll">
+  <table class="stack">
+    <thead><tr><th>Reader</th><th>Plattform</th><th>Bearbeiten</th><th>Erweiterbar</th><th>Charakter</th></tr></thead>
+    <tbody>
+      <tr><td>SumatraPDF</td><td>Windows</td><td>einfache Anmerkungen</td><td>nein</td><td>sehr schnell und schlank, C++ auf MuPDF</td></tr>
+      <tr><td>Zathura</td><td>Linux, BSD</td><td>nein</td><td>ja, Render-Backends als Plugins</td><td>minimal, tastaturgesteuert</td></tr>
+      <tr><td>Okular</td><td>Linux, Windows</td><td>Anmerkungen, Formulare</td><td>ja, Format-Generatoren</td><td>funktionsreich, KDE</td></tr>
+      <tr><td>Acrobat Reader</td><td>Windows, macOS</td><td>Kommentare, Formulare, Signieren</td><td>ja, C++-SDK</td><td>Standard, schwergewichtig</td></tr>
+      <tr class="me"><td>Blatt</td><td>Windows, macOS, Linux</td><td>Seiten, Anmerkungen, Formulare</td><td>ja, WebAssembly-Sandbox</td><td>schnell, nackt, sicher erweiterbar</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="take">Keiner verbindet Sumatras Tempo mit allen drei Desktop-Plattformen und einer allgemeinen, sicheren Plugin-Schnittstelle. Zathura beweist, dass „Kern plus Plugins“ für PDF funktioniert – dort allerdings nur für Render-Backends.</p>
+</div>
+</section>
+
+<section class="band w" id="umfang">
+<div class="wrap">
+  <h2>Kernumfang: lesen, bearbeiten, speichern – und nichts darüber hinaus</h2>
+  <div class="three" style="gap:clamp(20px,3vw,40px)">
+    <div class="col"><h3>Lesen</h3><ul>
+      <li>Öffnen per Dialog, Drag &amp; Drop, Doppelklick</li>
+      <li>Fortlaufend scrollen, Einzel- und Doppelseite</li>
+      <li>Zoom, Seitenbreite, ganze Seite</li>
+      <li>Volltextsuche mit Trefferliste</li>
+      <li>Text markieren und kopieren</li>
+      <li>Gliederung, Links, Miniaturen</li>
+      <li>Zuletzt geöffnet, Leseposition merken</li>
+      <li>Drucken über den Systemdialog</li>
+    </ul></div>
+    <div class="col"><h3>Bearbeiten</h3><ul>
+      <li>Seiten drehen, löschen, verschieben<small>auch Seiten aus einer anderen PDF einfügen</small></li>
+      <li>Anmerkungen: markieren, Notiz, Freihand<small>als Standard-PDF-Annotationen, lesbar in jedem Reader</small></li>
+      <li>Formulare (AcroForm) ausfüllen</li>
+      <li>Rückgängig und Wiederholen ohne Grenze</li>
+    </ul></div>
+    <div class="col"><h3>Speichern</h3><ul>
+      <li>Inkrementell<small>nur Änderungen anhängen – schnell, bestehende Signaturen bleiben prüfbar</small></li>
+      <li>Speichern unter mit Aufräumen<small>Datei neu schreiben, ungenutzte Objekte entfernen, komprimieren</small></li>
+      <li>Atomar schreiben<small>temporäre Datei, dann umbenennen – kein halbes PDF bei Absturz</small></li>
+      <li>Wiederherstellung ungespeicherter Änderungen</li>
+      <li>Änderungsverlauf in der Datei<small>nur auf Wunsch, siehe unten</small></li>
+    </ul></div>
+  </div>
+  <h3 style="margin-top:34px">Bewusst nicht im Kern – Kandidaten für Plugins</h3>
+  <div class="cl">
+    <span>Texterkennung (OCR)</span><span>Digitale Signaturen</span><span>Schwärzen</span><span>Fließtext bearbeiten</span><span>Export nach Word, Bild, Markdown</span><span>Dokumente vergleichen</span><span>PDF/UA-Prüfung</span><span>Stapelverarbeitung</span><span>KI-Zusammenfassung</span><span>Cloud-Speicher</span><span>Nachtlesen</span><span>EPUB, DjVu, CBZ</span>
+  </div>
+</div>
+</section>
+
+<section class="band" id="verlauf">
+<div class="wrap">
+  <h2>Änderungsverlauf: nur auf Wunsch, Bereinigung bleibt sichtbar</h2>
+  <p class="lead">Wer möchte, gibt mit dem PDF weiter, wie es entstanden ist. Andere Blatt-Nutzer sehen dann je Revision, wer was geändert hat, und können frühere Fassungen vergleichen. Andere Reader ignorieren den Verlauf.</p>
+  <div class="two" style="margin-top:22px">
+    <div>
+      <ol class="tl" aria-label="Beispiel eines Verlaufs">
+        <li class="san"><b>Bereinigt gespeichert</b><span>früherer Verlauf entfernt · 12.12.2026</span></li>
+        <li><b>Revision 2 · Anna · 3 Änderungen</b><span>Seite 4 um 90° gedreht<br>Markierung auf Seite 2<br>Notiz auf Seite 3</span></li>
+        <li class="gap"><b>Revision 3 · nicht aufgezeichnet</b><span>ohne Name, Zeit und Inhalt</span></li>
+        <li><b>Revision 4 · Ben · 1 Änderung</b><span>Rückgängig: Seite 4 um 90° gedreht</span></li>
+      </ol>
+      <p class="note">Beispiel mit erfundenen Namen. Gespeichert wird im Katalog der Datei unter <code>/PieceInfo /Blatt</code>, grob zusätzlich in <code>xmpMM:History</code> für andere Programme.</p>
+    </div>
+    <div class="rules">
+      <div><b>Aus, bis man es einschaltet</b><span>Die Aufzeichnung ist pro Person standardmäßig aus, der Name ist freiwillig. Öffnet man ein Dokument mit Verlauf, fragt Blatt einmal, ob die eigenen Änderungen dazukommen sollen.</span></div>
+      <div><b>Lücken bleiben sichtbar</b><span>Wer ohne Aufzeichnung ein Dokument mit Verlauf speichert, hinterlässt nur „nicht aufgezeichnet“. Sonst würde der Verlauf Vollständigkeit vortäuschen.</span></div>
+      <div><b>Bereinigt speichern hinterlässt eine Markierung</b><span>Die Datei wird komplett neu geschrieben, alte Revisionen verschwinden aus den Bytes, der ganze Verlauf wird zu einem Eintrag „Bereinigt gespeichert“ mit Datum, ohne Namen. Schwärzen speichert immer bereinigt.</span></div>
+      <div><b>Netto statt jedem Klick</b><span>Was rückgängig gemacht und wiederholt wurde, erscheint nicht. Wird schon Gespeichertes zurückgenommen, steht es als „Rückgängig: …“ im Verlauf.</span></div>
+      <div><b>Lesbar ohne das Plugin</b><span>Jeder Eintrag trägt einen Klartext. Fehlt beim Empfänger das Plugin, das eine Änderung gemacht hat, ist sie trotzdem verständlich.</span></div>
+      <div><b>Ein Hinweis, kein Beweis</b><span>Wer die Datei direkt bearbeitet, kann den Verlauf ändern. Nachweisbar wird er erst mit Signaturen pro Revision.</span></div>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band w" id="architektur">
+<div class="wrap two">
+  <div>
+    <h2>Architektur: ein Kern, eine Tür nach außen</h2>
+    <div class="arch">
+      <div class="grp"><small>Erweiterungen – optional, isoliert</small>
+        <div class="ly plg"><b>Plugins</b><span>Nachtlesen, Schwärzen, OCR, Signaturen, Export …</span><code>*.wasm</code></div>
+      </div>
+      <div class="grp"><small>Kern – in jeder Installation</small>
+        <div class="ly api"><b>Erweiterungs-API</b><span>Befehle, Werkzeuge, Panels, Render-Filter, Dateiformate, Ereignisse</span><code>blatt-api</code></div>
+        <div class="ly"><b>App-Shell</b><span>Fenster, Eingabe, Befehlspalette, Einstellungen, Barrierefreiheit</span><code>blatt-app</code></div>
+        <div class="ly"><b>Dokument</b><span>Zustand, Änderungen als Befehle, Undo/Redo, Speichern</span><code>blatt-doc</code></div>
+        <div class="ly"><b>Rendering</b><span>Kacheln, Cache mit Budget, Job-Prioritäten, GPU-Komposition</span><code>blatt-render</code></div>
+        <div class="ly"><b>PDF-Kern</b><span>Lazy-Parser, Xref-Reparatur, Filter, Fonts, Writer</span><code>blatt-pdf</code></div>
+      </div>
+    </div>
+  </div>
+  <div class="rules" style="padding-top:8px">
+    <div><b>Plugins sehen nur die Erweiterungs-API</b><span>Keine Interna, kein freier Zugriff auf Fenster oder Dateisystem. So bleibt der Kern umbaubar, ohne Plugins zu brechen.</span></div>
+    <div><b>Eigene Funktionen nutzen dieselbe API</b><span>Die Anmerkungswerkzeuge werden intern als Erweiterung gebaut. Die API wird ab Tag eins benutzt und getestet, nicht erst mit dem ersten Fremd-Plugin.</span></div>
+    <div><b>Jede Änderung ist ein Befehl</b><span>Command-Pattern: rückgängig machbar, aufzeichenbar, als Makro wiederholbar – auch für Änderungen aus Plugins.</span></div>
+    <div><b>Der PDF-Kern kennt keine Oberfläche</b><span>Er läuft headless in CLI, Tests und Fuzzing. Die UI ist nur ein Konsument.</span></div>
+    <div><b>Der UI-Thread wartet nie</b><span>Parsen, Rendern und Suchen laufen in Hintergrund-Jobs; die Oberfläche zeigt sofort, was schon da ist.</span></div>
+    <div class="code"><button class="cp" data-c="cWs">Kopieren</button><pre id="cWs">blatt/
+├─ crates/
+│  ├─ blatt-pdf/          Parser, Objektmodell, Writer
+│  ├─ blatt-render/       Renderer-Trait, Kacheln, Cache
+│  ├─ blatt-doc/          Zustand, Befehle, Undo/Redo
+│  ├─ blatt-api/          Erweiterungspunkte, WIT
+│  ├─ blatt-plugin-host/  wasmtime, Rechte, Zeitbudget
+│  └─ blatt-app/          Fenster, UI, Befehlspalette
+├─ plugins/               eingebaute Erweiterungen
+├─ corpus/                Test-PDFs für Benchmarks
+└─ Cargo.toml             Workspace</pre></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="performance">
+<div class="wrap">
+  <h2>Performance: Zielwerte statt Adjektive</h2>
+  <p class="note">Zielwerte für die erste Version, gemessen auf einem Testkorpus in der CI. Eine Änderung, die einen Wert reißt, wird nicht gemergt.</p>
+  <div class="figs">
+    <div class="fig"><b>&lt; 200 ms</b><span>vom Doppelklick bis zur ersten scharfen Seite</span></div>
+    <div class="fig"><b>8 ms</b><span>Frame-Budget beim Scrollen für 120 Hz; PDF-Rendering nie im UI-Thread</span></div>
+    <div class="fig"><b>gleich schnell</b><span>bei 5 und bei 5 000 Seiten: gelesen werden nur Xref und sichtbare Seiten</span></div>
+    <div class="fig"><b>&lt; 60 MB</b><span>Grundspeicher ohne Dokument; Kachel-Cache mit festem, einstellbarem Budget</span></div>
+    <div class="fig"><b>&lt; 50 ms</b><span>bis zu den ersten Suchtreffern; der Volltextindex wächst im Hintergrund</span></div>
+    <div class="fig"><b>0 Kopien</b><span>beim Speichern: Änderungen werden an die Datei angehängt</span></div>
+  </div>
+  <h3>So kommt eine Seite auf den Bildschirm</h3>
+  <div class="flow">
+    <div><b>Datei einblenden</b><span>Memory-Mapping statt Einlesen</span></div>
+    <div><b>Xref lesen</b><span>bei Defekt reparieren, sonst nichts parsen</span></div>
+    <div><b>Sichtbare Seiten zuerst</b><span>Nachbarn danach, Miniaturen zuletzt</span></div>
+    <div><b>Kacheln rendern</b><span>256 px, parallel, abbrechbar beim Weiterscrollen</span></div>
+    <div><b>GPU zusammensetzen</b><span>Zoom skaliert sofort, schärft dann nach</span></div>
+  </div>
+</div>
+</section>
+
+<section class="band w" id="plugins">
+<div class="wrap">
+  <h2>Plugins: WebAssembly als Sandbox</h2>
+  <p class="lead">Rust hat keine stabile Binärschnittstelle. Native Plugins müssten für jede Plattform und Compiler-Version neu gebaut werden und könnten die App mitreißen. WebAssembly-Komponenten lösen beides und bringen Rechte pro Plugin mit.</p>
+  <div class="scroll" style="margin:20px 0 30px">
+  <table class="stack">
+    <thead><tr><th>Ansatz</th><th>Isolation</th><th>Verteilung</th><th>Tempo</th><th>Urteil</th></tr></thead>
+    <tbody>
+      <tr class="me"><td>WebAssembly-Komponenten (wasmtime, WIT)</td><td>Sandbox, Rechte pro Plugin</td><td>ein Build für alle Plattformen</td><td>nahe nativ, Kosten beim Datenaustausch</td><td>Empfohlen</td></tr>
+      <tr><td>Native Bibliotheken (C-ABI)</td><td>keine, Absturz trifft die App</td><td>Build je Plattform</td><td>nativ</td><td>Nur für eigene, vertrauenswürdige Module</td></tr>
+      <tr><td>Skripte (Lua, Rhai)</td><td>teilweise</td><td>überall</td><td>langsam bei Rechenlast</td><td>Später für Makros</td></tr>
+      <tr><td>Eigener Prozess (IPC)</td><td>vollständig</td><td>Build je Plattform</td><td>Aufwand pro Aufruf</td><td>Für schwere Plugins wie OCR denkbar</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="two">
+    <div>
+      <h3>Jedes Plugin bringt ein Manifest mit</h3>
+      <p class="note">Rechte stehen im Manifest und werden bei der Installation angezeigt. Was nicht beantragt ist, gibt der Host nicht frei.</p>
+      <div class="code"><button class="cp" data-c="cMan">Kopieren</button><pre id="cMan">[plugin]
+id      = "community.markdown-export"
+name    = "Markdown-Export"
+version = "1.2.0"
+api     = "0.1"
+
+[permissions]
+document   = "read"     # none | read | write
+filesystem = "none"
+network    = false
+
+[[contributes.commands]]
+id         = "export-markdown"
+title      = "Als Markdown exportieren"
+keybinding = "Ctrl+Shift+E"</pre></div>
+    </div>
+    <div>
+      <h3>Die Schnittstelle ist als WIT beschrieben</h3>
+      <p class="note">Versioniert als Paket; der Host unterstützt die aktuelle und die vorige Hauptversion.</p>
+      <div class="code"><button class="cp" data-c="cWit">Kopieren</button><pre id="cWit">package blatt:plugin@0.1.0;
+
+interface document {
+  record rect { x: f32, y: f32, w: f32, h: f32 }
+  page-count: func() -> u32;
+  page-text: func(page: u32) -> string;
+  add-highlight: func(page: u32, area: rect) -> result&lt;_, string&gt;;
+}
+
+interface host {
+  register-command: func(id: string, title: string);
+  notify: func(message: string);
+}
+
+world plugin {
+  import document;
+  import host;
+  export activate: func();
+  export run-command: func(id: string);
+}</pre></div>
+    </div>
+  </div>
+  <div class="three" style="margin-top:30px">
+    <div class="cond"><b>Zeitbudget pro Aufruf</b><p>wasmtime unterbricht Plugins nach festem Budget (Epoch-Interruption). Ein langsames Plugin friert die App nicht ein.</p></div>
+    <div class="cond"><b>Feste Erweiterungspunkte</b><p>Befehle, Werkzeuge, Panels, Render-Filter, Dateiformate, Ereignisse. Plugins zeichnen nicht frei in die Oberfläche – sie bleibt einheitlich und schnell.</p></div>
+    <div class="cond"><b>Herkunft sichtbar</b><p>Signierte Pakete, Autor und Rechte in der Verwaltung. Befehle aus Plugins sind in der Palette gekennzeichnet.</p></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="technik">
+<div class="wrap">
+  <h2>Technik: bewährt starten, austauschbar bleiben</h2>
+  <div class="scroll">
+  <table class="stack">
+    <thead><tr><th>Bereich</th><th>Empfehlung</th><th>Alternative</th><th>Begründung</th></tr></thead>
+    <tbody>
+      <tr><td>Rendering</td><td>PDFium über pdfium-render</td><td>hayro (reines Rust, noch jung)</td><td>höchste Darstellungstreue heute, BSD-Lizenz; hinter einem Trait austauschbar</td></tr>
+      <tr><td>PDF lesen und schreiben</td><td>eigener Lazy-Parser, lopdf für den Start</td><td>pdf-rs</td><td>Bearbeiten braucht ein beschreibbares Objektmodell; inkrementelles Schreiben selbst umsetzen</td></tr>
+      <tr><td>Oberfläche</td><td>iced</td><td>Slint, egui</td><td>reines Rust auf wgpu, eigenes Canvas-Widget für Kacheln</td></tr>
+      <tr><td>GPU</td><td>wgpu</td><td>–</td><td>Vulkan, Metal und DirectX 12 aus einem Code</td></tr>
+      <tr><td>Plugins</td><td>wasmtime mit Component Model</td><td>mlua</td><td>Sandbox, Plugins in beliebigen Sprachen</td></tr>
+      <tr><td>Parallelität</td><td>rayon und eigene Job-Queue</td><td>tokio</td><td>Rechenlast statt I/O; Abbruch und Prioritäten nötig</td></tr>
+      <tr><td>Barrierefreiheit</td><td>AccessKit</td><td>–</td><td>Screenreader auf allen drei Plattformen</td></tr>
+      <tr><td>Qualität</td><td>cargo-fuzz, criterion</td><td>–</td><td>Parser-Fuzzing, Benchmarks als CI-Schranke</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note" style="margin-top:14px">Vor der GUI-Entscheidung im Spike prüfen, wie weit Barrierefreiheit und Texteingabe (IME) in iced und Slint jeweils sind – hier unterscheiden sich die Frameworks stärker als beim Tempo.</p>
+  <div class="two" style="margin-top:18px">
+    <div>
+      <h3>Der Renderer bleibt hinter einem Trait</h3>
+      <p>So startet das Projekt mit PDFium und kann später ohne Umbau auf einen reinen Rust-Renderer wechseln – oder beide anbieten und auf dem Testkorpus vergleichen.</p>
+    </div>
+    <div class="code"><button class="cp" data-c="cTr">Kopieren</button><pre id="cTr">pub trait Renderer: Send + Sync {
+    fn open(&amp;self, data: Arc&lt;Mmap&gt;) -&gt; Result&lt;DocHandle&gt;;
+    fn page_size(&amp;self, doc: &amp;DocHandle, page: u32) -&gt; Size;
+    fn render_tile(
+        &amp;self,
+        doc: &amp;DocHandle,
+        req: &amp;TileRequest,     // Seite, Zoom, Kachel-Index
+        cancel: &amp;CancelToken,  // weitergescrollt? abbrechen
+    ) -&gt; Result&lt;Tile&gt;;
+    fn text(&amp;self, doc: &amp;DocHandle, page: u32) -&gt; Result&lt;PageText&gt;;
+}</pre></div>
+  </div>
+</div>
+</section>
+
+<section class="band w" id="fahrplan">
+<div class="wrap">
+  <h2>Fahrplan: erst messen, dann bauen</h2>
+  <div class="steps">
+    <div class="step"><small>2–3 Wochen</small><b>Spike</b><p>PDFium gegen hayro, iced gegen Slint, auf einem Korpus aus 50–100 echten PDFs.</p><em>Technikentscheidung mit Zahlen</em></div>
+    <div class="step"><small>Version 0.1</small><b>Viewer</b><p>Lesen komplett: Kacheln, Cache, Suche, Gliederung, Miniaturen.</p><em>Alle Zielwerte erreicht</em></div>
+    <div class="step"><small>Version 0.2</small><b>Bearbeiten</b><p>Befehle, Undo, Anmerkungen, Seiten, Formulare, inkrementelles Speichern.</p><em>Alltagstauglich</em></div>
+    <div class="step"><small>Version 0.3</small><b>Interne API</b><p>Eigene Funktionen als eingebaute Erweiterungen umbauen, API als 0.x veröffentlichen.</p><em>API von innen erprobt</em></div>
+    <div class="step"><small>Version 1.0</small><b>Plugin-Host</b><p>wasmtime, Rechte, SDK mit Vorlage, erste Plugins.</p><em>Fremde Plugins installierbar</em></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="risiken">
+<div class="wrap">
+  <h2>Risiken und Gegenmaßnahmen</h2>
+  <div>
+    <div class="risk"><b>Darstellungsfehler bei exotischen PDFs</b><span>PDFium als Start; Vergleichstests gegen Referenzbilder aus dem Korpus.</span></div>
+    <div class="risk"><b>Zwei Objektmodelle laufen auseinander</b><span>PDFium rendert, der eigene Kern bearbeitet. Nach dem Speichern neu laden; langfristig ein gemeinsamer Parser.</span></div>
+    <div class="risk"><b>Geteilte Dateien verraten alte Inhalte</b><span>Inkrementelles Speichern lässt frühere Fassungen in der Datei. Verlauf nur auf Wunsch, „Bereinigt speichern“ schreibt neu und hinterlässt nur eine Markierung.</span></div>
+    <div class="risk"><b>Bösartige PDFs</b><span>Fuzzing des Parsers, kein JavaScript im Kern, Grenzen für Speicher, Rekursion und Stream-Größen.</span></div>
+    <div class="risk"><b>Plugin-API zu früh eingefroren</b><span>Erst intern nutzen, lange 0.x-Phase, versionierte WIT-Pakete.</span></div>
+    <div class="risk"><b>Langsame Plugins bremsen die App</b><span>Zeitbudget pro Aufruf, Plugins nie im UI-Thread.</span></div>
+    <div class="risk"><b>Funktionswünsche verwässern den Kern</b><span>Feste Regel: Was nicht fast alle brauchen, wird Plugin.</span></div>
+    <div class="risk"><b>Lizenzfallen</b><span>MuPDF (AGPL) und Poppler (GPL) meiden, wenn der Kern frei lizenzierbar bleiben soll.</span></div>
+  </div>
+  <h3 style="margin-top:36px">Nächste Schritte</h3>
+  <ol class="next">
+    <li>Arbeitstitel und Lizenz festlegen, etwa MIT/Apache-2.0 wie im Rust-Ökosystem üblich.</li>
+    <li>Cargo-Workspace mit den sechs Crates anlegen.</li>
+    <li>Testkorpus sammeln: Scans, Formulare, sehr große und absichtlich kaputte Dateien.</li>
+    <li>Renderer-Spike: PDFium und hayro auf dem Korpus messen – Zeit, Speicher, Treue.</li>
+    <li>GUI-Spike: gekachelter Canvas in iced und Slint – sind 120 Hz beim Scrollen erreichbar?</li>
+  </ol>
+</div>
+</section>
+
+<footer class="band w"><div class="wrap">Konzeptpapier mit interaktivem Prototyp. Der Prototyp zeigt Bedienung und Aufbau, nicht die Geschwindigkeit der späteren App.</div></footer>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const P={sel:'M6 3l12 9-5.5 1.2L10 19z',hi:'M4 20h7M14 4l6 6-9 9H6v-5z',nt:'M5 4h14v10l-6 6H5zM13 20v-6h6',ink:'M3 15c2.5-5 4.5-5 6 0s3.5 5 6 0 4-5 6 0',er:'M8 20h12M4.5 15.5 13 7l5 5-6.5 6.5H7z',rd:'M4 7h16v10H4zM4 12h16',rot:'M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5',del:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',undo:'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',redo:'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3',side:'M3 4h18v16H3zM9 4v16',find:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',cmd:'M4 7l5 5-5 5M12 17h8',ext:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM16.5 13v7M13 16.5h7',moon:'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',up:'M6 15l6-6 6 6',dn:'M6 9l6 6 6-6',x:'M6 6l12 12M18 6 6 18'};
+const ic=n=>`<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+
+const PG={
+ p1:{cv:1,b:[['k','Quartalsbericht · Q3 2026'],['h','Nordlicht Werkstätten'],['p','Ergebnisse, Projekte und Ausblick für das dritte Quartal. Erstellt für Geschäftsführung und Beirat.'],['kpi',[['4,8 Mio. €','Umsatz Q3'],['+12 %','zum Vorjahr'],['38','laufende Projekte']]],['p','Stand: 30. September 2026']]},
+ p2:{b:[['k','Zusammenfassung'],['h','Ein starkes Quartal mit Gegenwind bei den Kosten'],['p','Der Umsatz stieg im dritten Quartal auf 4,8 Mio. Euro. Getragen wurde das Wachstum vor allem von Holzfenstern für Sanierungsprojekte, deren Nachfrage durch neue Förderprogramme deutlich angezogen hat.'],['p','Die Materialkosten lagen erneut über Plan. Besonders Eichenholz und Beschläge verteuerten sich, sodass die Marge trotz höherer Auslastung nur leicht zulegte.'],['s','Wichtigste Punkte'],['l',['Auftragsbestand auf Rekordniveau von 11,2 Mio. Euro','Zweite Fertigungslinie seit August im Regelbetrieb','Lieferzeiten von 14 auf 9 Wochen gesenkt','Fachkräftebedarf in der Montage bleibt hoch']]]},
+ p3:{b:[['k','Umsatz'],['h','Sanierung wächst am schnellsten'],['p','Umsatz nach Geschäftsbereich im dritten Quartal, in Tausend Euro.'],['bar',[['Holzfenster',100,'1 940'],['Haustüren',58,'1 120'],['Innenausbau',47,'910'],['Treppen',30,'580'],['Service',13,'250']]],['p','Der Bereich Service ist klein, wächst aber mit 31 Prozent am stärksten, weil Wartungsverträge für bestehende Fenster zunehmend nachgefragt werden.'],['s','Regionale Verteilung'],['p','Rund zwei Drittel des Umsatzes entfallen auf Kunden im Umkreis von 80 Kilometern. Der Anteil überregionaler Aufträge stieg von 24 auf 31 Prozent.']]},
+ p4:{b:[['k','Projekte'],['h','Drei Projekte prägen das Quartal'],['s','Altbauquartier Lindenhof'],['p','142 Kastenfenster nach historischem Vorbild, gefertigt in drei Bauabschnitten. Der erste Abschnitt wurde im Juli abgenommen.'],['s','Schule am Mühlbach'],['p','Brandschutztüren und Innenausbau für 18 Klassenräume. Die Montage läuft in den Herbstferien, um den Schulbetrieb nicht zu stören.'],['s','Musterhaus Ostkai'],['p','Erstes Projekt mit der neuen Holz-Aluminium-Serie. Die Rückmeldungen zur Oberfläche sind gut, die Montagezeit liegt noch 20 Prozent über Plan.']]},
+ p5:{b:[['k','Ausblick'],['h','Q4: Kapazität sichern, Kosten absichern'],['p','Für das vierte Quartal erwarten wir einen Umsatz zwischen 5,0 und 5,3 Mio. Euro. Die Prognose hängt stark davon ab, ob die zusätzlichen Montageteams wie geplant im November starten.'],['s','Maßnahmen'],['l',['Rahmenverträge für Eichenholz bis Ende 2027 verhandeln','Zwei Montageteams mit Partnerbetrieben aufbauen','Preisliste zum 1. Januar anpassen','Digitale Aufmaß-App in allen Teams einführen']],['p','Risiken sehen wir vor allem in weiter steigenden Energiepreisen und in Verzögerungen bei Baugenehmigungen unserer Großkunden.']]},
+ p6:{b:[['k','Anhang'],['h','Kennzahlen im Überblick'],['kpi',[['11,2 Mio. €','Auftragsbestand'],['9 Wochen','Lieferzeit'],['86 %','Auslastung']]],['kpi',[['112','Mitarbeitende'],['7','Auszubildende'],['4,6 / 5','Kundenbewertung']]],['p','Alle Zahlen vorläufig und ungeprüft. Abweichungen zum Jahresabschluss sind möglich.']]}
+};
+const PLUG=[
+ {id:'night',name:'Nachtlesen',v:'0.3.1',by:'Kern-Team',d:'Dunkle Seitendarstellung als Render-Filter – die Datei selbst bleibt unverändert.',perm:['Darstellung'],adds:'Knopf in der Leiste, Befehl'},
+ {id:'redact',name:'Schwärzen',v:'1.0.0',by:'Kern-Team',d:'Werkzeug zum Abdecken von Bereichen. In der echten App wird der Inhalt darunter beim Speichern entfernt.',perm:['Dokument lesen','Dokument schreiben'],adds:'Werkzeug beim Bearbeiten'},
+ {id:'md',name:'Markdown-Export',v:'1.2.0',by:'Community',d:'Gibt den Text aller Seiten samt Notizen als Markdown aus.',perm:['Dokument lesen'],adds:'Befehl in der Palette'},
+ {id:'count',name:'Textstatistik',v:'0.9.0',by:'Community',d:'Wörter und geschätzte Lesezeit in der Statuszeile.',perm:['Dokument lesen'],adds:'Eintrag in der Statuszeile'}
+];
+
+let doc={pages:['p1','p2','p3','p4','p5','p6'].map(id=>({id,r:0})),ann:[{id:'a1',p:'p2',t:'nt',x:600,y:520,text:'Materialkosten mit dem Einkauf abgleichen – Stand Oktober?'}]};
+let saved=JSON.stringify(doc),undo=[],redo=[];
+const ui={mode:'read',tool:'sel',zoom:'fit',side:true,cur:0,night:false,plug:{night:false,redact:false,md:false,count:true}};
+const app=$('app'),view=$('view'),stk=$('stk'),side=$('side'),tools=$('tools'),ext=$('ext'),pal=$('pal'),dlg=$('dlg'),fIn=$('fIn'),pIn=$('pIn'),pList=$('pList'),toast=$('toast');
+let q='',hlOn=true,hit=0,draw=null,pre=null,pSel=0,pItems=[],tt=0,inApp=false;
+
+const hl=t=>{t=String(t);if(!q||!hlOn)return esc(t);const re=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');let o='',i=0,m;while((m=re.exec(t))){o+=esc(t.slice(i,m.index))+'<mark>'+esc(m[0])+'</mark>';i=m.index+m[0].length;if(!m[0].length)re.lastIndex++}return o+esc(t.slice(i))};
+const blk=([t,v])=>t==='k'?`<div class="k">${hl(v)}</div>`:t==='h'?`<div class="pt">${hl(v)}</div>`:t==='s'?`<div class="ps">${hl(v)}</div>`:t==='p'?`<p>${hl(v)}</p>`:t==='l'?`<ul>${v.map(x=>`<li>${hl(x)}</li>`).join('')}</ul>`:t==='kpi'?`<div class="kp">${v.map(([a,b])=>`<div><b>${hl(a)}</b><span>${hl(b)}</span></div>`).join('')}</div>`:t==='bar'?`<div class="br">${v.map(([a,n,c])=>`<div><span>${hl(a)}</span><i style="width:${n}%"></i><em>${hl(c)}</em></div>`).join('')}</div>`:'';
+const pathD=p=>'M'+p.map(x=>x.join(' ')).join('L');
+const annSVG=an=>`<svg class="an" viewBox="0 0 1000 1414" preserveAspectRatio="none" aria-hidden="true">${an.map(a=>a.t==='hi'||a.t==='rd'?`<rect class="${a.t}" x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}"/>`:a.t==='ink'?`<path class="ink" d="${pathD(a.pts)}"/>`:'').join('')}</svg>`;
+const notes=(an,th)=>an.filter(a=>a.t==='nt').map(a=>`<div class="nn" data-a="${esc(a.id)}" style="left:${a.x/10}%;top:${a.y/14.14}%"${!th&&ui.mode==='edit'?' contenteditable="true"':''}>${esc(a.text)}</div>`).join('');
+const pageHTML=(p,i,th)=>{const s=PG[p.id],an=doc.ann.filter(a=>a.p===p.id);return `<div class="page${p.r%180?' r':''}" data-id="${p.id}" style="--r:${p.r}deg"><div class="pc${s.cv?' cv':''}">${s.b.map(blk).join('')}<div class="ft"><span>Nordlicht Werkstätten · Bericht Q3 2026</span><span>${i+1}</span></div>${annSVG(an)}${notes(an,th)}</div></div>`};
+
+const STEPS=[.5,.67,.8,1,1.25,1.5,2,2.5];
+const fitW=()=>Math.max(220,Math.min(view.clientWidth-48,860));
+const W=()=>ui.zoom==='fit'?fitW():Math.round(680*ui.zoom);
+const zPct=()=>Math.round(W()/6.8);
+const applyZoom=()=>{view.style.setProperty('--w',W()+'px');$('zVal').textContent=zPct()+' %'};
+const setZoom=z=>{const f=view.scrollTop/(view.scrollHeight||1);ui.zoom=z;applyZoom();view.scrollTo({top:f*view.scrollHeight,behavior:'instant'});renderStatus()};
+const zoomStep=d=>{const c=W()/680,z=d>0?STEPS.find(s=>s>c+.01):[...STEPS].reverse().find(s=>s<c-.01);if(z)setZoom(z)};
+
+const keepIn=(box,el)=>{if(!el)return;const t=el.offsetTop,b=t+el.offsetHeight;if(t<box.scrollTop)box.scrollTop=t-8;else if(b>box.scrollTop+box.clientHeight)box.scrollTop=b-box.clientHeight+8};
+const marks=()=>[...stk.querySelectorAll('mark')];
+const showHit=scroll=>{const m=marks();if(hit>=m.length)hit=0;if(hit<0)hit=m.length-1;m.forEach((x,i)=>x.classList.toggle('cur',i===hit));$('fCount').textContent=q?(m.length?`${hit+1} von ${m.length}`:'Keine Treffer'):'';if(scroll&&m[hit]){const r=m[hit].getBoundingClientRect(),v=view.getBoundingClientRect();view.scrollTo({top:view.scrollTop+r.top-v.top-view.clientHeight/3,left:view.scrollLeft+r.left-v.left-view.clientWidth/2})}};
+
+const words=()=>doc.pages.reduce((n,p)=>n+PG[p.id].b.map(b=>Array.isArray(b[1])?b[1].flat().join(' '):b[1]).join(' ').split(/\s+/).filter(w=>/\p{L}/u.test(w)).length,0);
+const isDirty=()=>JSON.stringify(doc)!==saved;
+
+const renderView=()=>{hlOn=true;stk.innerHTML=doc.pages.map((p,i)=>pageHTML(p,i,false)).join('');view.classList.toggle('night',ui.plug.night&&ui.night);if(q)showHit(false)};
+const renderSide=()=>{hlOn=false;side.innerHTML=doc.pages.map((p,i)=>`<button class="tb${i===ui.cur?' on':''}" data-n="${i}" aria-label="Seite ${i+1}">${pageHTML(p,i,true)}<span>${i+1}</span></button>`).join('');hlOn=true};
+const TOOLS=()=>[['sel','Auswählen','V'],['hi','Markieren','H'],['nt','Notiz','N'],['ink','Zeichnen','D'],['er','Radierer','X'],...(ui.plug.redact?[['rd','Schwärzen','R']]:[])];
+const renderTools=()=>{tools.hidden=ui.mode!=='edit';view.dataset.tool=ui.mode==='edit'?ui.tool:'';tools.innerHTML=TOOLS().map(([k,l,s])=>`<button class="ib${ui.tool===k?' on':''}" data-tool="${k}" title="${l} (${s})" aria-label="${l}" aria-pressed="${ui.tool===k}">${ic(k)}</button>`).join('')+`<i class="sep"></i><button class="ib" data-act="rot" title="Aktuelle Seite drehen" aria-label="Seite drehen">${ic('rot')}</button><button class="ib" data-act="del" title="Aktuelle Seite löschen" aria-label="Seite löschen">${ic('del')}</button><i class="sep"></i><button class="ib" data-act="undo" title="Rückgängig (Strg Z)" aria-label="Rückgängig"${undo.length?'':' disabled'}>${ic('undo')}</button><button class="ib" data-act="redo" title="Wiederholen (Strg Y)" aria-label="Wiederholen"${redo.length?'':' disabled'}>${ic('redo')}</button>`};
+const renderPB=()=>{$('pBtns').innerHTML=ui.plug.night?`<button class="ib${ui.night?' on':''}" data-pb="night" title="Nachtlesen (Erweiterung)" aria-label="Nachtlesen" aria-pressed="${ui.night}">${ic('moon')}</button>`:''};
+const renderStatus=()=>{const n=doc.pages.length,act=Object.values(ui.plug).filter(Boolean).length,w=words();$('stL').textContent=`Seite ${ui.cur+1} von ${n} · ${zPct()} %`+(ui.mode==='edit'?' · Bearbeiten':'');$('stR').textContent=(ui.plug.count?`${w.toLocaleString('de-DE')} Wörter · ${Math.max(1,Math.round(w/200))} Min. Lesezeit · `:'')+`Kern 0.1 · ${act} ${act===1?'Erweiterung':'Erweiterungen'} aktiv`};
+const renderDirty=()=>{const d=isDirty();$('dirty').hidden=!d;$('bSave').classList.toggle('hot',d)};
+const renderExt=()=>{$('extList').innerHTML=PLUG.map(p=>`<div class="pl"><div class="plh"><div><b>${p.name}</b> <small>${p.v} · ${p.by}</small></div><button class="sw" role="switch" aria-checked="${!!ui.plug[p.id]}" data-p="${p.id}" aria-label="${p.name}"><i></i></button></div><p>${p.d}</p><div class="chips">${p.perm.map(x=>`<span>${x}</span>`).join('')}<span class="add">fügt hinzu: ${p.adds}</span></div></div>`).join('')};
+const renderAll=()=>{applyZoom();app.classList.toggle('noside',!ui.side);for(const[b,m]of[[$('mRead'),'read'],[$('mEdit'),'edit']]){b.classList.toggle('on',ui.mode===m);b.setAttribute('aria-pressed',ui.mode===m)}$('pgN').textContent=doc.pages.length;$('pgIn').value=ui.cur+1;renderView();renderSide();renderTools();renderPB();renderStatus();renderDirty();if(!ext.hidden)renderExt()};
+const syncCur=()=>{$('pgIn').value=ui.cur+1;[...side.children].forEach((b,i)=>b.classList.toggle('on',i===ui.cur));keepIn(side,side.children[ui.cur]);renderStatus()};
+
+const toastMsg=m=>{toast.textContent=m;toast.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>toast.classList.remove('on'),2800)};
+const nid=()=>'a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+const fixCur=()=>{ui.cur=Math.max(0,Math.min(ui.cur,doc.pages.length-1))};
+const change=fn=>{undo.push(JSON.stringify(doc));if(undo.length>200)undo.shift();redo=[];fn();fixCur();renderAll()};
+const doUndo=()=>{if(!undo.length)return;redo.push(JSON.stringify(doc));doc=JSON.parse(undo.pop());fixCur();renderAll()};
+const doRedo=()=>{if(!redo.length)return;undo.push(JSON.stringify(doc));doc=JSON.parse(redo.pop());fixCur();renderAll()};
+const goPage=i=>{const el=stk.children[i];if(el)view.scrollTo({top:el.offsetTop-16})};
+const blurNote=()=>{const a=document.activeElement;if(a&&a.classList&&a.classList.contains('nn'))a.blur()};
+const setMode=m=>{blurNote();ui.mode=m;if(m==='read')ui.tool='sel';renderAll()};
+const toggleMode=()=>setMode(ui.mode==='edit'?'read':'edit');
+const setTool=t=>{ui.tool=t;renderTools()};
+const toggleSide=()=>{ui.side=!ui.side;app.classList.toggle('noside',!ui.side)};
+const toggleNight=()=>{ui.night=!ui.night;view.classList.toggle('night',ui.night);renderPB()};
+const toggleExt=o=>{ext.hidden=!o;if(o){renderExt();$('extClose').focus()}};
+const rotPage=()=>{const i=ui.cur;change(()=>{doc.pages[i].r=(doc.pages[i].r+90)%360});toastMsg(`Seite ${i+1} gedreht`)};
+const delPage=()=>{if(doc.pages.length<2){toastMsg('Die letzte Seite bleibt erhalten');return}const i=ui.cur,id=doc.pages[i].id;change(()=>{doc.pages.splice(i,1);doc.ann=doc.ann.filter(a=>a.p!==id)});toastMsg(`Seite ${i+1} gelöscht · Strg Z holt sie zurück`)};
+const save=()=>{blurNote();if(!isDirty()){toastMsg('Keine ungespeicherten Änderungen');return}const o=JSON.parse(saved),om=new Map(o.ann.map(a=>[a.id,JSON.stringify(a)])),nm=new Map(doc.ann.map(a=>[a.id,JSON.stringify(a)]));let n=0;nm.forEach((v,k)=>{if(om.get(k)!==v)n++});om.forEach((v,k)=>{if(!nm.has(k))n++});o.pages.forEach(p=>{const x=doc.pages.find(y=>y.id===p.id);if(!x||x.r!==p.r)n++});saved=JSON.stringify(doc);renderDirty();toastMsg(`Gespeichert · ${n} ${n===1?'Änderung':'Änderungen'} als inkrementelles Update angehängt`)};
+const md=()=>doc.pages.map((p,i)=>{const L=PG[p.id].b.map(([t,v])=>t==='k'?`*${v}*`:t==='h'?`# ${v}`:t==='s'?`## ${v}`:t==='p'?v:t==='l'?v.map(x=>`- ${x}`).join('\n'):t==='kpi'?v.map(([a,b])=>`- **${a}** ${b}`).join('\n'):t==='bar'?'| Bereich | Umsatz (T€) |\n|---|---:|\n'+v.map(([a,,c])=>`| ${a} | ${c} |`).join('\n'):'');doc.ann.filter(a=>a.p===p.id&&a.t==='nt'&&a.text).forEach(a=>L.push('> Notiz: '+a.text.replace(/\n/g,'\n> ')));return `<!-- Seite ${i+1} -->\n`+L.join('\n\n')}).join('\n\n---\n\n');
+const exportMd=()=>{$('dTitle').textContent='Markdown-Export';$('dPre').textContent=md();dlg.hidden=false;$('dCopy').focus()};
+const copyText=async(t,btn)=>{try{await navigator.clipboard.writeText(t);if(btn){const o=btn.textContent;btn.textContent='Kopiert';setTimeout(()=>btn.textContent=o,1500)}else toastMsg('In die Zwischenablage kopiert')}catch(e){if(btn)btn.textContent='Bitte markieren';else toastMsg('Kopieren nicht erlaubt – Text bitte markieren')}};
+const openFind=()=>{$('find').hidden=false;fIn.focus();fIn.select()};
+const closeFind=()=>{$('find').hidden=true;q='';fIn.value='';renderView();$('fCount').textContent=''};
+
+const CMDS=()=>{const c=[['Im Dokument suchen','Strg F','Kern',openFind],['Zur Seite springen …','','Kern',()=>{$('pgIn').focus();$('pgIn').select()}],['Vergrößern','+','Kern',()=>zoomStep(1)],['Verkleinern','−','Kern',()=>zoomStep(-1)],['Auf Seitenbreite einpassen','0','Kern',()=>setZoom('fit')],['Seitenleiste ein- oder ausblenden','','Kern',toggleSide],[ui.mode==='edit'?'Zum Lese-Modus wechseln':'Zum Bearbeiten-Modus wechseln','E','Kern',toggleMode],['Aktuelle Seite drehen','','Kern',rotPage],['Aktuelle Seite löschen','','Kern',delPage],['Rückgängig','Strg Z','Kern',doUndo],['Wiederholen','Strg Y','Kern',doRedo],['Speichern','Strg S','Kern',save],['Erweiterungen verwalten','','Kern',()=>toggleExt(true)]];
+ if(ui.plug.night)c.push(['Nachtlesen ein- oder ausschalten','','Nachtlesen',toggleNight]);
+ if(ui.plug.redact)c.push(['Schwärzen-Werkzeug wählen','R','Schwärzen',()=>{if(ui.mode!=='edit')setMode('edit');setTool('rd')}]);
+ if(ui.plug.md)c.push(['Als Markdown exportieren','Strg ⇧ E','Markdown-Export',exportMd]);
+ if(ui.plug.count)c.push(['Textstatistik anzeigen','','Textstatistik',()=>{const w=words();toastMsg(`${w.toLocaleString('de-DE')} Wörter auf ${doc.pages.length} Seiten · etwa ${Math.max(1,Math.round(w/200))} Minuten Lesezeit`)}]);
+ return c};
+const renderPal=()=>{const t=pIn.value.trim().toLowerCase();pItems=CMDS().filter(c=>(c[0]+' '+c[2]).toLowerCase().includes(t));if(pSel>=pItems.length)pSel=0;pList.innerHTML=pItems.length?pItems.map((c,i)=>`<li><button data-k="${i}" class="${i===pSel?'on':''}"><span>${esc(c[0])}</span>${c[1]?`<kbd>${esc(c[1])}</kbd>`:''}<em class="${c[2]==='Kern'?'':'plg'}">${esc(c[2])}</em></button></li>`).join(''):'<li class="none">Kein Befehl gefunden</li>'};
+const openPal=()=>{blurNote();pal.hidden=false;pIn.value='';pSel=0;renderPal();pIn.focus()};
+const closePal=()=>{pal.hidden=true};
+const runPal=i=>{const c=pItems[i];closePal();if(c)c[3]()};
+
+const loc=(pg,e)=>{const r=pg.getBoundingClientRect(),w=W(),h=w*1.4142,dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2),p=doc.pages.find(x=>x.id===pg.dataset.id),a=-(p?p.r:0)*Math.PI/180,lx=dx*Math.cos(a)-dy*Math.sin(a),ly=dx*Math.sin(a)+dy*Math.cos(a);return[(lx/w+.5)*1000,(ly/h+.5)*1414]};
+const rectOf=(a,b,c,d)=>({x:Math.round(Math.min(a,c)),y:Math.round(Math.min(b,d)),width:Math.round(Math.abs(c-a)),height:Math.round(Math.abs(d-b))});
+const upd=(x,y)=>{const d=draw;if(d.t==='ink'){const l=d.pts[d.pts.length-1];if(Math.hypot(x-l[0],y-l[1])>4)d.pts.push([Math.round(x),Math.round(y)]);d.el.setAttribute('d',pathD(d.pts))}else{const r=rectOf(d.x0,d.y0,x,y);for(const k in r)d.el.setAttribute(k,r[k])}};
+const hitTest=(p,x,y)=>[...doc.ann].reverse().find(a=>a.p===p&&(a.t==='ink'?a.pts.some(([u,v])=>Math.hypot(u-x,v-y)<20):a.t!=='nt'&&x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h));
+const endDraw=()=>{if(!draw)return;const d=draw;draw=null;let a=null;if(d.t==='ink'){if(d.pts.length>1)a={t:'ink',pts:d.pts}}else{const w=+d.el.getAttribute('width'),h=+d.el.getAttribute('height');if(w>6&&h>6)a={t:d.t,x:+d.el.getAttribute('x'),y:+d.el.getAttribute('y'),w,h}}if(a){a.id=nid();a.p=d.id;change(()=>doc.ann.push(a))}else d.el.remove()};
+
+view.addEventListener('pointerdown',e=>{
+ if(ui.mode!=='edit'||ui.tool==='sel')return;
+ const pg=e.target.closest('.page');if(!pg)return;
+ const nn=e.target.closest('.nn');
+ if(nn){if(ui.tool==='er'){e.preventDefault();const k=nn.dataset.a;change(()=>{doc.ann=doc.ann.filter(a=>a.id!==k)})}return}
+ blurNote();
+ const id=pg.dataset.id,[x,y]=loc(pg,e);
+ if(ui.tool==='nt'){e.preventDefault();const a={id:nid(),p:id,t:'nt',x:Math.round(Math.min(x,760)),y:Math.round(y),text:''};change(()=>doc.ann.push(a));const el=stk.querySelector(`[data-a="${a.id}"]`);if(el)el.focus();return}
+ if(ui.tool==='er'){const h=hitTest(id,x,y);if(h)change(()=>{doc.ann=doc.ann.filter(a=>a!==h)});return}
+ e.preventDefault();pg.setPointerCapture(e.pointerId);
+ const el=document.createElementNS('http://www.w3.org/2000/svg',ui.tool==='ink'?'path':'rect');el.setAttribute('class',ui.tool);pg.querySelector('.an').appendChild(el);
+ draw={pg,id,x0:x,y0:y,el,t:ui.tool,pts:[[Math.round(x),Math.round(y)]]};upd(x,y)});
+view.addEventListener('pointermove',e=>{if(draw){const[x,y]=loc(draw.pg,e);upd(x,y)}});
+view.addEventListener('pointerup',endDraw);view.addEventListener('pointercancel',endDraw);
+view.addEventListener('scroll',()=>{const mid=view.getBoundingClientRect().top+view.clientHeight*.35;let c=0;[...stk.children].forEach((el,i)=>{if(el.getBoundingClientRect().top<=mid)c=i});if(c!==ui.cur){ui.cur=c;syncCur()}},{passive:true});
+
+stk.addEventListener('focusin',e=>{if(e.target.classList.contains('nn'))pre=JSON.stringify(doc)});
+stk.addEventListener('input',e=>{const n=e.target.closest('.nn');if(!n)return;const a=doc.ann.find(x=>x.id===n.dataset.a);if(a){a.text=n.innerText;renderDirty()}});
+stk.addEventListener('focusout',e=>{const n=e.target.closest('.nn');if(!n)return;const a=doc.ann.find(x=>x.id===n.dataset.a);if(!a)return;a.text=n.innerText.replace(/\n{3,}/g,'\n\n').trim();
+ if(!a.text){doc.ann=doc.ann.filter(x=>x!==a);if(undo[undo.length-1]===JSON.stringify(doc))undo.pop();pre=null;renderAll();return}
+ if(pre&&pre!==JSON.stringify(doc)){undo.push(pre);redo=[]}pre=null;renderSide();renderTools();renderDirty()});
+
+side.addEventListener('click',e=>{const b=e.target.closest('.tb');if(!b)return;const i=+b.dataset.n;ui.cur=i;syncCur();goPage(i);if(app.classList.contains('narrow'))toggleSide()});
+tools.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.tool)setTool(b.dataset.tool);else({rot:rotPage,del:delPage,undo:doUndo,redo:doRedo})[b.dataset.act]?.()});
+$('pBtns').addEventListener('click',e=>{if(e.target.closest('[data-pb=night]'))toggleNight()});
+$('bSide').addEventListener('click',toggleSide);
+$('mRead').addEventListener('click',()=>setMode('read'));
+$('mEdit').addEventListener('click',()=>setMode('edit'));
+$('zIn').addEventListener('click',()=>zoomStep(1));
+$('zOut').addEventListener('click',()=>zoomStep(-1));
+$('zVal').addEventListener('click',()=>setZoom(ui.zoom==='fit'?1:'fit'));
+$('pgIn').addEventListener('change',e=>{const n=Math.max(1,Math.min(doc.pages.length,parseInt(e.target.value,10)||1));e.target.value=n;goPage(n-1)});
+$('pgIn').addEventListener('keydown',e=>{if(e.key==='Enter')e.target.blur()});
+$('bFind').addEventListener('click',()=>$('find').hidden?openFind():closeFind());
+$('bCmd').addEventListener('click',openPal);
+$('bExt').addEventListener('click',()=>toggleExt(ext.hidden));
+$('extClose').addEventListener('click',()=>toggleExt(false));
+$('bSave').addEventListener('click',save);
+$('extList').addEventListener('click',e=>{const s=e.target.closest('.sw');if(!s)return;const id=s.dataset.p,p=PLUG.find(x=>x.id===id);ui.plug[id]=!ui.plug[id];if(!ui.plug.redact&&ui.tool==='rd')ui.tool='sel';if(!ui.plug.night)ui.night=false;renderAll();renderExt();toastMsg(ui.plug[id]?`${p.name} aktiviert – ${p.adds}`:`${p.name} deaktiviert`)});
+fIn.addEventListener('input',()=>{q=fIn.value.trim();hit=0;renderView();showHit(true)});
+fIn.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();hit+=e.shiftKey?-1:1;showHit(true)}});
+$('fNext').addEventListener('click',()=>{hit++;showHit(true)});
+$('fPrev').addEventListener('click',()=>{hit--;showHit(true)});
+$('fClose').addEventListener('click',closeFind);
+pIn.addEventListener('input',()=>{pSel=0;renderPal()});
+pIn.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();pSel=Math.max(0,Math.min(pItems.length-1,pSel+(e.key==='ArrowDown'?1:-1)));renderPal();keepIn(pList,pList.querySelector('.on')?.parentElement)}else if(e.key==='Enter'){e.preventDefault();runPal(pSel)}});
+pList.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b)runPal(+b.dataset.k)});
+pal.addEventListener('click',e=>{if(e.target===pal)closePal()});
+dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.hidden=true});
+$('dClose').addEventListener('click',()=>{dlg.hidden=true});
+$('dCopy').addEventListener('click',()=>copyText($('dPre').textContent));
+document.querySelectorAll('.cp').forEach(b=>b.addEventListener('click',()=>copyText($(b.dataset.c).textContent,b)));
+
+document.addEventListener('pointerdown',e=>{inApp=app.contains(e.target)},true);
+document.addEventListener('focusin',e=>{inApp=app.contains(e.target)});
+document.addEventListener('keydown',e=>{
+ if(!inApp)return;
+ const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase(),typing=e.target.matches('input,textarea,[contenteditable="true"]');
+ if(mod&&k==='k'){e.preventDefault();pal.hidden?openPal():closePal();return}
+ if(mod&&k==='f'){e.preventDefault();openFind();return}
+ if(mod&&k==='s'){e.preventDefault();save();return}
+ if(mod&&e.shiftKey&&k==='e'&&ui.plug.md){e.preventDefault();exportMd();return}
+ if(e.key==='Escape'){if(!dlg.hidden)dlg.hidden=true;else if(!pal.hidden)closePal();else if(!ext.hidden)toggleExt(false);else if(!$('find').hidden)closeFind();else blurNote();return}
+ if(typing)return;
+ if(mod&&k==='z'){e.preventDefault();e.shiftKey?doRedo():doUndo();return}
+ if(mod&&k==='y'){e.preventDefault();doRedo();return}
+ if(mod||e.altKey)return;
+ if(k==='+'||k==='=')zoomStep(1);else if(k==='-')zoomStep(-1);else if(k==='0')setZoom('fit');else if(k==='e')toggleMode();
+ else if(ui.mode==='edit'){const m={v:'sel',h:'hi',n:'nt',d:'ink',x:'er',r:'rd'}[k];if(m&&(m!=='rd'||ui.plug.redact))setTool(m)}
+});
+
+const ro=new ResizeObserver(()=>{app.classList.toggle('narrow',app.clientWidth<720);if(ui.zoom==='fit')applyZoom();renderStatus()});
+
+const start=d=>{
+ if(d&&d.doc){doc=d.doc;saved=d.saved;Object.assign(ui,d.ui);undo=d.undo||[];redo=d.redo||[]}else ui.side=app.clientWidth>=720;
+ document.querySelectorAll('[data-ic]').forEach(e=>e.insertAdjacentHTML('afterbegin',ic(e.dataset.ic)));
+ app.classList.toggle('narrow',app.clientWidth<720);
+ renderAll();ro.observe(app);
+ if(ui.cur)requestAnimationFrame(()=>view.scrollTo({top:stk.children[ui.cur]?.offsetTop-16||0,behavior:'instant'}));
+};
+window.claude?.hot?.snapshot?.(()=>({doc,saved,ui,undo,redo}));
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+addEventListener('claude:export',e=>e.detail?.setRows?.('#stk',doc.pages.map((p,i)=>({Seite:String(i+1),Inhalt:PG[p.id].b.filter(b=>typeof b[1]==='string').map(b=>b[1]).join(' '),Notizen:doc.ann.filter(a=>a.p===p.id&&a.t==='nt').map(a=>a.text).join(' | ')}))));
+}
+</script>
+</body>
+</html>
