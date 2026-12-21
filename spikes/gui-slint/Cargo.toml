@@ -1,0 +1,23 @@
+[package]
+name = "gui-slint"
+description = "GUI spike: scrolling rendered PDF pages with Slint."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+blatt-render = { path = "../../crates/blatt-render" }
+blatt-render-hayro = { path = "../../crates/blatt-render-hayro" }
+# Default features: winit backend, FemtoVG (OpenGL) and software renderer, AccessKit.
+slint = "1.19.1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Standalone workspace: the toolkit's build time stays out of the main workspace.
+[workspace]

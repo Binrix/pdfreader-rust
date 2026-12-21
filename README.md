@@ -23,6 +23,8 @@ Heute nutzt `blatt-app` nur `blatt-pdf`; die übrigen Crates kommen mit der Ober
 
 Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md).
 
+Unter [spikes/](spikes) liegen Wegwerf-Prototypen außerhalb des Workspace: `gui-iced` und `gui-slint` vergleichen die beiden GUI-Toolkits ([docs/spike-gui.md](docs/spike-gui.md)). Sie bauen getrennt, damit `cargo test --workspace` schnell bleibt.
+
 ## Entwickeln
 
 Voraussetzung: Rust über [rustup](https://rustup.rs). Die Version steht in `rust-toolchain.toml`.
