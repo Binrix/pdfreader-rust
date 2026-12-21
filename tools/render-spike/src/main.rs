@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! render-spike gen <dir>
-//! render-spike run [--scale S] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
+//! render-spike run [--scale S] [--tile PX|page] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
 //! ```
 //!
 //! Build with `--release`; debug numbers are meaningless.
@@ -18,14 +18,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use blatt_render::{CancelToken, Priority, Renderer, TILE_SIZE, Tile, TileGrid, TileRequest};
+use blatt_render::{
+    CancelToken, DEFAULT_TILE_EDGE, Priority, Renderer, Tile, TileGrid, TileRequest,
+};
 use blatt_render_pdfium::PdfiumRenderer;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage:
   render-spike gen <dir>
-  render-spike run [--scale S] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...";
+  render-spike run [--scale S] [--tile PX|page] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,8 +45,24 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TileEdge {
+    Pixels(u32),
+    WholePage,
+}
+
+impl std::fmt::Display for TileEdge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pixels(px) => write!(f, "{px} px"),
+            Self::WholePage => f.write_str("whole page"),
+        }
+    }
+}
+
 struct Options {
     scale: f32,
+    tile: TileEdge,
     pages: u32,
     out: PathBuf,
     pdfium: PathBuf,
@@ -56,6 +74,7 @@ impl Options {
         let mut o = Self {
             // 1.5 is roughly 108 dpi: a typical on-screen zoom for a full-width A4 page.
             scale: 1.5,
+            tile: TileEdge::Pixels(DEFAULT_TILE_EDGE),
             pages: 3,
             out: PathBuf::from("target/spike"),
             pdfium: std::env::var_os("BLATT_PDFIUM_DIR")
@@ -68,6 +87,12 @@ impl Options {
             let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
                 "--scale" => o.scale = value()?.parse()?,
+                "--tile" => {
+                    o.tile = match value()?.as_str() {
+                        "page" => TileEdge::WholePage,
+                        px => TileEdge::Pixels(px.parse()?),
+                    }
+                }
                 "--pages" => o.pages = value()?.parse()?,
                 "--out" => o.out = PathBuf::from(value()?),
                 "--pdfium" => o.pdfium = PathBuf::from(value()?),
@@ -90,7 +115,12 @@ fn run(o: &Options) -> Result<()> {
 
     let t = Instant::now();
     let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))?;
-    println!("PDFium loaded in {:.1} ms, scale {}\n", ms(t), o.scale);
+    println!(
+        "PDFium loaded in {:.1} ms, scale {}, tiles {}\n",
+        ms(t),
+        o.scale,
+        o.tile
+    );
 
     let mut rows = Vec::new();
     for path in &files {
@@ -161,7 +191,7 @@ fn measure(r: &PdfiumRenderer, path: &Path, o: &Options) -> Result<Row> {
     }
 
     let t = Instant::now();
-    let (image, times) = render_page(r, &doc, 0, o.scale)?;
+    let (image, times) = render_page(r, &doc, 0, o.scale, o.tile)?;
     let first_page = open + ms(t);
     image.write_png(&o.out.join(format!("{name}-p1.png")))?;
 
@@ -169,7 +199,7 @@ fn measure(r: &PdfiumRenderer, path: &Path, o: &Options) -> Result<Row> {
     let mut slowest: Option<(u32, f64, Image)> = None;
     for page in 1..pages.min(o.pages.max(1)) {
         let t = Instant::now();
-        let (image, _) = render_page(r, &doc, page, o.scale)?;
+        let (image, _) = render_page(r, &doc, page, o.scale, o.tile)?;
         let took = ms(t);
         next_times.push(took);
         if slowest.as_ref().is_none_or(|(_, max, _)| took > *max) {
@@ -188,9 +218,11 @@ fn measure(r: &PdfiumRenderer, path: &Path, o: &Options) -> Result<Row> {
     // A single tile from the middle of the document shows whether deep pages
     // cost more than early ones, which they should not with lazy loading.
     let deep_tile = if pages > 2 {
+        let page = pages / 2;
         let req = TileRequest {
-            page: pages / 2,
+            page,
             scale: o.scale,
+            edge: grid(r, &doc, page, o.scale, o.tile)?.edge,
             col: 0,
             row: 0,
             priority: Priority::Visible,
@@ -218,14 +250,29 @@ fn measure(r: &PdfiumRenderer, path: &Path, o: &Options) -> Result<Row> {
     })
 }
 
+fn grid<R: Renderer>(
+    r: &R,
+    doc: &R::Doc,
+    page: u32,
+    scale: f32,
+    edge: TileEdge,
+) -> Result<TileGrid> {
+    let size = r.page_size(doc, page)?;
+    Ok(match edge {
+        TileEdge::Pixels(px) => TileGrid::with_edge(size, scale, px),
+        TileEdge::WholePage => TileGrid::whole_page(size, scale),
+    })
+}
+
 /// Renders every tile of `page` in reading order and stitches them into one image.
 fn render_page<R: Renderer>(
     r: &R,
     doc: &R::Doc,
     page: u32,
     scale: f32,
+    edge: TileEdge,
 ) -> Result<(Image, Vec<f64>)> {
-    let grid = TileGrid::new(r.page_size(doc, page)?, scale);
+    let grid = grid(r, doc, page, scale, edge)?;
     let mut image = Image::new(grid.width_px, grid.height_px);
     let mut times = Vec::with_capacity(grid.count() as usize);
     let cancel = CancelToken::new();
@@ -234,6 +281,7 @@ fn render_page<R: Renderer>(
             let req = TileRequest {
                 page,
                 scale,
+                edge: grid.edge,
                 col,
                 row,
                 priority: Priority::Visible,
@@ -267,8 +315,8 @@ impl Image {
     fn blit(&mut self, tile: &Tile) {
         let row_bytes = tile.width as usize * 4;
         for y in 0..tile.height as usize {
-            let dst_y = (tile.row * TILE_SIZE) as usize + y;
-            let dst = (dst_y * self.width as usize + (tile.col * TILE_SIZE) as usize) * 4;
+            let dst_y = (tile.row * tile.edge) as usize + y;
+            let dst = (dst_y * self.width as usize + (tile.col * tile.edge) as usize) * 4;
             let src = y * row_bytes;
             self.rgba[dst..dst + row_bytes].copy_from_slice(&tile.rgba[src..src + row_bytes]);
         }

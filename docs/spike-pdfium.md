@@ -7,7 +7,7 @@ Stand 21.12.2026 · PDFium 8179 über pdfium-render 0.9.8 · Release-Build · AM
 - **Öffnen ist unabhängig von der Seitenzahl**: 0,2 ms bei 1 und 100 Seiten, 4 ms bei 5.000 Seiten (20 MB). PDFium liest die Datei stückweise über einen `Cursor` auf die geteilten Bytes, ohne Kopie.
 - **Textseiten sind schnell**: erste Seite in ~18 ms (Zoom 1,5), Ziel 200 ms deutlich erreicht.
 - **Echte Dateien ebenso**: drei PDFs aus dem Corpus (Folien und eine LaTeX-Klausur), erste Seite in 6–22 ms, langsamste Seite 57 ms. Darstellung bei Sichtprüfung korrekt.
-- **Komplexe Seiten verfehlen das Ziel mit 256-px-Kacheln**: 216 ms für die erste Seite bei 10.000 Vektorobjekten. Jeder Render-Aufruf hat einen festen Grundaufwand von grob 6 ms bei dieser Seite, egal wie klein die Kachel ist.
+- **Komplexe Seiten verfehlen das Ziel mit 256-px-Kacheln knapp**: 217 ms für die erste Seite bei 10.000 Vektorobjekten. Mit 1024-px-Kacheln sind es 168 ms. Größere Render-Aufrufe sparen 20–30 %, mehr nicht: Der Großteil der Zeit ist echte Rasterarbeit, die mit der Pixelfläche wächst. Jeder zusätzliche Aufruf kostet auf dieser Seite etwa 2,5 ms, auf Textseiten 0,2 ms.
 - **PDFium rendert in einem Prozess nie parallel.** pdfium-render serialisiert jeden Aufruf über eine globale Sperre. Parallele Kacheln brauchen mehrere Prozesse.
 - **Kalter Start**: Der allererste Textaufruf nach dem Booten dauerte einmalig 352 ms (Schriften-Suche des Systems), danach nie wieder.
 
@@ -54,7 +54,25 @@ Die erste Fassung lud die Seite für jede Kachel neu. PDFium parst dabei jedes M
 | 1,5 | 20 | 9,5 | 190 |
 | 3,0 | 70 | 6,8 | 476 |
 
-Die Kosten wachsen mit der Zahl der Aufrufe, nicht mit der Pixelfläche. Bei Textseiten fällt das nicht ins Gewicht (0,4–0,6 ms pro Kachel).
+Diese erste Messung legte nahe, dass vor allem die Zahl der Aufrufe zählt. Die Messreihe im nächsten Abschnitt korrigiert das: Die Pixelfläche dominiert, die Aufrufzahl kommt obendrauf.
+
+### Größere Render-Aufrufe
+
+Kantenlänge per `--tile` (256, 512, 1024 px oder ganze Seite), erste Seite in ms, Median aus drei Läufen:
+
+| Datei | Zoom | 256 px | 512 px | 1024 px | ganze Seite |
+|---|---:|---:|---:|---:|---:|
+| text-1 | 1,5 | 20,0 *(20 Aufrufe)* | 19,3 *(6)* | 18,1 *(2)* | 19,0 *(1)* |
+| text-5000 | 1,5 | 17,6 | 15,7 | 14,2 | 14,2 |
+| vector-heavy | 1,5 | 217,1 | 185,3 | 168,4 | 168,2 |
+| text-1 | 3,0 | 41,6 *(70)* | 43,5 *(20)* | 42,0 *(6)* | 41,0 *(1)* |
+| text-5000 | 3,0 | 45,7 | 39,2 | 36,7 | 38,7 |
+| vector-heavy | 3,0 | 507,0 | 400,8 | 354,3 | 368,0 |
+
+- 1024 px ist so schnell wie die ganze Seite, bei hohem Zoom sogar etwas schneller, und hält einzelne Aufrufe kleiner.
+- Pro zusätzlichem Aufruf: vector-heavy (256 → 1024 px) bei Zoom 1,5 rund 2,7 ms, bei Zoom 3 rund 2,4 ms; Textseiten rund 0,2 ms.
+- Die Vektorseite bleibt auch als Ganzes bei 168 ms (Zoom 1,5) und 354 ms (Zoom 3): Das ist PDFiums Rasterzeit für 10.000 Rechtecke und 2.000 Linien, nicht Kachel-Overhead.
+- Die Corpus-Dateien sind in dieser Reihe nicht enthalten, weil sie zum Zeitpunkt der Messung nicht mehr im Ordner lagen.
 
 ### Seite in der Dokumentmitte
 
@@ -62,7 +80,7 @@ Die erste Kachel von Seite 2.500 in `text-5000` kostet einmalig ~30 ms gegenübe
 
 ## Folgerungen für das Konzept
 
-1. **Kacheln an PDFium anpassen.** Feste 256-px-Kacheln passen nicht. Besser: den sichtbaren Ausschnitt einer Seite in einem Aufruf rendern (oder 1024-px-Kacheln) und erst für die GPU in 256er-Stücke zerlegen. Das ist im nächsten Spike-Schritt zu messen.
+1. **1024-px-Render-Aufrufe, 256-px-GPU-Kacheln.** Gemessen 20–30 % schneller als 256er-Aufrufe und so schnell wie ganze Seiten, bei begrenzter Bitmap-Größe (max. 4 MB pro Aufruf). Die Kantenlänge ist jetzt Teil von `TileRequest`; das Backend kann so je nach Seite und Zoom wählen. Für sehr komplexe Seiten reicht das allein nicht: Dort hilft nur, zuerst eine niedrige Auflösung zu zeigen und dann nachzuschärfen (wie im Konzept vorgesehen).
 2. **Parallelität über Prozesse.** Ein Pool aus 2–4 Render-Prozessen, die je eine Seite übernehmen. Das bringt zusätzlich Absturzisolation: Ein PDFium-Fehler in einer kaputten Datei reißt die App nicht mit.
 3. **Seiten-Cache gehört in jedes Backend.** Der Renderer-Trait bleibt, die Backends halten zuletzt benutzte Seiten offen.
 4. **Schriften beim Start vorwärmen.** Eine unsichtbare Mini-Seite rendern, während das Fenster aufgeht, verschiebt den einmaligen Kaltstart von ~350 ms aus dem sichtbaren Pfad.
@@ -88,4 +106,4 @@ cargo run --release -p render-spike -- gen target/spike/synthetic
 cargo run --release -p render-spike -- run --pages 1000 target/spike/synthetic corpus
 ```
 
-Mit `--pages 1000` werden alle Seiten gerendert, und die langsamste wird zusätzlich als Bild gespeichert.
+Mit `--pages 1000` werden alle Seiten gerendert, und die langsamste wird zusätzlich als Bild gespeichert. `--tile 1024` (oder `512`, `page`) ändert die Größe der Render-Aufrufe, `--scale 3` den Zoom.

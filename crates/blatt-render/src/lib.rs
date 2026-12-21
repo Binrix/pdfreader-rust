@@ -1,15 +1,17 @@
 //! Rendering interface of Blatt.
 //!
-//! Pages are rendered as tiles of [`TILE_SIZE`] pixels, in parallel and
-//! cancellable through a [`CancelToken`]. The backend sits behind the
-//! [`Renderer`] trait so that PDFium can later be swapped for a pure-Rust
-//! renderer without touching callers.
+//! Pages are rendered as square tiles, cancellable through a [`CancelToken`].
+//! The tile edge length is part of every request, so callers can trade
+//! call count against granularity: small tiles cancel quickly, large tiles
+//! avoid the fixed per-call cost that backends like PDFium pay on complex
+//! pages. The backend sits behind the [`Renderer`] trait so that PDFium can
+//! later be swapped for a pure-Rust renderer without touching callers.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Edge length of a tile in pixels.
-pub const TILE_SIZE: u32 = 256;
+/// Tile edge length in pixels used by [`TileGrid::new`].
+pub const DEFAULT_TILE_EDGE: u32 = 256;
 
 /// Page size in PDF points (1/72 inch).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,6 +37,8 @@ pub struct TileRequest {
     pub page: u32,
     /// Pixels per PDF point; 1.0 is 72 dpi.
     pub scale: f32,
+    /// Edge length of the tile grid in pixels, as in [`TileGrid::edge`].
+    pub edge: u32,
     pub col: u32,
     pub row: u32,
     pub priority: Priority,
@@ -45,6 +49,8 @@ pub struct TileRequest {
 pub struct Tile {
     pub page: u32,
     pub scale: f32,
+    /// Edge length of the grid this tile belongs to; `col * edge` is its x offset.
+    pub edge: u32,
     pub col: u32,
     pub row: u32,
     pub width: u32,
@@ -124,12 +130,12 @@ pub struct TileGrid {
     pub rows: u32,
     pub width_px: u32,
     pub height_px: u32,
+    /// Edge length of a full tile in pixels.
+    pub edge: u32,
 }
 
 impl TileGrid {
-    /// Computes the grid for `page` at `scale`.
-    ///
-    /// The grid always has at least one tile, even for zero or invalid scales.
+    /// Computes the grid for `page` at `scale` with [`DEFAULT_TILE_EDGE`].
     ///
     /// # Examples
     ///
@@ -141,14 +147,39 @@ impl TileGrid {
     /// assert_eq!((grid.cols, grid.rows), (3, 4));
     /// ```
     pub fn new(page: Size, scale: f32) -> Self {
+        Self::with_edge(page, scale, DEFAULT_TILE_EDGE)
+    }
+
+    /// Computes the grid for `page` at `scale` with tiles of `edge` pixels.
+    ///
+    /// The grid always has at least one tile, even for zero or invalid scales
+    /// and edges.
+    pub fn with_edge(page: Size, scale: f32, edge: u32) -> Self {
         let width_px = (page.width * scale).ceil().max(1.0) as u32;
         let height_px = (page.height * scale).ceil().max(1.0) as u32;
+        let edge = edge.max(1);
         Self {
-            cols: width_px.div_ceil(TILE_SIZE),
-            rows: height_px.div_ceil(TILE_SIZE),
+            cols: width_px.div_ceil(edge),
+            rows: height_px.div_ceil(edge),
             width_px,
             height_px,
+            edge,
         }
+    }
+
+    /// Computes a grid whose single tile covers the whole page at `scale`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use blatt_render::{Size, TileGrid};
+    ///
+    /// let a4 = Size { width: 595.0, height: 842.0 };
+    /// assert_eq!(TileGrid::whole_page(a4, 3.0).count(), 1);
+    /// ```
+    pub fn whole_page(page: Size, scale: f32) -> Self {
+        let grid = Self::new(page, scale);
+        Self::with_edge(page, scale, grid.width_px.max(grid.height_px))
     }
 
     /// Returns the number of tiles.
@@ -158,15 +189,15 @@ impl TileGrid {
 
     /// Returns the pixel size of the tile at `col`, `row`.
     ///
-    /// Tiles on the right and bottom edge are smaller than [`TILE_SIZE`];
+    /// Tiles on the right and bottom edge are smaller than [`edge`](Self::edge);
     /// positions outside the grid yield `(0, 0)`.
     pub fn tile_size(&self, col: u32, row: u32) -> (u32, u32) {
-        let w = self.width_px.saturating_sub(col * TILE_SIZE).min(TILE_SIZE);
-        let h = self
-            .height_px
-            .saturating_sub(row * TILE_SIZE)
-            .min(TILE_SIZE);
-        (w, h)
+        let span = |total: u32, index: u32| {
+            total
+                .saturating_sub(index.saturating_mul(self.edge))
+                .min(self.edge)
+        };
+        (span(self.width_px, col), span(self.height_px, row))
     }
 }
 
@@ -196,8 +227,29 @@ mod tests {
 
     #[test]
     fn grid_never_empty() {
-        let g = TileGrid::new(A4, 0.0);
+        assert_eq!(TileGrid::new(A4, 0.0).count(), 1);
+        assert_eq!(TileGrid::with_edge(A4, 1.0, 0).edge, 1);
+    }
+
+    #[test]
+    fn larger_edges_mean_fewer_tiles() {
+        let g = TileGrid::with_edge(A4, 2.0, 1024);
+        assert_eq!((g.cols, g.rows), (2, 2));
+        assert_eq!(g.tile_size(1, 1), (1190 - 1024, 1684 - 1024));
+    }
+
+    #[test]
+    fn whole_page_is_one_tile_of_page_size() {
+        let g = TileGrid::whole_page(A4, 2.0);
         assert_eq!(g.count(), 1);
+        assert_eq!(g.tile_size(0, 0), (1190, 1684));
+    }
+
+    #[test]
+    fn outside_the_grid_is_empty() {
+        let g = TileGrid::new(A4, 1.0);
+        assert_eq!(g.tile_size(3, 0), (0, 256));
+        assert_eq!(g.tile_size(u32::MAX, u32::MAX), (0, 0));
     }
 
     #[test]

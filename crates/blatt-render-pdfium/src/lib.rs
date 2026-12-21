@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use blatt_render::{CancelToken, Renderer, Size, TILE_SIZE, Tile, TileGrid, TileRequest};
+use blatt_render::{CancelToken, Renderer, Size, Tile, TileGrid, TileRequest};
 use pdfium_render::prelude::*;
 
 /// Error returned by [`PdfiumRenderer`].
@@ -314,7 +314,8 @@ fn render(
         width: page.width().value,
         height: page.height().value,
     };
-    let (width, height) = TileGrid::new(size, req.scale).tile_size(req.col, req.row);
+    let (width, height) =
+        TileGrid::with_edge(size, req.scale, req.edge).tile_size(req.col, req.row);
     if width == 0 || height == 0 {
         return Err(Error::TileOutOfRange);
     }
@@ -324,7 +325,10 @@ fn render(
     // tile-sized bitmap. Unlike clipping or matrix transforms it keeps form fields.
     let config = PdfRenderConfig::new()
         .scale_page_by_factor(req.scale)
-        .set_origin(-px(req.col * TILE_SIZE)?, -px(req.row * TILE_SIZE)?)
+        .set_origin(
+            -px(req.col.saturating_mul(req.edge))?,
+            -px(req.row.saturating_mul(req.edge))?,
+        )
         .set_clear_color(PdfColor::WHITE)
         .render_annotations(true);
     let mut bitmap = PdfBitmap::empty(px(width)?, px(height)?, PdfBitmapFormat::BGRA)?;
@@ -336,6 +340,7 @@ fn render(
     Ok(Some(Tile {
         page: req.page,
         scale: req.scale,
+        edge: req.edge,
         col: req.col,
         row: req.row,
         width,
@@ -347,7 +352,7 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blatt_render::Priority;
+    use blatt_render::{DEFAULT_TILE_EDGE, Priority};
     use std::sync::OnceLock;
 
     const NEEDS_PDFIUM: &str =
@@ -399,6 +404,7 @@ mod tests {
         TileRequest {
             page: 0,
             scale: 1.0,
+            edge: DEFAULT_TILE_EDGE,
             col,
             row,
             priority: Priority::Visible,
@@ -457,6 +463,37 @@ mod tests {
             .unwrap();
         assert_eq!((bottom_right.width, bottom_right.height), (83, 74));
         assert_eq!(pixel(&bottom_right, 40, 40), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
+    fn whole_page_matches_small_tiles() {
+        let r = renderer();
+        let doc = r.open(a4_with_black_corner()).unwrap();
+        let cancel = CancelToken::new();
+        let whole = TileRequest {
+            edge: 1024,
+            ..request(0, 0)
+        };
+        let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
+        assert_eq!((page.width, page.height), (595, 842));
+
+        for (col, row) in [(1, 0), (2, 3), (1, 1)] {
+            let tile = r
+                .render_tile(&doc, &request(col, row), &cancel)
+                .unwrap()
+                .unwrap();
+            for y in 0..tile.height {
+                for x in 0..tile.width {
+                    let (px, py) = (col * DEFAULT_TILE_EDGE + x, row * DEFAULT_TILE_EDGE + y);
+                    assert_eq!(
+                        pixel(&tile, x, y),
+                        pixel(&page, px, py),
+                        "tile ({col},{row}) at ({x},{y})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
