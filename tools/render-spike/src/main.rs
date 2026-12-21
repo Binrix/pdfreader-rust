@@ -1,0 +1,318 @@
+//! Renderer spike: measures how fast a backend opens and renders PDFs.
+//!
+//! ```text
+//! render-spike gen <dir>
+//! render-spike run [--scale S] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
+//! ```
+//!
+//! Build with `--release`; debug numbers are meaningless.
+
+mod synth;
+
+use std::error::Error;
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use blatt_render::{CancelToken, Priority, Renderer, TILE_SIZE, Tile, TileGrid, TileRequest};
+use blatt_render_pdfium::PdfiumRenderer;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const USAGE: &str = "usage:
+  render-spike gen <dir>
+  render-spike run [--scale S] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("gen") if args.len() == 2 => synth::write_all(Path::new(&args[1])),
+        Some("run") => Options::parse(&args[1..]).and_then(|o| run(&o)),
+        _ => Err(USAGE.into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct Options {
+    scale: f32,
+    pages: u32,
+    out: PathBuf,
+    pdfium: PathBuf,
+    inputs: Vec<PathBuf>,
+}
+
+impl Options {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut o = Self {
+            // 1.5 is roughly 108 dpi: a typical on-screen zoom for a full-width A4 page.
+            scale: 1.5,
+            pages: 3,
+            out: PathBuf::from("target/spike"),
+            pdfium: std::env::var_os("BLATT_PDFIUM_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.pdfium")),
+            inputs: Vec::new(),
+        };
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+            match arg.as_str() {
+                "--scale" => o.scale = value()?.parse()?,
+                "--pages" => o.pages = value()?.parse()?,
+                "--out" => o.out = PathBuf::from(value()?),
+                "--pdfium" => o.pdfium = PathBuf::from(value()?),
+                _ => o.inputs.push(PathBuf::from(arg)),
+            }
+        }
+        if o.inputs.is_empty() {
+            return Err(USAGE.into());
+        }
+        Ok(o)
+    }
+}
+
+fn run(o: &Options) -> Result<()> {
+    let files = collect_pdfs(&o.inputs)?;
+    if files.is_empty() {
+        return Err("no PDF files found".into());
+    }
+    fs::create_dir_all(&o.out)?;
+
+    let t = Instant::now();
+    let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))?;
+    println!("PDFium loaded in {:.1} ms, scale {}\n", ms(t), o.scale);
+
+    let mut rows = Vec::new();
+    for path in &files {
+        match measure(&renderer, path, o) {
+            Ok(row) => rows.push(row),
+            Err(e) => eprintln!("{}: {e}", path.display()),
+        }
+    }
+
+    let table = render_table(&rows);
+    println!("{table}");
+    fs::write(o.out.join("results.md"), &table)?;
+    println!("page images and results.md in {}", o.out.display());
+    Ok(())
+}
+
+fn collect_pdfs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let is_pdf = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let mut files = Vec::new();
+    for input in inputs {
+        if input.is_dir() {
+            let mut found: Vec<PathBuf> = fs::read_dir(input)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| is_pdf(p))
+                .collect();
+            found.sort();
+            files.extend(found);
+        } else {
+            files.push(input.clone());
+        }
+    }
+    Ok(files)
+}
+
+struct Row {
+    name: String,
+    kb: usize,
+    pages: u32,
+    blatt_open: Option<f64>,
+    open: f64,
+    first_page: f64,
+    tiles: usize,
+    tile_avg: f64,
+    tile_max: f64,
+    next_pages_avg: Option<f64>,
+    /// One-based page number and render time of the slowest page after the first.
+    slowest_page: Option<(u32, f64)>,
+    deep_tile: Option<f64>,
+}
+
+fn measure(r: &PdfiumRenderer, path: &Path, o: &Options) -> Result<Row> {
+    let bytes: Arc<[u8]> = fs::read(path)?.into();
+    let name = path
+        .file_stem()
+        .map_or_else(|| "?".into(), |s| s.to_string_lossy().into_owned());
+
+    let t = Instant::now();
+    let blatt_open = blatt_pdf::Document::open(Arc::clone(&bytes))
+        .ok()
+        .map(|_| ms(t));
+
+    let t = Instant::now();
+    let doc = r.open(Arc::clone(&bytes))?;
+    let open = ms(t);
+    let pages = r.page_count(&doc);
+    if pages == 0 {
+        return Err("document has no pages".into());
+    }
+
+    let t = Instant::now();
+    let (image, times) = render_page(r, &doc, 0, o.scale)?;
+    let first_page = open + ms(t);
+    image.write_png(&o.out.join(format!("{name}-p1.png")))?;
+
+    let mut next_times = Vec::new();
+    let mut slowest: Option<(u32, f64, Image)> = None;
+    for page in 1..pages.min(o.pages.max(1)) {
+        let t = Instant::now();
+        let (image, _) = render_page(r, &doc, page, o.scale)?;
+        let took = ms(t);
+        next_times.push(took);
+        if slowest.as_ref().is_none_or(|(_, max, _)| took > *max) {
+            slowest = Some((page, took, image));
+        }
+    }
+    let next_pages_avg =
+        (!next_times.is_empty()).then(|| next_times.iter().sum::<f64>() / next_times.len() as f64);
+    let slowest_page = slowest
+        .map(|(page, took, image)| {
+            image.write_png(&o.out.join(format!("{name}-p{}.png", page + 1)))?;
+            Ok::<_, Box<dyn Error>>((page + 1, took))
+        })
+        .transpose()?;
+
+    // A single tile from the middle of the document shows whether deep pages
+    // cost more than early ones, which they should not with lazy loading.
+    let deep_tile = if pages > 2 {
+        let req = TileRequest {
+            page: pages / 2,
+            scale: o.scale,
+            col: 0,
+            row: 0,
+            priority: Priority::Visible,
+        };
+        let t = Instant::now();
+        r.render_tile(&doc, &req, &CancelToken::new())?;
+        Some(ms(t))
+    } else {
+        None
+    };
+
+    Ok(Row {
+        name,
+        kb: bytes.len() / 1024,
+        pages,
+        blatt_open,
+        open,
+        first_page,
+        tiles: times.len(),
+        tile_avg: times.iter().sum::<f64>() / times.len().max(1) as f64,
+        tile_max: times.iter().copied().fold(0.0, f64::max),
+        next_pages_avg,
+        slowest_page,
+        deep_tile,
+    })
+}
+
+/// Renders every tile of `page` in reading order and stitches them into one image.
+fn render_page<R: Renderer>(
+    r: &R,
+    doc: &R::Doc,
+    page: u32,
+    scale: f32,
+) -> Result<(Image, Vec<f64>)> {
+    let grid = TileGrid::new(r.page_size(doc, page)?, scale);
+    let mut image = Image::new(grid.width_px, grid.height_px);
+    let mut times = Vec::with_capacity(grid.count() as usize);
+    let cancel = CancelToken::new();
+    for row in 0..grid.rows {
+        for col in 0..grid.cols {
+            let req = TileRequest {
+                page,
+                scale,
+                col,
+                row,
+                priority: Priority::Visible,
+            };
+            let t = Instant::now();
+            let tile = r
+                .render_tile(doc, &req, &cancel)?
+                .ok_or("tile was cancelled without a cancel request")?;
+            times.push(ms(t));
+            image.blit(&tile);
+        }
+    }
+    Ok((image, times))
+}
+
+struct Image {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Image {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            rgba: vec![0; width as usize * height as usize * 4],
+        }
+    }
+
+    fn blit(&mut self, tile: &Tile) {
+        let row_bytes = tile.width as usize * 4;
+        for y in 0..tile.height as usize {
+            let dst_y = (tile.row * TILE_SIZE) as usize + y;
+            let dst = (dst_y * self.width as usize + (tile.col * TILE_SIZE) as usize) * 4;
+            let src = y * row_bytes;
+            self.rgba[dst..dst + row_bytes].copy_from_slice(&tile.rgba[src..src + row_bytes]);
+        }
+    }
+
+    fn write_png(&self, path: &Path) -> Result<()> {
+        let mut encoder =
+            png::Encoder::new(BufWriter::new(File::create(path)?), self.width, self.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&self.rgba)?;
+        Ok(())
+    }
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.0
+}
+
+fn render_table(rows: &[Row]) -> String {
+    let opt = |v: Option<f64>| v.map_or_else(|| "–".into(), |v| format!("{v:.1}"));
+    let mut s = String::from(
+        "| File | KB | Pages | blatt-pdf open | PDFium open | First page | Tiles | Tile avg | Tile max | Next pages avg | Slowest page | Deep tile |\n\
+         |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
+    for r in rows {
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | {} | {:.1} | {:.1} | {} | {:.1} | {:.1} | {} | {} | {} |",
+            r.name,
+            r.kb,
+            r.pages,
+            opt(r.blatt_open),
+            r.open,
+            r.first_page,
+            r.tiles,
+            r.tile_avg,
+            r.tile_max,
+            opt(r.next_pages_avg),
+            r.slowest_page
+                .map_or_else(|| "–".into(), |(p, t)| format!("p{p}: {t:.1}")),
+            opt(r.deep_tile),
+        );
+    }
+    s.push_str("\nAll times in ms. First page = PDFium open + all tiles of page 1.\n");
+    s
+}

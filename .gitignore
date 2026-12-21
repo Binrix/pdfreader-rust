@@ -1,1 +1,4 @@
 /target
+/.pdfium
+# Test PDFs often have unclear licenses; add freely licensed ones explicitly with `git add -f`.
+/corpus/*.pdf

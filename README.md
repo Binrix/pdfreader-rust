@@ -11,6 +11,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 |---|---|
 | `blatt-pdf` | PDF-Kern: liest lazy (heute Kopf und `startxref`), später Objektmodell und Writer. Ohne Oberfläche. |
 | `blatt-render` | `Renderer`-Trait, Kachelraster, Abbruch und Prioritäten. Das Backend (PDFium oder hayro) ist austauschbar. |
+| `blatt-render-pdfium` | PDFium-Backend: ein Worker-Thread besitzt Bibliothek und Dokumente, Aufrufe laufen als Nachrichten. |
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
@@ -36,6 +37,32 @@ cargo clippy --workspace --all-targets
 ```powershell
 cargo run -p blatt-app -- pfad\zur\datei.pdf
 ```
+
+## Renderer-Spike
+
+PDFium wird nicht eingecheckt. Das Skript lädt die zu `pdfium-render` passende Version (8179), prüft die SHA-256-Prüfsumme und legt sie in `.pdfium/` ab:
+
+```powershell
+.\tools\fetch-pdfium.ps1
+```
+
+Tests des PDFium-Backends brauchen die Bibliothek und laufen daher nur auf Anforderung:
+
+```powershell
+cargo test --workspace -- --include-ignored
+```
+
+Synthetische Test-PDFs erzeugen und messen (immer im Release-Build):
+
+```powershell
+cargo run --release -p render-spike -- gen target/spike/synthetic
+```
+
+```powershell
+cargo run --release -p render-spike -- run target/spike/synthetic corpus
+```
+
+Das Ergebnis landet als Tabelle in `target/spike/results.md`, dazu je Datei ein Bild der ersten Seite zur Sichtprüfung.
 
 ## Nächste Schritte
 

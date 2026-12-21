@@ -11,4 +11,4 @@ Gemischt aus:
 - absichtlich kaputten Dateien (fehlende Xref, abgeschnittenes Ende)
 - PDF 1.4 bis 2.0, eingebettete und fehlende Schriften
 
-Nur Dateien ablegen, deren Lizenz das erlaubt. Herkunft und Lizenz je Datei in `SOURCES.md` notieren.
+PDFs in diesem Ordner werden von Git ignoriert, damit nichts mit unklarer Lizenz ins Repository gerät. Frei lizenzierte Dateien gezielt mit `git add -f corpus/datei.pdf` aufnehmen und Herkunft und Lizenz in `SOURCES.md` notieren.

@@ -1,0 +1,14 @@
+[package]
+name = "blatt-render-pdfium"
+description = "PDFium backend for the blatt-render Renderer trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+blatt-render.workspace = true
+pdfium-render.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "render-spike"
+description = "Measures how fast a render backend opens and renders PDFs."
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+blatt-pdf.workspace = true
+blatt-render.workspace = true
+blatt-render-pdfium.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true

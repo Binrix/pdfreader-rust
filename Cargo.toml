@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "tools/render-spike"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,7 +10,12 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 blatt-pdf = { path = "crates/blatt-pdf" }
+blatt-render = { path = "crates/blatt-render" }
+blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
 blatt-api = { path = "crates/blatt-api" }
+# Pinned to the PDFium API that tools/fetch-pdfium.ps1 downloads.
+pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+png = "0.18.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
