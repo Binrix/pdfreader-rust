@@ -15,11 +15,13 @@ enum Kind {
     Vector,
 }
 
-const FILES: [(&str, u32, Kind); 4] = [
+const FILES: [(&str, u32, Kind); 5] = [
     ("text-1", 1, Kind::Text),
     ("text-100", 100, Kind::Text),
     ("text-5000", 5000, Kind::Text),
     ("vector-heavy", 3, Kind::Vector),
+    // Long enough to scroll for seconds while every page is expensive to render.
+    ("vector-30", 30, Kind::Vector),
 ];
 
 const WORDS: [&str; 16] = [

@@ -22,6 +22,8 @@ Zwei gleichwertige Prototypen unter [`spikes/`](../spikes), außerhalb des Works
 
 Messdatei: `text-100.pdf` aus `render-spike gen`, die ersten 30 Seiten.
 
+Nachtrag aus Teil 2: Windows skaliert auf diesem Rechner mit 125 %. Beide Prototypen zeigten die Seiten in logischen Pixeln, also vom System um den Faktor 1,25 hochgezogen und leicht weich. Für den Vergleich der Toolkits ist das gleichwertig; der Kachel-Prototyp in [Teil 2](spike-gui-2.md) rendert in echter Bildschirmauflösung.
+
 ## Messung
 
 Median aus drei Läufen:
