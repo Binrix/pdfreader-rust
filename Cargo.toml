@@ -5,14 +5,19 @@ members = ["crates/*", "tools/render-spike"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# hayro 0.10 requires 1.92.
+rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 blatt-pdf = { path = "crates/blatt-pdf" }
 blatt-render = { path = "crates/blatt-render" }
 blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
+blatt-render-hayro = { path = "crates/blatt-render-hayro" }
 blatt-api = { path = "crates/blatt-api" }
+hayro = "0.10.0"
+# Same version hayro uses; the extra feature lets one page rasterize on several threads.
+vello_cpu = { version = "0.4.0", default-features = false, features = ["multithreading"] }
 # Pinned to the PDFium API that tools/fetch-pdfium.ps1 downloads.
 pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 png = "0.18.1"

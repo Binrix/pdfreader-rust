@@ -12,6 +12,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-pdf` | PDF-Kern: liest lazy (heute Kopf und `startxref`), später Objektmodell und Writer. Ohne Oberfläche. |
 | `blatt-render` | `Renderer`-Trait, Kachelraster, Abbruch und Prioritäten. Das Backend (PDFium oder hayro) ist austauschbar. |
 | `blatt-render-pdfium` | PDFium-Backend: ein Worker-Thread besitzt Bibliothek und Dokumente, Aufrufe laufen als Nachrichten. |
+| `blatt-render-hayro` | hayro-Backend (reines Rust): ein Worker-Thread pro Dokument, optional mehrere Raster-Threads pro Seite. |
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
@@ -63,6 +64,8 @@ cargo run --release -p render-spike -- run target/spike/synthetic corpus
 ```
 
 Das Ergebnis landet als Tabelle in `target/spike/results.md`, dazu je Datei ein Bild der ersten Seite zur Sichtprüfung.
+
+Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro statt PDFium; `--tile 1024` ändert die Größe der Render-Aufrufe. `render-spike diff <ordner-a> <ordner-b>` vergleicht die Seitenbilder zweier Läufe. Ergebnisse: [docs/spike-pdfium.md](docs/spike-pdfium.md), [docs/spike-hayro.md](docs/spike-hayro.md).
 
 ## Nächste Schritte
 

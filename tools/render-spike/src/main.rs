@@ -2,11 +2,14 @@
 //!
 //! ```text
 //! render-spike gen <dir>
-//! render-spike run [--scale S] [--tile PX|page] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
+//! render-spike run [--backend pdfium|hayro] [--raster-threads N] [--scale S] [--tile PX|page]
+//!                  [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
+//! render-spike diff <dir-a> <dir-b>
 //! ```
 //!
 //! Build with `--release`; debug numbers are meaningless.
 
+mod diff;
 mod synth;
 
 use std::error::Error;
@@ -21,19 +24,25 @@ use std::time::Instant;
 use blatt_render::{
     CancelToken, DEFAULT_TILE_EDGE, Priority, Renderer, Tile, TileGrid, TileRequest,
 };
+use blatt_render_hayro::HayroRenderer;
 use blatt_render_pdfium::PdfiumRenderer;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage:
   render-spike gen <dir>
-  render-spike run [--scale S] [--tile PX|page] [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...";
+  render-spike run [--backend pdfium|hayro] [--raster-threads N] [--scale S] [--tile PX|page]
+                   [--pages N] [--out DIR] [--pdfium DIR] <file-or-dir>...
+  render-spike diff <dir-a> <dir-b>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("gen") if args.len() == 2 => synth::write_all(Path::new(&args[1])),
         Some("run") => Options::parse(&args[1..]).and_then(|o| run(&o)),
+        Some("diff") if args.len() == 3 => {
+            diff::compare_dirs(Path::new(&args[1]), Path::new(&args[2]))
+        }
         _ => Err(USAGE.into()),
     };
     match result {
@@ -60,7 +69,15 @@ impl std::fmt::Display for TileEdge {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Pdfium,
+    Hayro,
+}
+
 struct Options {
+    backend: Backend,
+    raster_threads: u16,
     scale: f32,
     tile: TileEdge,
     pages: u32,
@@ -72,6 +89,8 @@ struct Options {
 impl Options {
     fn parse(args: &[String]) -> Result<Self> {
         let mut o = Self {
+            backend: Backend::Pdfium,
+            raster_threads: 0,
             // 1.5 is roughly 108 dpi: a typical on-screen zoom for a full-width A4 page.
             scale: 1.5,
             tile: TileEdge::Pixels(DEFAULT_TILE_EDGE),
@@ -86,6 +105,14 @@ impl Options {
         while let Some(arg) = it.next() {
             let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
+                "--backend" => {
+                    o.backend = match value()?.as_str() {
+                        "pdfium" => Backend::Pdfium,
+                        "hayro" => Backend::Hayro,
+                        other => return Err(format!("unknown backend {other}").into()),
+                    }
+                }
+                "--raster-threads" => o.raster_threads = value()?.parse()?,
                 "--scale" => o.scale = value()?.parse()?,
                 "--tile" => {
                     o.tile = match value()?.as_str() {
@@ -113,18 +140,29 @@ fn run(o: &Options) -> Result<()> {
     }
     fs::create_dir_all(&o.out)?;
 
-    let t = Instant::now();
-    let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))?;
-    println!(
-        "PDFium loaded in {:.1} ms, scale {}, tiles {}\n",
-        ms(t),
-        o.scale,
-        o.tile
-    );
+    match o.backend {
+        Backend::Pdfium => {
+            let t = Instant::now();
+            let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))?;
+            println!("PDFium loaded in {:.1} ms", ms(t));
+            run_with(&renderer, &files, o)
+        }
+        Backend::Hayro => {
+            println!("hayro, {} raster threads", o.raster_threads);
+            run_with(
+                &HayroRenderer::with_raster_threads(o.raster_threads),
+                &files,
+                o,
+            )
+        }
+    }
+}
 
+fn run_with<R: Renderer>(r: &R, files: &[PathBuf], o: &Options) -> Result<()> {
+    println!("scale {}, tiles {}\n", o.scale, o.tile);
     let mut rows = Vec::new();
-    for path in &files {
-        match measure(&renderer, path, o) {
+    for path in files {
+        match measure(r, path, o) {
             Ok(row) => rows.push(row),
             Err(e) => eprintln!("{}: {e}", path.display()),
         }
@@ -171,7 +209,7 @@ struct Row {
     deep_tile: Option<f64>,
 }
 
-fn measure(r: &PdfiumRenderer, path: &Path, o: &Options) -> Result<Row> {
+fn measure<R: Renderer>(r: &R, path: &Path, o: &Options) -> Result<Row> {
     let bytes: Arc<[u8]> = fs::read(path)?.into();
     let name = path
         .file_stem()

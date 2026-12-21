@@ -1,0 +1,15 @@
+[package]
+name = "blatt-render-hayro"
+description = "hayro (pure Rust) backend for the blatt-render Renderer trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+blatt-render.workspace = true
+hayro.workspace = true
+vello_cpu.workspace = true
+
+[lints]
+workspace = true

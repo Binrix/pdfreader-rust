@@ -122,15 +122,15 @@ impl<S> History<S> {
             cmd,
         });
         self.next_id += 1;
-        if self.undo.len() > self.limit {
-            if let Some(old) = self.undo.pop_front() {
-                // The evicted edit stays applied. If it was part of the saved
-                // state it is unchanged; otherwise the next save must still log it.
-                if self.saved.first().is_some_and(|(id, _)| *id == old.id) {
-                    self.saved.remove(0);
-                } else {
-                    self.evicted.push(old.cmd.record());
-                }
+        if self.undo.len() > self.limit
+            && let Some(old) = self.undo.pop_front()
+        {
+            // The evicted edit stays applied. If it was part of the saved
+            // state it is unchanged; otherwise the next save must still log it.
+            if self.saved.first().is_some_and(|(id, _)| *id == old.id) {
+                self.saved.remove(0);
+            } else {
+                self.evicted.push(old.cmd.record());
             }
         }
         true

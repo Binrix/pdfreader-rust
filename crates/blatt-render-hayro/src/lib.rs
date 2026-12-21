@@ -1,0 +1,427 @@
+//! hayro backend for [`blatt_render::Renderer`].
+//!
+//! hayro is a pure-Rust PDF rasterizer on top of vello_cpu. Its types use `Rc`
+//! internally and borrow from the parsed document, so each open document gets
+//! its own worker thread that owns the document, its caches and its pages.
+//! Unlike PDFium there is no process-wide state: different documents render in
+//! parallel, and a panic while rendering a broken file only takes down that
+//! document's thread.
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+use blatt_render::{CancelToken, Renderer, Size, Tile, TileGrid, TileRequest};
+use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::Affine;
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::{RenderCache, RenderSettings};
+
+/// Error returned by [`HayroRenderer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// hayro could not parse or decrypt the document.
+    Load(String),
+    /// The page index is past the last page.
+    PageOutOfRange { page: u32, count: u32 },
+    /// The tile lies outside the page at the requested scale.
+    TileOutOfRange,
+    /// The tile is larger than vello_cpu's 65,535-pixel limit per side.
+    TileTooLarge,
+    /// The document's worker thread has stopped, usually after a panic in hayro.
+    WorkerGone,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(msg) => write!(f, "cannot load PDF: {msg}"),
+            Self::PageOutOfRange { page, count } => {
+                write!(f, "page {page} out of range, document has {count} pages")
+            }
+            Self::TileOutOfRange => f.write_str("tile lies outside the page"),
+            Self::TileTooLarge => f.write_str("tile exceeds 65,535 pixels per side"),
+            Self::WorkerGone => f.write_str("document worker thread has stopped"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A document opened by [`HayroRenderer`].
+///
+/// Dropping it closes the channel, which ends the document's worker thread.
+#[derive(Debug)]
+pub struct HayroDoc {
+    page_count: u32,
+    jobs: Sender<Job>,
+}
+
+impl HayroDoc {
+    fn call<T>(&self, job: impl FnOnce(Sender<Result<T, Error>>) -> Job) -> Result<T, Error> {
+        let (reply, rx) = mpsc::channel();
+        self.jobs.send(job(reply)).map_err(|_| Error::WorkerGone)?;
+        rx.recv().map_err(|_| Error::WorkerGone)?
+    }
+}
+
+#[derive(Debug)]
+enum Job {
+    PageSize {
+        page: u32,
+        reply: Sender<Result<Size, Error>>,
+    },
+    Render {
+        req: TileRequest,
+        cancel: CancelToken,
+        reply: Sender<Result<Option<Tile>, Error>>,
+    },
+}
+
+/// [`Renderer`] backed by hayro, with one worker thread per open document.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HayroRenderer {
+    raster_threads: u16,
+}
+
+impl HayroRenderer {
+    /// Creates a renderer that rasterizes each tile on its document's worker thread.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a renderer that additionally rasterizes each tile on `threads`
+    /// helper threads.
+    ///
+    /// Only the rasterization step is parallel; interpreting the page stays on
+    /// the document's worker thread.
+    pub fn with_raster_threads(threads: u16) -> Self {
+        Self {
+            raster_threads: threads,
+        }
+    }
+}
+
+impl Renderer for HayroRenderer {
+    type Doc = HayroDoc;
+    type Error = Error;
+
+    fn open(&self, data: Arc<[u8]>) -> Result<HayroDoc, Error> {
+        let (jobs, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let raster_threads = self.raster_threads;
+        thread::Builder::new()
+            .name("hayro-doc".into())
+            .spawn(move || worker(data, raster_threads, rx, ready_tx))
+            .map_err(|e| Error::Load(e.to_string()))?;
+        let page_count = ready_rx.recv().map_err(|_| Error::WorkerGone)??;
+        Ok(HayroDoc { page_count, jobs })
+    }
+
+    fn page_count(&self, doc: &HayroDoc) -> u32 {
+        doc.page_count
+    }
+
+    fn page_size(&self, doc: &HayroDoc, page: u32) -> Result<Size, Error> {
+        doc.call(|reply| Job::PageSize { page, reply })
+    }
+
+    fn render_tile(
+        &self,
+        doc: &HayroDoc,
+        req: &TileRequest,
+        cancel: &CancelToken,
+    ) -> Result<Option<Tile>, Error> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        doc.call(|reply| Job::Render {
+            req: *req,
+            cancel: cancel.clone(),
+            reply,
+        })
+    }
+}
+
+fn worker(
+    data: Arc<[u8]>,
+    raster_threads: u16,
+    jobs: Receiver<Job>,
+    ready: Sender<Result<u32, Error>>,
+) {
+    // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
+    let pdf = match Pdf::new(Arc::new(data)) {
+        Ok(pdf) => pdf,
+        Err(e) => {
+            let _ = ready.send(Err(Error::Load(e.to_string())));
+            return;
+        }
+    };
+    let pages = pdf.pages();
+    let count = u32::try_from(pages.len()).unwrap_or(u32::MAX);
+    if ready.send(Ok(count)).is_err() {
+        return;
+    }
+
+    // Shared across all pages so fonts and decoded resources are parsed once per document.
+    let cache = RenderCache::new();
+    let interpreter = InterpreterSettings::default();
+    let settings = RenderSettings::default();
+    let raster = hayro::vello_cpu::RenderSettings {
+        num_threads: raster_threads,
+        ..Default::default()
+    };
+    let mut resources = Resources::default();
+
+    let page_at = |page: u32| {
+        pages
+            .get(page as usize)
+            .ok_or(Error::PageOutOfRange { page, count })
+    };
+    let size_of = |page: &hayro::hayro_syntax::page::Page<'_>| {
+        let (width, height) = page.render_dimensions();
+        Size { width, height }
+    };
+
+    for job in jobs {
+        match job {
+            Job::PageSize { page, reply } => {
+                let _ = reply.send(page_at(page).map(size_of));
+            }
+            Job::Render { req, cancel, reply } => {
+                let result = if cancel.is_cancelled() {
+                    Ok(None)
+                } else {
+                    page_at(req.page).and_then(|page| {
+                        let grid = TileGrid::with_edge(size_of(page), req.scale, req.edge);
+                        let (width, height) = grid.tile_size(req.col, req.row);
+                        if width == 0 || height == 0 {
+                            return Err(Error::TileOutOfRange);
+                        }
+                        let w = u16::try_from(width).map_err(|_| Error::TileTooLarge)?;
+                        let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
+
+                        // Shift the page so this tile's top-left corner lands at the origin.
+                        let offset = |index: u32| -f64::from(index.saturating_mul(req.edge));
+                        let transform = Affine::translate((offset(req.col), offset(req.row)))
+                            * Affine::scale(f64::from(req.scale))
+                            * page.initial_transform(true).to_kurbo();
+
+                        let mut ctx = RenderContext::new_with(w, h, raster);
+                        hayro::render_into(
+                            page,
+                            &cache,
+                            &interpreter,
+                            &settings,
+                            &mut ctx,
+                            transform,
+                        );
+                        ctx.flush();
+                        let mut pixmap = Pixmap::new(w, h);
+                        ctx.render_with(
+                            &mut pixmap,
+                            &mut resources,
+                            RasterizerSettings {
+                                target_init: TargetInit::Clear(WHITE),
+                                ..Default::default()
+                            },
+                        );
+
+                        if cancel.is_cancelled() {
+                            return Ok(None);
+                        }
+                        Ok(Some(Tile {
+                            page: req.page,
+                            scale: req.scale,
+                            edge: req.edge,
+                            col: req.col,
+                            row: req.row,
+                            width,
+                            height,
+                            rgba: pixmap.data_as_u8_slice().to_vec(),
+                        }))
+                    })
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blatt_render::{DEFAULT_TILE_EDGE, Priority};
+
+    /// One A4 page with a black rectangle over the top-left quarter.
+    fn a4_with_black_corner() -> Arc<[u8]> {
+        let content = "0 0 0 rg 0 421 297.5 421 re f";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>".to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for o in offsets {
+            pdf.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        Arc::from(pdf.into_bytes())
+    }
+
+    fn request(col: u32, row: u32) -> TileRequest {
+        TileRequest {
+            page: 0,
+            scale: 1.0,
+            edge: DEFAULT_TILE_EDGE,
+            col,
+            row,
+            priority: Priority::Visible,
+        }
+    }
+
+    fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * tile.width + x) * 4) as usize;
+        tile.rgba[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn opens_and_reports_page_size() {
+        let r = HayroRenderer::new();
+        let doc = r.open(a4_with_black_corner()).unwrap();
+        assert_eq!(r.page_count(&doc), 1);
+        assert_eq!(
+            r.page_size(&doc, 0).unwrap(),
+            Size {
+                width: 595.0,
+                height: 842.0
+            }
+        );
+        assert_eq!(
+            r.page_size(&doc, 1).unwrap_err(),
+            Error::PageOutOfRange { page: 1, count: 1 }
+        );
+    }
+
+    #[test]
+    fn tiles_land_at_the_right_place() {
+        let r = HayroRenderer::new();
+        let doc = r.open(a4_with_black_corner()).unwrap();
+        let cancel = CancelToken::new();
+
+        let top_left = r
+            .render_tile(&doc, &request(0, 0), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!((top_left.width, top_left.height), (256, 256));
+        assert_eq!(pixel(&top_left, 10, 10), [0, 0, 0, 255]);
+
+        // At scale 1 the rectangle ends at x = 297.5, inside tile column 1.
+        let edge = r
+            .render_tile(&doc, &request(1, 0), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pixel(&edge, 10, 10), [0, 0, 0, 255]);
+        assert_eq!(pixel(&edge, 100, 10), [255, 255, 255, 255]);
+
+        let bottom_right = r
+            .render_tile(&doc, &request(2, 3), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!((bottom_right.width, bottom_right.height), (83, 74));
+        assert_eq!(pixel(&bottom_right, 40, 40), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn whole_page_matches_small_tiles() {
+        let r = HayroRenderer::new();
+        let doc = r.open(a4_with_black_corner()).unwrap();
+        let cancel = CancelToken::new();
+        let whole = TileRequest {
+            edge: 1024,
+            ..request(0, 0)
+        };
+        let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
+        assert_eq!((page.width, page.height), (595, 842));
+
+        for (col, row) in [(1, 0), (2, 3), (1, 1)] {
+            let tile = r
+                .render_tile(&doc, &request(col, row), &cancel)
+                .unwrap()
+                .unwrap();
+            for y in 0..tile.height {
+                for x in 0..tile.width {
+                    let (px, py) = (col * DEFAULT_TILE_EDGE + x, row * DEFAULT_TILE_EDGE + y);
+                    assert_eq!(
+                        pixel(&tile, x, y),
+                        pixel(&page, px, py),
+                        "tile ({col},{row}) at ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raster_threads_produce_the_same_pixels() {
+        let single = HayroRenderer::new();
+        let multi = HayroRenderer::with_raster_threads(4);
+        let req = TileRequest {
+            edge: 1024,
+            ..request(0, 0)
+        };
+        let cancel = CancelToken::new();
+        let a = single.render_tile(&single.open(a4_with_black_corner()).unwrap(), &req, &cancel);
+        let b = multi.render_tile(&multi.open(a4_with_black_corner()).unwrap(), &req, &cancel);
+        assert_eq!(a.unwrap().unwrap().rgba, b.unwrap().unwrap().rgba);
+    }
+
+    #[test]
+    fn cancelled_and_out_of_range_requests() {
+        let r = HayroRenderer::new();
+        let doc = r.open(a4_with_black_corner()).unwrap();
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(
+            r.render_tile(&doc, &request(0, 0), &cancel)
+                .unwrap()
+                .is_none()
+        );
+
+        let err = r
+            .render_tile(&doc, &request(9, 9), &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(err, Error::TileOutOfRange);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        let err = HayroRenderer::new()
+            .open(Arc::from(&b"not a pdf"[..]))
+            .unwrap_err();
+        assert!(matches!(err, Error::Load(_)));
+    }
+}

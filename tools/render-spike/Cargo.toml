@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 blatt-pdf.workspace = true
 blatt-render.workspace = true
+blatt-render-hayro.workspace = true
 blatt-render-pdfium.workspace = true
 png.workspace = true
 
