@@ -836,6 +836,10 @@ impl App {
     /// created the elements of all models. Tiles and pages that come or go would
     /// follow one frame later, while everything else has already moved.
     fn before_frame(&mut self) {
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            bench.before_frame();
+        }
         // The first frame is drawn before the window appears and before any event arrives.
         // What has been rendered while the GPU was set up belongs into it.
         self.view_changed();
