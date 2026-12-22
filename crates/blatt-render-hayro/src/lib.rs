@@ -15,7 +15,7 @@ use std::thread;
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
-use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
@@ -25,8 +25,12 @@ use hayro::{RenderCache, RenderSettings};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// hayro could not parse or decrypt the document.
+    /// hayro could not parse the document.
     Load(String),
+    /// The document cannot be opened without a password.
+    PasswordRequired,
+    /// The document's encryption is damaged or of an unknown kind.
+    UnsupportedEncryption,
     /// The page index is past the last page.
     PageOutOfRange { page: u32, count: u32 },
     /// The tile lies outside the page at the requested scale.
@@ -41,6 +45,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(msg) => write!(f, "cannot load PDF: {msg}"),
+            Self::PasswordRequired => f.write_str("document is protected by a password"),
+            Self::UnsupportedEncryption => f.write_str("document uses unsupported encryption"),
             Self::PageOutOfRange { page, count } => {
                 write!(f, "page {page} out of range, document has {count} pages")
             }
@@ -52,6 +58,16 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<LoadPdfError> for Error {
+    fn from(e: LoadPdfError) -> Self {
+        match e {
+            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Self::PasswordRequired,
+            LoadPdfError::Decryption(_) => Self::UnsupportedEncryption,
+            LoadPdfError::Invalid => Self::Load(e.to_string()),
+        }
+    }
+}
 
 /// A document opened by [`HayroRenderer`].
 ///
@@ -180,7 +196,7 @@ fn worker(
     let pdf = match Pdf::new(Arc::new(data)) {
         Ok(pdf) => pdf,
         Err(e) => {
-            let _ = ready.send(Err(Error::Load(e.to_string())));
+            let _ = ready.send(Err(e.into()));
             return;
         }
     };
@@ -480,5 +496,23 @@ mod tests {
             .open(Arc::from(&b"not a pdf"[..]))
             .unwrap_err();
         assert!(matches!(err, Error::Load(_)));
+    }
+
+    #[test]
+    fn tells_why_a_document_stays_closed() {
+        let error = |e| Error::from(LoadPdfError::Decryption(e));
+        assert_eq!(
+            error(DecryptionError::PasswordProtected),
+            Error::PasswordRequired
+        );
+        assert_eq!(
+            error(DecryptionError::UnsupportedAlgorithm),
+            Error::UnsupportedEncryption
+        );
+        assert_eq!(
+            error(DecryptionError::InvalidEncryption),
+            Error::UnsupportedEncryption
+        );
+        assert!(matches!(LoadPdfError::Invalid.into(), Error::Load(_)));
     }
 }

@@ -1,0 +1,151 @@
+# Oberfläche: erste benutzbare Version
+
+Stand: 22. Dezember 2026. `crates/blatt-app` ist jetzt ein Slint-Fenster, das PDF-Dateien öffnet, scrollt und zoomt.
+
+```powershell
+cargo run --release -p blatt-app -- datei.pdf
+```
+
+Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach dem Start (Spike: rund 385 ms). Scrollen läuft mit 120 Hz. Nach einem Zoomschritt in eine neue Stufe ist die Ansicht nach 26–67 ms scharf (Spike: 56 ms, Spanne 40–76). Lange Einzelbilder beim Nachschärfen sind von 28–44 ms auf 17–18 ms gesunken.
+
+## Bedienung
+
+| Aktion | Eingabe |
+| --- | --- |
+| Öffnen | Kommandozeile, Strg+O, Schaltfläche, Menü, Datei ins Fenster ziehen |
+| Scrollen | Mausrad, Scrollbalken, Pfeiltasten, Bild auf/ab, Leertaste (Umschalt: zurück), Pos1/Ende |
+| Seite wechseln | Pfeil links/rechts, solange die Seite in die Breite passt |
+| Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl, Enter; Esc bricht ab |
+| Zoomen | Strg+Rad am Mauszeiger, Strg+Plus/Minus, Schaltflächen; feste Stufen von 10 bis 1600 % |
+| Tatsächliche Größe | Strg+0 oder Klick auf die Prozentzahl |
+| Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
+| Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
+
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise.
+
+100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
+
+Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\settings.txt`, eine Zeile je Wert. Unlesbare Werte werden einzeln durch Vorgaben ersetzt.
+
+## Aufbau
+
+| Modul | Aufgabe | Slint-Typen |
+| --- | --- | --- |
+| `main` | Startreihenfolge | ja |
+| `app` | verbindet Fenster, `blatt-view` und Render-Threads | ja |
+| `document` | Datei lesen und öffnen, Render-Threads, Fehlermeldungen | nein |
+| `backlog` | verteilt neue Kacheln auf mehrere Bilder | nein |
+| `tiles` | gleicht die Kacheln im Fenster mit dem Kern ab | ja |
+| `scroll`, `zoom`, `keys`, `settings` | Rechnen und Übersetzen, ohne Fenster testbar | nein |
+| `bench` | Messungen, nur mit Feature `bench` | ja |
+| `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |
+
+- **Start**: Das Dokument wird mit der gespeicherten Geometrie geplant, bevor das Fenster entsteht. Slint zeichnet das erste Bild noch in das verborgene Fenster. Bis dahin sind die Kacheln fertig.
+- **Threads**: Der UI-Thread liest und rendert nichts. Es laufen ein Viertel so viele Render-Threads wie logische Kerne, mindestens 2 und höchstens 4, hier 3. Jeder hat ein eigenes geöffnetes Dokument auf denselben Daten und `with_raster_threads_by_priority(4, 2)`.
+- **Bilder und Positionen** liegen in getrennten Modellen. Slint lädt eine Textur neu hoch, sobald das Bild eines Elements gesetzt wird. So kostet Verschieben nichts.
+- **Absturz in hayro**: Ein Render-Thread öffnet sein Dokument neu, die übrigen Seiten bleiben benutzbar.
+- **Platz für später**: `main.slint` nennt die Stellen für Suchleiste und Seitenleiste. Attrappen gibt es nicht.
+
+`blatt-view` blieb unverändert. `blatt-render-hayro` unterscheidet neu `PasswordRequired` und `UnsupportedEncryption` von defekten Dateien.
+
+## Neue Abhängigkeiten
+
+| Crate | Grund | Geprüft |
+| --- | --- | --- |
+| `slint`, `slint-build` 1.19.1 | Oberfläche | nur FemtoVG und Software-Renderer; keine Skia-Bindings im Abhängigkeitsbaum |
+| `rfd` 0.18.0 | nativer Dateidialog; eigener COM-Code scheidet wegen `unsafe_code = deny` aus | MIT; nutzt unter Windows nur Crates, die Slint schon mitbringt |
+| `memory-stats` 1.2.0 | Speichermessung | nur mit Feature `bench` |
+
+`tiny-skia` im Baum ist eine reine Rust-Bibliothek und kam mit Slints SVG-Unterstützung; mit Skia hat sie nur den Namen gemeinsam. Die Versionen von hayro und vello_cpu sind gleich geblieben. `blatt-app` braucht wegen Slint Rust 1.95, die übrigen Crates bleiben bei 1.92.
+
+Slint 1.19 meldet unter Windows keine abgelegten Dateien. Das übernimmt winit über das Feature `unstable-winit-030`, das von Semver ausgenommen ist. Deshalb ist die Slint-Version exakt festgelegt.
+
+## Messwerte
+
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Fenster 1250×1125 Pixel, Release-Build, Rechner unter 1 % Last. Dateien und Ablauf wie in [spike-gui-3.md](spike-gui-3.md).
+
+```powershell
+cargo run --release -p blatt-app --features bench -- --startup target/spike/synthetic/text-100.pdf
+```
+
+```powershell
+cargo run --release -p blatt-app --features bench -- --bench target/spike/synthetic/text-100.pdf
+```
+
+### Start
+
+Je 7 Läufe nach einem verworfenen, Median, gemessen ab `main`.
+
+| | Spike, text-100 | text-100 | vector-30 |
+| --- | --- | --- | --- |
+| Erstes Bild gezeichnet und scharf | 383–385 ms | 423 ms | 440 ms |
+| Fenster sichtbar | 429 ms | 461 ms | 479 ms |
+| Arbeitsspeicher / privat | 123 / 132 MB | 106 / 120 MB | 115 / 132 MB |
+
+Der Start ist rund 35–40 ms langsamer als im Spike. Vermutlich liegt das an der größeren Oberfläche mit Schrift, Symbolen und Menü; aufgeschlüsselt ist es nicht. Der jeweils erste Lauf nach dem Bauen brauchte 700–760 ms. Ein echter Kaltstart nach dem Hochfahren ist nicht gemessen.
+
+### Bildrate
+
+Ein Bild gilt als verpasst, wenn es länger als 12,5 ms braucht.
+
+| Phase | Spike | text-100 | vector-30 |
+| --- | --- | --- | --- |
+| Scrollen, 1,5 px/pt | 120,1 fps, 0 % | 120,0 fps, 0,0 % | 119,8 fps, 0,2 % |
+| Zoomstufen im Sekundentakt | 118,5 fps, 1,6 % | 119,2 fps, 0,8 % | 118,9 fps, 1,2 % |
+| Scrollen, 2,93 px/pt | 119,4 fps, 0,4 % | 119,7 fps, 1,2 % | 119,7 fps, 0,4 % |
+| Schnelles Scrollen | nicht verglichen | 119,2 fps, 0,7 % | 117,6 fps, 2,0 % |
+| Schnelle Zoomfolge | 117,0 fps, 3,1 % | 119,0 fps, 1,6 % | 118,4 fps, 1,4 % |
+
+Weiße Flächen gab es bei keinem Zoomschritt. Am Ende des Ablaufs belegt der Prozess 380–420 MB, davon bis zu 256 MB Kachel-Cache. Im maximierten Fenster (Ansicht 2560×1284, ein Lauf) blieb es bei 118–120 fps, 478 ms bis zum ersten Bild und 409 MB.
+
+### Texturen pro Bild
+
+Ohne Begrenzung fielen beim Nachschärfen bis zu 36 Texturen in ein Bild. Jetzt nimmt der Kern pro Bild höchstens eine volle Render-Kachel (1024×1024 Pixel, 16 Texturen) an neuen sichtbaren Kacheln an, bis dahin zeigt er die Ersatzkacheln weiter. Das erste Bild eines Dokuments ist ausgenommen.
+
+text-100, je drei Läufe:
+
+| | vorher | nachher |
+| --- | --- | --- |
+| Längstes Bild, Zoomstufen | 28–44 ms | 17–18 ms |
+| Längstes Bild, schnelle Zoomfolge | 28–34 ms | 16–19 ms |
+| Scharf nach Zoom in eine neue Stufe | 25–53 ms | 26–62 ms |
+| Längstes Bild, Zoom beim schnellen Scrollen | 25–27 ms | 21–29 ms |
+
+Die Begrenzung kostet also bis zu rund 30 ms beim Schärfen, die Bildmitte ist dabei meist zuerst fertig. Bei vector-30 war der Unterschied kleiner (längstes Bild 25 statt 17 ms, je ein Lauf).
+
+Nicht begrenzt sind Kacheln, die schon im Cache liegen: Beim Zurückzoomen kommen sie auf einmal ins Bild. Daher stammt vermutlich der unveränderte Wert in der letzten Zeile.
+
+## Geprüft
+
+Die gebaute App wurde gestartet und über Fensternachrichten und UI Automation bedient; die Ergebnisse wurden an Bildschirmfotos und an der Zugänglichkeitsstruktur abgelesen.
+
+- Alle Tasten und Schaltflächen oben, Mausrad, Strg+Rad, Ziehen des Scrollbalkens, Seitensprung (auch 999), Tab-Reihenfolge, Über-Dialog mit Tastatur, Dateidialog mit Abbruch und Auswahl, zweites Dokument
+- Alle 100 Dateien des Testkorpus: kein Absturz. Fünf werden mit Meldung abgelehnt, darunter die passwortgeschützte.
+- Fehlende, leere und zufällige Dateien, Textdatei, Ordner, Umlaute und Leerzeichen im Namen, kaputte Einstellungsdatei
+- Hell und dunkel, Software-Renderer über `SLINT_BACKEND=winit-software`
+- Ablegen von Dateien: In einem Wegwerfprogramm mit denselben Modulen wurde das Drop-Ziel des Fensters mit einem echten Explorer-Datenobjekt aufgerufen. Hinweis, Abbruch und Öffnen funktionieren.
+
+## Bekannte Lücken
+
+**Nicht geprüft**
+
+- Drag & Drop mit der Maus aus dem Explorer, ein echtes Touchpad, ein echter Screenreader
+- Wechsel zwischen Bildschirmen mit verschiedener Skalierung
+- Linux und macOS
+- Rechner ohne OpenGL; nur der erzwungene Software-Renderer lief. Dort zeigte das Bildschirmfoto unten einen etwa 10 Pixel hohen hellen Streifen, dessen Ursache offen ist.
+
+**Fehlt**
+
+- Passwortabfrage: Geschützte Dateien werden nur mit einer Meldung abgelehnt.
+- Seiteninhalt für Screenreader; vorgelesen werden Bedienelemente und Seitenzahl.
+- Fensterposition wird nicht gespeichert.
+- Wischgesten auf Touchscreens, eigenes Programmsymbol
+- Liste der Lizenzen aller Abhängigkeiten, nötig vor einer Veröffentlichung
+- Hinweis, wenn sich eine einzelne Seite nicht darstellen lässt; sie bleibt weiß.
+
+**Aufgefallen**
+
+- `derived-p17-truncated.pdf` öffnet mit 3120 Seiten, das unbeschädigte Original hat 142. Das entsteht bei der Reparatur in hayro.
+- `pdfjs-encrypted-attachment.pdf`, `qpdf-issue-101.pdf`, `qpdf-issue-146.pdf` und `derived-tracemonkey-truncated.pdf` lehnt hayro als beschädigt ab.
+- `pdfjs-xfa_filled_imm1344e.pdf` brauchte zweimal über eine Sekunde bis zum Öffnen, später 0,46 s. Der Prozess rechnete währenddessen nicht; die Ursache ist offen.
+- Ein Release-Build dauert wegen `lto = "fat"` nach jeder Änderung rund vier Minuten.

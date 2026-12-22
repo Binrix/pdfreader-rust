@@ -1,0 +1,181 @@
+import { Theme, Modal } from "theme.slint";
+import { IconButton, TextButton, PageField } from "controls.slint";
+
+export component Toolbar inherits Rectangle {
+    in property <string> document-name;
+    in property <bool> has-document;
+    in property <int> page;
+    in property <int> page-count;
+    in property <int> zoom-percent;
+    in property <bool> fits-width;
+    in property <bool> fits-page;
+
+    callback open;
+    callback about;
+    callback quit;
+    callback go-to(text: string);
+    callback zoom-in;
+    callback zoom-out;
+    callback actual-size;
+    callback fit-width;
+    callback fit-page;
+    callback leave-page-field;
+
+    public function edit-page() { page-field.edit(); }
+
+    height: 54px;
+    background: Theme.chrome;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        VerticalLayout {
+            alignment: center;
+            menu := ContextMenuArea {
+                width: 40px;
+                height: 40px;
+                Menu {
+                    MenuItem {
+                        title: @tr("Open…");
+                        activated => { root.open(); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Actual size");
+                        enabled: root.has-document;
+                        activated => { root.actual-size(); }
+                    }
+                    MenuItem {
+                        title: @tr("Fit width");
+                        enabled: root.has-document;
+                        activated => { root.fit-width(); }
+                    }
+                    MenuItem {
+                        title: @tr("Fit page");
+                        enabled: root.has-document;
+                        activated => { root.fit-page(); }
+                    }
+                    MenuSeparator { }
+                    // The licence of Slint asks for this entry; see docs/lizenz-slint.md.
+                    MenuItem {
+                        title: @tr("About Blatt");
+                        activated => { root.about(); }
+                    }
+                    MenuItem {
+                        title: @tr("Quit");
+                        activated => { root.quit(); }
+                    }
+                }
+                IconButton {
+                    label: @tr("Menu");
+                    icon: "M4 7h16M4 12h16M4 17h16";
+                    clicked => { menu.show({ x: 0px, y: self.height + 4px }); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Open");
+                shortcut: "Ctrl+O";
+                icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+                clicked => { root.open(); }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 40px;
+            preferred-width: 0px;
+            text: root.document-name;
+            color: Theme.ink;
+            font-size: Theme.text;
+            font-weight: 500;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            page-field := PageField {
+                page: root.page;
+                count: root.page-count;
+                enabled: root.has-document;
+                go-to(text) => { root.go-to(text); }
+                left => { root.leave-page-field(); }
+            }
+        }
+        Text {
+            text: root.has-document ? "/ " + root.page-count : "/ –";
+            color: Theme.mute;
+            font-size: Theme.text;
+            vertical-alignment: center;
+            // The field already tells the count.
+            accessible-role: none;
+        }
+        Rectangle { width: 6px; }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                width: 34px;
+                label: @tr("Zoom out");
+                shortcut: "Ctrl+−";
+                icon: "M6 12h12";
+                enabled: root.has-document;
+                clicked => { root.zoom-out(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            TextButton {
+                flat: true;
+                width: 62px;
+                text: root.has-document ? root.zoom-percent + " %" : "–";
+                label: @tr("Zoom {} percent, reset to actual size", root.zoom-percent);
+                enabled: root.has-document;
+                clicked => { root.actual-size(); }
+                Tooltip { text: @markdown("Actual size (Ctrl+0)"); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                width: 34px;
+                label: @tr("Zoom in");
+                shortcut: "Ctrl++";
+                icon: "M6 12h12M12 6v12";
+                enabled: root.has-document;
+                clicked => { root.zoom-in(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Fit width");
+                shortcut: "Ctrl+2";
+                icon: "M4 5v14M20 5v14M7 12h10M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5";
+                enabled: root.has-document;
+                checkable: true;
+                checked: root.has-document && root.fits-width;
+                clicked => { root.fit-width(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Fit page");
+                shortcut: "Ctrl+1";
+                icon: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 8h6v8H9z";
+                enabled: root.has-document;
+                checkable: true;
+                checked: root.has-document && root.fits-page;
+                clicked => { root.fit-page(); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}

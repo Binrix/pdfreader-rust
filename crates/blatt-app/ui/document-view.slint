@@ -1,0 +1,95 @@
+import { Theme, Modal } from "theme.slint";
+import { ScrollBar } from "controls.slint";
+
+// Device pixels relative to a movable origin near the view. Document
+// coordinates would outgrow 32-bit floats in long documents.
+export struct Area { x: float, y: float, width: float, height: float }
+
+export component DocumentView inherits Rectangle {
+    in property <[Area]> pages;
+    in property <[image]> tiles;
+    // Where each of the tiles goes; apart from the images, because setting an
+    // image uploads it to the GPU again.
+    in property <[Area]> tile-areas;
+    // Position of the origin in the view.
+    in property <float> origin-x;
+    in property <float> origin-y;
+    in property <int> page;
+    in property <int> page-count;
+    in property <float> scroll-x;
+    in property <float> scroll-y;
+    in property <float> share-x: 1;
+    in property <float> share-y: 1;
+
+    callback wheel(dx: length, dy: length, x: length, y: length, ctrl: bool, shift: bool);
+    callback scroll-to-x(position: float);
+    callback scroll-to-y(position: float);
+
+    clip: true;
+    background: Theme.desk;
+    forward-focus: scope;
+
+    scope := FocusScope {
+        enabled: !Modal.open;
+        accessible-role: main;
+        accessible-label: root.page-count == 0 ? @tr("No document") : @tr("Document, page {} of {}", root.page, root.page-count);
+    }
+    Rectangle {
+        x: root.origin-x * 1phx;
+        y: root.origin-y * 1phx;
+        width: 1px;
+        height: 1px;
+        for p in root.pages: Rectangle {
+            x: p.x * 1phx - 1px;
+            y: p.y * 1phx - 1px;
+            width: p.width * 1phx + 2px;
+            height: p.height * 1phx + 2px;
+            background: Theme.dark ? #000000 : #00000028;
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: p.width * 1phx;
+                height: p.height * 1phx;
+                background: white;
+            }
+        }
+        for tile[i] in root.tiles: Image {
+            property <Area> area: root.tile-areas[i];
+            x: self.area.x * 1phx;
+            y: self.area.y * 1phx;
+            width: self.area.width * 1phx;
+            height: self.area.height * 1phx;
+            source: tile;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        enabled: !Modal.open;
+        clicked => { scope.focus(); }
+        scroll-event(event) => {
+            root.wheel(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y, event.modifiers.control, event.modifiers.shift);
+            accept
+        }
+    }
+    ScrollBar {
+        label: @tr("Vertical position");
+        x: parent.width - self.width;
+        y: 2px;
+        width: 14px;
+        height: parent.height - (root.share-x < 1 ? 16px : 4px);
+        position: root.scroll-y;
+        visible-share: root.share-y;
+        scroll-to(position) => { root.scroll-to-y(position); }
+    }
+    ScrollBar {
+        label: @tr("Horizontal position");
+        vertical: false;
+        x: 2px;
+        y: parent.height - self.height;
+        width: parent.width - (root.share-y < 1 ? 16px : 4px);
+        height: 14px;
+        position: root.scroll-x;
+        visible-share: root.share-x;
+        scroll-to(position) => { root.scroll-to-x(position); }
+    }
+}
