@@ -15,10 +15,11 @@ use std::thread;
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::vello_cpu::{self, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings};
 
 /// Shifts every page by a distance too small to see.
@@ -207,98 +208,127 @@ fn worker(
             return;
         }
     };
-    let pages = pdf.pages();
-    let count = u32::try_from(pages.len()).unwrap_or(u32::MAX);
-    if ready.send(Ok(count)).is_err() {
-        return;
+    let mut painter = Painter::new(&pdf, renderer);
+    if ready.send(Ok(painter.page_count())).is_ok() {
+        painter.run(jobs);
+    }
+}
+
+/// Renders the pages of one document and keeps what hayro can use again.
+struct Painter<'a> {
+    pages: &'a [Page<'a>],
+    renderer: HayroRenderer,
+    /// Shared by all pages, so each font is parsed only once.
+    cache: RenderCache<'a>,
+    interpreter: InterpreterSettings,
+    resources: Resources,
+}
+
+impl<'a> Painter<'a> {
+    fn new(pdf: &'a Pdf, renderer: HayroRenderer) -> Self {
+        Self {
+            pages: pdf.pages(),
+            renderer,
+            cache: RenderCache::new(),
+            interpreter: InterpreterSettings::default(),
+            resources: Resources::default(),
+        }
     }
 
-    // Shared across all pages so fonts and decoded resources are parsed once per document.
-    let cache = RenderCache::new();
-    let interpreter = InterpreterSettings::default();
-    let settings = RenderSettings::default();
-    let raster = hayro::vello_cpu::RenderSettings::default();
-    let mut resources = Resources::default();
-
-    let page_at = |page: u32| {
-        pages
-            .get(page as usize)
-            .ok_or(Error::PageOutOfRange { page, count })
-    };
-    let size_of = |page: &hayro::hayro_syntax::page::Page<'_>| {
-        let (width, height) = page.render_dimensions();
-        Size { width, height }
-    };
-
-    for job in jobs {
-        match job {
-            Job::PageSize { page, reply } => {
-                let _ = reply.send(page_at(page).map(size_of));
-            }
-            Job::Render { req, cancel, reply } => {
-                let result = if cancel.is_cancelled() {
-                    Ok(None)
-                } else {
-                    page_at(req.page).and_then(|page| {
-                        let grid = TileGrid::with_edge(size_of(page), req.scale, req.edge);
-                        let (width, height) = grid.tile_size(req.col, req.row);
-                        if width == 0 || height == 0 {
-                            return Err(Error::TileOutOfRange);
-                        }
-                        let w = u16::try_from(width).map_err(|_| Error::TileTooLarge)?;
-                        let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
-
-                        // Shift the page so this tile's top-left corner lands at the origin.
-                        let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
-                        let transform = Affine::translate((offset(req.col), offset(req.row)))
-                            * Affine::scale(f64::from(req.scale))
-                            * page.initial_transform(true).to_kurbo();
-
-                        // vello_cpu builds a thread pool per context anyway, so the
-                        // thread count can follow each request's priority for free.
-                        let threads = hayro::vello_cpu::RenderSettings {
-                            num_threads: renderer.raster_threads_for(req.priority),
-                            ..raster
-                        };
-                        let mut ctx = RenderContext::new_with(w, h, threads);
-                        hayro::render_into(
-                            page,
-                            &cache,
-                            &interpreter,
-                            &settings,
-                            &mut ctx,
-                            transform,
-                        );
-                        ctx.flush();
-                        let mut pixmap = Pixmap::new(w, h);
-                        ctx.render_with(
-                            &mut pixmap,
-                            &mut resources,
-                            RasterizerSettings {
-                                target_init: TargetInit::Clear(WHITE),
-                                ..Default::default()
-                            },
-                        );
-
-                        if cancel.is_cancelled() {
-                            return Ok(None);
-                        }
-                        Ok(Some(Tile {
-                            page: req.page,
-                            scale: req.scale,
-                            edge: req.edge,
-                            col: req.col,
-                            row: req.row,
-                            width,
-                            height,
-                            rgba: pixmap.data_as_u8_slice().to_vec(),
-                        }))
-                    })
-                };
-                let _ = reply.send(result);
+    /// Answers jobs until nobody can send any more.
+    fn run(&mut self, jobs: Receiver<Job>) {
+        for job in jobs {
+            // A caller that has stopped waiting does not need the answer.
+            match job {
+                Job::PageSize { page, reply } => {
+                    let _ = reply.send(self.page(page).map(size));
+                }
+                Job::Render { req, cancel, reply } => {
+                    let _ = reply.send(self.render(&req, &cancel));
+                }
             }
         }
     }
+
+    fn page_count(&self) -> u32 {
+        u32::try_from(self.pages.len()).unwrap_or(u32::MAX)
+    }
+
+    fn page(&self, page: u32) -> Result<&'a Page<'a>, Error> {
+        self.pages
+            .get(page as usize)
+            .ok_or_else(|| Error::PageOutOfRange {
+                page,
+                count: self.page_count(),
+            })
+    }
+
+    /// Renders one tile, or nothing if `cancel` is set before the tile is done.
+    fn render(&mut self, req: &TileRequest, cancel: &CancelToken) -> Result<Option<Tile>, Error> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let page = self.page(req.page)?;
+        let grid = TileGrid::with_edge(size(page), req.scale, req.edge);
+        let (width, height) = grid.tile_size(req.col, req.row);
+        if width == 0 || height == 0 {
+            return Err(Error::TileOutOfRange);
+        }
+        let w = u16::try_from(width).map_err(|_| Error::TileTooLarge)?;
+        let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
+
+        // Shift the page so this tile's top-left corner lands at the origin.
+        let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
+        let transform = Affine::translate((offset(req.col), offset(req.row)))
+            * Affine::scale(f64::from(req.scale))
+            * page.initial_transform(true).to_kurbo();
+
+        // Every context starts a thread pool of its own, which takes about 0.5 ms. In
+        // return, the number of threads can differ from tile to tile.
+        let settings = vello_cpu::RenderSettings {
+            num_threads: self.renderer.raster_threads_for(req.priority),
+            ..Default::default()
+        };
+        let mut ctx = RenderContext::new_with(w, h, settings);
+        hayro::render_into(
+            page,
+            &self.cache,
+            &self.interpreter,
+            &RenderSettings::default(),
+            &mut ctx,
+            transform,
+        );
+        ctx.flush();
+
+        let mut rgba = vec![0; width as usize * height as usize * 4];
+        let target = PixmapMut::new(w, h, &mut rgba).expect("the buffer has the size of the tile");
+        ctx.render_with(
+            target,
+            &mut self.resources,
+            RasterizerSettings {
+                target_init: TargetInit::Clear(WHITE),
+                ..Default::default()
+            },
+        );
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        Ok(Some(Tile {
+            page: req.page,
+            scale: req.scale,
+            edge: req.edge,
+            col: req.col,
+            row: req.row,
+            width,
+            height,
+            rgba,
+        }))
+    }
+}
+
+fn size(page: &Page<'_>) -> Size {
+    let (width, height) = page.render_dimensions();
+    Size { width, height }
 }
 
 #[cfg(test)]
