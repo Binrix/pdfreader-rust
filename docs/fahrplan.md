@@ -13,6 +13,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 3 | Start und Nachschärfen | Erste Seite scharf nach 0,27 s (Skia) oder 0,40 s (FemtoVG), nach dem Zoom scharf nach 56 statt 77 ms. [spike-gui-3.md](spike-gui-3.md) |
 | 4 | Viewer-Kern | Crate `blatt-view`. [viewer-kern.md](viewer-kern.md) |
 | 5 | Text und Gliederung | Crate `blatt-text`. [spike-text.md](spike-text.md) |
+| 9 | Viewer-Kern angepasst | Planen vor dem Fenster, grobe Seitenstufe, Raster-Threads pro Aufruf. [viewer-kern.md](viewer-kern.md) |
 
 ## Entschieden: FemtoVG als Slint-Renderer
 
@@ -24,8 +25,7 @@ Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
 | # | Schritt | Ergebnis | wartet auf |
 |---|---|---|---|
-| 9 | **Viewer-Kern anpassen**: Die Erkenntnisse aus Schritt 3 übernehmen: planen, bevor das Fenster seine Größe kennt, eine grobe Seitenstufe als Ersatz, Zahl der Raster-Threads pro Aufruf. | `blatt-view` und `blatt-render-hayro` erweitert | – |
-| 6 | **Oberfläche**: Ein Slint-Fenster in `blatt-app` mit Öffnen, Scrollen, Zoom, Seitenanzeige und Über-Dialog mit `AboutSlint`. | Erste benutzbare Version, gegen die Werte der Spikes gemessen | 9 |
+| 6 | **Oberfläche**: Ein Slint-Fenster in `blatt-app` mit Öffnen, Scrollen, Zoom, Seitenanzeige und Über-Dialog mit `AboutSlint`. | Erste benutzbare Version, gegen die Werte der Spikes gemessen | – |
 | 7 | **Suche, Miniaturen, Gliederungsleiste** | Viewer 0.1 | 6 |
 
 ## Bearbeiten 0.2
