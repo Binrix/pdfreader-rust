@@ -303,6 +303,8 @@ fn worker(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
     use blatt_render::DEFAULT_TILE_EDGE;
 
@@ -465,6 +467,42 @@ mod tests {
     }
 
     #[test]
+    fn rotation_and_crop_box_apply() {
+        let r = HayroRenderer::new();
+        let tile = |extra: &str| {
+            let doc = r.open(a4(extra, BLACK_CORNER)).unwrap();
+            let size = r.page_size(&doc, 0).unwrap();
+            let whole = TileRequest {
+                edge: 1024,
+                ..request(0, 0)
+            };
+            let tile = r.render_tile(&doc, &whole, &CancelToken::new());
+            let tile = tile.unwrap().unwrap();
+            assert_eq!(
+                (tile.width as f32, tile.height as f32),
+                (size.width, size.height)
+            );
+            tile
+        };
+        let (black, white) = ([0, 0, 0, 255], [255; 4]);
+
+        // Turned clockwise, the top-left corner becomes the top-right one.
+        let turned = tile("/Rotate 90");
+        assert_eq!((turned.width, turned.height), (842, 595));
+        assert_eq!(pixel(&turned, 830, 10), black);
+        for (x, y) in [(10, 10), (10, 585), (830, 585)] {
+            assert_eq!(pixel(&turned, x, y), white, "({x}, {y})");
+        }
+
+        // 100 points off the left and 200 off the top leave 197.5 by 221 of the rectangle.
+        let cropped = tile("/CropBox [100 0 595 642]");
+        assert_eq!((cropped.width, cropped.height), (495, 642));
+        assert_eq!(pixel(&cropped, 190, 215), black);
+        assert_eq!(pixel(&cropped, 205, 215), white);
+        assert_eq!(pixel(&cropped, 190, 226), white);
+    }
+
+    #[test]
     fn raster_threads_produce_the_same_pixels() {
         let single = HayroRenderer::new();
         let multi = HayroRenderer::with_raster_threads(4);
@@ -527,6 +565,39 @@ mod tests {
             .render_tile(&doc, &request(9, 9), &CancelToken::new())
             .unwrap_err();
         assert_eq!(err, Error::TileOutOfRange);
+    }
+
+    #[test]
+    fn cancelling_while_a_tile_renders_drops_it() {
+        let lines: String = (0..40_000)
+            .map(|i| format!("{} 0 m {} 842 l S\n", i % 595, i * 7 % 595))
+            .collect();
+        let r = HayroRenderer::new();
+        let doc = r.open(a4("", &lines)).unwrap();
+        let req = request(0, 0);
+        let start = Instant::now();
+        assert!(
+            r.render_tile(&doc, &req, &CancelToken::new())
+                .unwrap()
+                .is_some()
+        );
+        let took = start.elapsed();
+
+        let cancel = CancelToken::new();
+        let tile = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(took / 4);
+                cancel.cancel();
+            });
+            r.render_tile(&doc, &req, &cancel)
+        });
+        assert!(tile.unwrap().is_none());
+        assert!(
+            r.render_tile(&doc, &req, &CancelToken::new())
+                .unwrap()
+                .is_some(),
+            "the document still renders"
+        );
     }
 
     #[test]
