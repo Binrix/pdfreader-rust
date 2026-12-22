@@ -29,6 +29,7 @@ mod search;
 mod settings;
 mod sidebar;
 mod text;
+mod texts;
 mod thumbs;
 mod tiles;
 mod zoom;

@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use blatt_text::{Rect, SearchMatch};
+use blatt_text::Rect;
 
 /// The matches on one page, stored compactly: a letter can occur a million times.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,13 +40,15 @@ impl PageMatches {
     }
 }
 
-impl FromIterator<SearchMatch> for PageMatches {
-    fn from_iter<I: IntoIterator<Item = SearchMatch>>(matches: I) -> Self {
+/// Collects the areas of each match.
+impl<M: IntoIterator<Item = Rect>> FromIterator<M> for PageMatches {
+    fn from_iter<I: IntoIterator<Item = M>>(matches: I) -> Self {
         let mut out = Self::default();
         for m in matches {
+            let start = out.rects.len();
+            out.rects.extend(m);
             // Without an area there is nothing to show or to jump to.
-            if !m.rects.is_empty() {
-                out.rects.extend(m.rects);
+            if out.rects.len() > start {
                 out.ends.push(out.rects.len() as u32);
             }
         }
@@ -288,16 +290,13 @@ impl Search {
 mod tests {
     use super::*;
 
-    fn line(y: f32) -> SearchMatch {
-        SearchMatch {
-            chars: 0..1,
-            rects: vec![Rect {
-                x0: 0.0,
-                y0: y,
-                x1: 10.0,
-                y1: y + 10.0,
-            }],
-        }
+    fn line(y: f32) -> Vec<Rect> {
+        vec![Rect {
+            x0: 0.0,
+            y0: y,
+            x1: 10.0,
+            y1: y + 10.0,
+        }]
     }
 
     /// A page with matches at these heights.
@@ -319,14 +318,8 @@ mod tests {
 
     #[test]
     fn matches_over_several_lines_stay_together() {
-        let two_lines = SearchMatch {
-            chars: 0..2,
-            rects: [line(0.0).rects, line(20.0).rects].concat(),
-        };
-        let nowhere = SearchMatch {
-            chars: 0..1,
-            rects: Vec::new(),
-        };
+        let two_lines = [line(0.0), line(20.0)].concat();
+        let nowhere = Vec::new();
         let m: PageMatches = [line(5.0), two_lines, nowhere, line(40.0)]
             .into_iter()
             .collect();

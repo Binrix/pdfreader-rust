@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::Arc;
 
-use blatt_text::{Error, PageText, SearchQuery, TextDocument};
+use blatt_text::{Error, PageText, Rect, SearchQuery, SearchText, TextDocument};
 use support::{PdfBuilder, helvetica, page};
 
 /// Page 0 exercises grouping and render modes, page 1 is rotated by 90 degrees.
@@ -177,4 +177,36 @@ fn pages_can_be_extracted_on_several_threads() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert_eq!(texts[1], "Rotated");
+}
+
+#[test]
+fn kept_text_gives_the_matches_of_the_page() {
+    let doc = TextDocument::open(sample()).unwrap();
+    for page in 0..doc.page_count() {
+        let page = doc.page_text(page).unwrap();
+        let kept = SearchText::new(&page);
+        for text in [
+            "silbentrennung",
+            "-",
+            "world kerning",
+            "e",
+            "grüße",
+            "Rotated",
+            "hidden",
+            "n g",
+            "absent",
+        ] {
+            let query = SearchQuery::new(text).unwrap();
+            let kept: Vec<Vec<Rect>> = kept.find(&query).map(|m| m.rects().collect()).collect();
+            let matches = page.find(&query);
+            let rects: Vec<Vec<Rect>> = matches.iter().map(|m| m.rects.clone()).collect();
+            assert_eq!(kept, rects, "{text}");
+            for m in &matches {
+                for (kept, exact) in m.rects.iter().zip(page.rects(m.chars.clone())) {
+                    assert!(close(kept.x0, exact.x0) && close(kept.x1, exact.x1));
+                    assert!(close(kept.y0, exact.y0) && close(kept.y1, exact.y1));
+                }
+            }
+        }
+    }
 }
