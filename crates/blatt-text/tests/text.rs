@@ -41,6 +41,20 @@ fn groups_characters_into_words_and_lines() {
 }
 
 #[test]
+fn a_blank_glyph_without_a_mapping_is_a_space() {
+    let mut b = PdfBuilder::default();
+    let pages = b.reserve();
+    let font = b.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+         /Encoding << /Type /Encoding /Differences [ 2 /g3 ] >> >>",
+    );
+    let content = b.add_stream("BT /F1 12 Tf 72 700 Td (two\\002words) Tj ET");
+    let first = b.add(page(pages, font, content, ""));
+    let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
+    assert_eq!(doc.page_text(0).unwrap().text(), "two words");
+}
+
+#[test]
 fn boxes_are_in_top_left_page_space() {
     let page = first_page();
     assert_eq!((page.width, page.height), (612.0, 792.0));

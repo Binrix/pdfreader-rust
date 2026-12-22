@@ -162,6 +162,7 @@ impl Reader {
                     |text| PageResult {
                         matches: text.find(query).into_iter().collect(),
                         has_text: !text.words.is_empty(),
+                        is_garbled: text.is_mostly_unknown(),
                     },
                 );
                 let delivered = self.outbox.send(Message::Searched {

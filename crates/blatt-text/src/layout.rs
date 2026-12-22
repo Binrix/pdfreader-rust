@@ -127,6 +127,14 @@ impl PageText {
         out
     }
 
+    /// Returns whether the font gives no mapping for most of the characters, so
+    /// that a search misses text that is there to see.
+    pub fn is_mostly_unknown(&self) -> bool {
+        let words = || self.words.iter().flat_map(|w| &self.chars[w.chars.clone()]);
+        let unknown = words().filter(|c| c.c == '\u{FFFD}').count();
+        unknown * 2 > words().count()
+    }
+
     /// Returns the index of the character whose box contains `p`.
     pub fn char_at(&self, p: Point) -> Option<usize> {
         self.chars
@@ -377,6 +385,13 @@ pub(crate) mod tests {
         assert_eq!(rects.len(), 2);
         assert_eq!((rects[0].x0, rects[0].x1), (30.0, 45.0));
         assert_eq!((rects[1].x0, rects[1].x1), (10.0, 25.0));
+    }
+
+    #[test]
+    fn a_few_unknown_characters_do_not_make_a_page_unreadable() {
+        assert!(!page(&[]).is_mostly_unknown());
+        assert!(!page(&["\u{FFFD} item", "\u{FFFD} item"]).is_mostly_unknown());
+        assert!(page(&["5", "\u{FFFD}\u{FFFD} \u{FFFD}"]).is_mostly_unknown());
     }
 
     #[test]

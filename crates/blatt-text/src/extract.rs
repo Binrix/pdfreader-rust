@@ -77,7 +77,7 @@ impl Collector {
                 direction = ((along.0 / len) as f32, (along.1 / len) as f32);
             }
 
-            let text = unicode(glyph.as_unicode());
+            let text = unicode(glyph.as_unicode().or_else(|| blank(glyph)));
             let n = text.len().max(1) as f64;
             for (i, &ch) in text.iter().enumerate() {
                 // Ligatures expand to several characters that share the glyph's box evenly.
@@ -115,6 +115,17 @@ impl Collector {
                 visible,
             });
         }
+    }
+}
+
+/// Returns a space for a glyph that draws nothing.
+///
+/// Some producers leave the space out of an otherwise complete `ToUnicode`
+/// table; as an unknown character it would glue the words around it together.
+fn blank(glyph: &Glyph<'_>) -> Option<BfString> {
+    match glyph {
+        Glyph::Outline(g) if g.outline().elements().is_empty() => Some(BfString::Char(' ')),
+        _ => None,
     }
 }
 

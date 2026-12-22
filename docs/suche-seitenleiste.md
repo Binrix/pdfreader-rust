@@ -19,7 +19,7 @@ Kurzfassung: Der Start ist gleich schnell geblieben (408 statt 409 ms, auch mit 
 
 - Gesucht wird beim Tippen, ab dem oberen Rand der Ansicht und am Ende von vorn weiter. Wer weitertippt, bleibt beim selben Ausgangspunkt, der Treffer springt also nicht mit jedem Buchstaben weiter.
 - Die Anzeige nennt Treffer und Anzahl, etwa „3 of 17“, während der Suche mit „…“ dahinter. Solange Seiten vor dem Treffer noch fehlen, wachsen beide Zahlen.
-- Ohne Treffer steht dort „No matches“. Hat das Dokument gar keinen Text, etwa ein Scan, steht dort „This document has no searchable text“.
+- Ohne Treffer steht dort „No matches“. Hat das Dokument gar keinen Text, etwa ein Scan, steht dort „This document has no searchable text“. Ist auf mindestens einer Seite der größte Teil des Texts nicht lesbar, steht dort „No matches, but some text cannot be read“.
 - Alle Treffer sind gelb, der aktuelle ist orange und umrandet. Der Text bleibt darunter lesbar.
 - Ein Sprung bringt den Treffer in das obere Drittel. Ist er schon mit Abstand zum Rand zu sehen, bewegt sich nichts.
 - F3 nach Esc setzt beim letzten Treffer fort. Nach einem Dokumentwechsel mit offener Suchleiste wird im neuen Dokument gesucht.
@@ -167,5 +167,6 @@ Der Budget-Anhang enthält den Suchtext „zoom page“ nicht, dort gibt es desh
 - Sehr viele Treffer bei kleinem Zoom kosten Bilder, siehe Messwerte.
 - Der Zoom, den manche Gliederungsziele verlangen, wird nicht übernommen. Einträge, die ins Web führen, sind ohne Funktion.
 - Miniaturen erscheinen nacheinander, bei aufwendigen Seiten sichtbar. Während Kacheln der Hauptansicht warten, kommt keine dazu.
+- Manche PDFs sagen nicht, welche Buchstaben ihre Schrift zeigt. Solcher Text ist sichtbar, wird aber nicht gefunden. Im Testkorpus enthalten 8 von 95 lesbaren Dateien solche Zeichen, in 4 davon ist es der größte Teil des Texts, etwa in `pdfjs-TAMReview`. Dort nennt die Datei nur Glyphennummern der Schrift Cambria; mit der in Windows installierten Cambria ließen sich alle 80 Zeichen zuordnen, die Breiten stimmen überein. Umgesetzt ist das nicht.
 - Es gelten die Grenzen von [`blatt-text`](spike-text.md) bei der Suche, etwa bei Arabisch, Hebräisch und Akzenten. Optionen wie „ganzes Wort“ gibt es nicht.
 - Der Pixeltest läuft nur auf Anforderung, nicht mit `cargo test`.

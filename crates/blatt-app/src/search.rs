@@ -62,6 +62,8 @@ pub struct PageResult {
     pub matches: PageMatches,
     /// Whether the page has any text at all.
     pub has_text: bool,
+    /// Whether most of its text cannot be read, though it is there to see.
+    pub is_garbled: bool,
 }
 
 /// One match: its page and its place among the matches there.
@@ -89,6 +91,7 @@ pub struct Search {
     searched: usize,
     total: usize,
     has_text: bool,
+    is_garbled: bool,
     unreadable: bool,
     current: Option<Hit>,
     /// Matches to move on (or back, if negative) as soon as the results allow it.
@@ -114,6 +117,7 @@ impl Search {
             searched: 0,
             total: 0,
             has_text: false,
+            is_garbled: false,
             unreadable: false,
             current: None,
             steps: 0,
@@ -127,6 +131,7 @@ impl Search {
             self.searched += 1;
             self.total += result.matches.len();
             self.has_text |= result.has_text;
+            self.is_garbled |= result.is_garbled;
             *slot = Some(result.matches);
         }
     }
@@ -222,6 +227,7 @@ impl Search {
             }
             None if self.unreadable => "The text of this document cannot be read".into(),
             None if !self.is_finished() => "Searching …".into(),
+            None if self.is_garbled => "No matches, but some text cannot be read".into(),
             None if self.has_text => "No matches".into(),
             None => "This document has no searchable text".into(),
         }
@@ -299,6 +305,7 @@ mod tests {
         PageResult {
             matches: ys.iter().map(|&y| line(y)).collect(),
             has_text: true,
+            is_garbled: false,
         }
     }
 
@@ -445,6 +452,14 @@ mod tests {
         let mut s = search(1, 0, 0.0);
         s.add(0, PageResult::default());
         assert_eq!(s.status(), "This document has no searchable text");
+        let mut s = search(2, 0, 0.0);
+        s.add(0, page(&[]));
+        let garbled = PageResult {
+            is_garbled: true,
+            ..page(&[])
+        };
+        s.add(1, garbled);
+        assert_eq!(s.status(), "No matches, but some text cannot be read");
     }
 
     #[test]
