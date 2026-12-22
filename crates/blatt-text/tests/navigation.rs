@@ -62,7 +62,9 @@ fn sample() -> Arc<[u8]> {
     );
     b.set(
         broken,
-        format!("<< /Title (Kaputt) /Parent {outlines} 0 R /Next {overview} 0 R /Dest [999 0 R /Fit] >>"),
+        format!(
+            "<< /Title (Kaputt) /Parent {outlines} 0 R /Next {overview} 0 R /Dest [999 0 R /Fit] >>"
+        ),
     );
     // UTF-16 title, and a `/Next` that loops back to the first item.
     b.set(
@@ -106,10 +108,16 @@ fn reads_the_outline_with_all_kinds_of_targets() {
     let ch1 = &outline[0];
     assert!(ch1.open);
     // XYZ 72 700 on a 792-point page: 92 points from the top; zoom 0 means "keep".
-    assert_eq!(ch1.target, dest(0, Some((72.0, 92.0)), Fit::Xyz { zoom: None }));
+    assert_eq!(
+        ch1.target,
+        dest(0, Some((72.0, 92.0)), Fit::Xyz { zoom: None })
+    );
     assert_eq!(ch1.children.len(), 2);
     assert_eq!(ch1.children[0].title, "Abschnitt 1.1");
-    assert_eq!(ch1.children[0].target, dest(1, Some((0.0, 292.0)), Fit::Width));
+    assert_eq!(
+        ch1.children[0].target,
+        dest(1, Some((0.0, 292.0)), Fit::Width)
+    );
     assert_eq!(ch1.children[1].target, dest(2, None, Fit::Page));
 
     assert_eq!(

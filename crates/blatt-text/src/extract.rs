@@ -33,7 +33,10 @@ impl Collector {
         let Some(first) = glyphs.first() else {
             return;
         };
-        let key = ((props.transform * first.transform()).as_coeffs(), glyphs.len());
+        let key = (
+            (props.transform * first.transform()).as_coeffs(),
+            glyphs.len(),
+        );
         if self.last_run == Some(key) {
             return;
         }

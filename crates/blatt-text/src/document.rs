@@ -13,11 +13,11 @@ use hayro_interpret::{
     Context, InterpreterCache, InterpreterSettings, RenderContent, interpret_page,
 };
 
+use crate::Error;
 use crate::extract::Collector;
 use crate::layout::PageText;
 use crate::nav::{Destination, Link, NamedDests, Nav, OutlineItem, page_transform};
 use crate::search::{SearchMatch, SearchQuery};
-use crate::Error;
 
 /// A PDF opened for reading text, outline, labels and links.
 ///

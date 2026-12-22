@@ -65,8 +65,12 @@ fn bench(path: &str, query: &SearchQuery, threads: usize) -> Result<String, Box<
                 words += page.words.len();
                 lines += page.lines.len();
                 let g = Instant::now();
-                let regrouped =
-                    PageText::new(page.width, page.height, page.chars.clone(), page.runs.clone());
+                let regrouped = PageText::new(
+                    page.width,
+                    page.height,
+                    page.chars.clone(),
+                    page.runs.clone(),
+                );
                 grouping += g.elapsed();
                 drop(regrouped);
                 let s = Instant::now();
