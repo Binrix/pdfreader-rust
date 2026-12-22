@@ -95,6 +95,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "blatt-text"
+version = "0.1.0"
+dependencies = [
+ "hayro-interpret",
+]
+
+[[package]]
 name = "blatt-view"
 version = "0.1.0"
 dependencies = [

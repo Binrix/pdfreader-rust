@@ -1,0 +1,13 @@
+[package]
+name = "blatt-text"
+description = "Positioned text, words, lines and search, plus outline, destinations, page labels and links."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hayro-interpret.workspace = true
+
+[lints]
+workspace = true
