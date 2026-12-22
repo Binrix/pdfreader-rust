@@ -1,2 +1,4 @@
 # Git for Windows cannot run hooks with CRLF line endings.
 .githooks/* text eol=lf
+# Byte for byte as published, so the copy can be compared with the original.
+/vendor/femtovg/** -text
