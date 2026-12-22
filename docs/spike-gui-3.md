@@ -17,6 +17,8 @@ Teil 1 (iced gegen Slint): [spike-gui.md](spike-gui.md) · Teil 2 (Kacheln, Nach
 
 **Empfehlung für `blatt-app`:** Skia mit OpenGL zuerst (Rückfall auf D3D und Software bleibt erhalten); erste Seite rendern, solange der GPU-Kontext entsteht; drei Render-Threads, vier Raster-Threads für sichtbare Kacheln, einer für den Rest; sichtbare Kacheln von der Mitte aus; grobe Seitenbilder als Rückfallebene. Kein Abbruch laufender Aufträge nötig.
 
+**Entscheidung (22.12.2026):** `blatt-app` nutzt FemtoVG ohne `require_opengl()`, weil Skia beim Build vorkompilierte Bibliotheken von GitHub lädt. Die übrigen Empfehlungen gelten unverändert.
+
 ## Aufbau
 
 Weiter im Programm [`spikes/gui-slint/src/bin/tiles.rs`](../spikes/gui-slint/src/bin/tiles.rs) aus Teil 2, mit diesen Erweiterungen:

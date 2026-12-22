@@ -14,9 +14,9 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 4 | Viewer-Kern | Crate `blatt-view`. [viewer-kern.md](viewer-kern.md) |
 | 5 | Text und Gliederung | Crate `blatt-text`. [spike-text.md](spike-text.md) |
 
-## Offene Entscheidung
+## Entschieden: FemtoVG als Slint-Renderer
 
-**Slint-Renderer für `blatt-app`: Skia oder FemtoVG.** Skia zeigt die erste Seite 0,13 s früher. Dafür wird das Programm 11 MB größer, und der erste Build lädt vorkompilierte Bibliotheken von GitHub.
+`blatt-app` nutzt FemtoVG. Skia zeigt die erste Seite zwar gut 0,1 s früher, lädt beim Build aber vorkompilierte Bibliotheken von GitHub, und das ist nicht gewünscht. `require_opengl()` wird nicht gesetzt: Es spart nur rund 30 ms, und ohne OpenGL würde Slint dann nicht mehr auf den Software-Renderer ausweichen. Die erste Seite ist so nach etwa 0,43 s scharf.
 
 ## Viewer 0.1
 
@@ -24,9 +24,8 @@ Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
 | # | Schritt | Ergebnis | wartet auf |
 |---|---|---|---|
-| 8 | **Systemschriften**: Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden heute gar nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften. | CJK-Testseite sichtbar, Vergleich mit dem Corpus wiederholt | – |
-| 9 | **Viewer-Kern anpassen**: Die Erkenntnisse aus Schritt 3 übernehmen: planen, bevor das Fenster seine Größe kennt, eine grobe Seitenstufe als Ersatz, Zahl der Raster-Threads pro Aufruf. | `blatt-view` und `blatt-render-hayro` erweitert | 8, weil beide `blatt-render-hayro` ändern |
-| 6 | **Oberfläche**: Ein Slint-Fenster in `blatt-app` mit Öffnen, Scrollen, Zoom, Seitenanzeige und Über-Dialog mit `AboutSlint`. | Erste benutzbare Version, gegen die Werte der Spikes gemessen | 9 und der Entscheidung zum Slint-Renderer |
+| 9 | **Viewer-Kern anpassen**: Die Erkenntnisse aus Schritt 3 übernehmen: planen, bevor das Fenster seine Größe kennt, eine grobe Seitenstufe als Ersatz, Zahl der Raster-Threads pro Aufruf. | `blatt-view` und `blatt-render-hayro` erweitert | – |
+| 6 | **Oberfläche**: Ein Slint-Fenster in `blatt-app` mit Öffnen, Scrollen, Zoom, Seitenanzeige und Über-Dialog mit `AboutSlint`. | Erste benutzbare Version, gegen die Werte der Spikes gemessen | 9 |
 | 7 | **Suche, Miniaturen, Gliederungsleiste** | Viewer 0.1 | 6 |
 
 ## Bearbeiten 0.2
@@ -37,8 +36,9 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 - Die Seitenbefehle aus `blatt-doc` werden ans Speichern angebunden. Der Verlauf kommt auf Wunsch ins PDF, „Bereinigt speichern“ hinterlässt nur eine Markierung.
 - Anmerkungen und Formulare.
 
-## Nebenbei zu klären
+## Später und nebenbei
 
+- **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften.
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
 - **Slint:** Drei Detailfragen zur Lizenz stehen in [lizenz-slint.md](lizenz-slint.md). Die Frage zu Plugin-Panels muss geklärt sein, bevor die Plugin-API festgeschrieben wird.
 - **Text:** Suche in Arabisch und Hebräisch, Lesereihenfolge bei Tabellen, siehe [spike-text.md](spike-text.md).

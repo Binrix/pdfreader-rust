@@ -447,12 +447,12 @@ footer{color:var(--mute);font-size:14px}
 
 <section class="band" id="performance">
 <div class="wrap">
-  <h2>Messungen: 120 Hz gehalten, erste Seite nach 0,3–0,4 s</h2>
+  <h2>Messungen: 120 Hz gehalten, erste Seite nach 0,4 s</h2>
   <p class="note">Mehrere Spikes im Dezember 2026: PDFium gegen hayro als Renderer, iced gegen Slint als Oberfläche, dazu Start und Zoom. Release-Build, Werte aus mehreren Läufen, Ryzen 5 2600X mit Radeon RX 580 und 120-Hz-Monitor. Tempo gemessen auf synthetischen Dateien (bis 5.000 Seiten, 10.000 Vektorobjekte) und drei echten PDFs, Darstellungstreue auf 100 frei lizenzierten PDFs. Die Zielwerte bleiben CI-Schranke, sobald es die App gibt.</p>
   <div class="figs">
     <div class="fig"><b>120 Hz</b><span>beim Scrollen gehalten, mit iced und Slint; 0–1 % verpasste Frames · Ziel erreicht</span></div>
     <div class="fig"><b>15–20 ms</b><span>um eine typische Seite zu rendern; echte Folien und Textsatz 6–22 ms · Ziel erreicht</span></div>
-    <div class="fig"><b>0,27 / 0,40 s</b><span>vom Start bis zur scharfen ersten Seite mit Skia / FemtoVG, weil sie schon während der GPU-Initialisierung gerendert wird. Ursprüngliches Ziel 200 ms verfehlt, angepasstes Ziel 600 ms erreicht</span></div>
+    <div class="fig"><b>≈ 0,4 s</b><span>vom Start bis zur scharfen ersten Seite mit Slint und FemtoVG, weil sie schon während der GPU-Initialisierung gerendert wird. Ursprüngliches Ziel 200 ms verfehlt, angepasstes Ziel 600 ms erreicht</span></div>
     <div class="fig"><b>4 / 12 ms</b><span>Öffnen von 5.000 Seiten mit PDFium / hayro. Lazy bei PDFium, bei hayro wächst es mit der Seitenzahl</span></div>
     <div class="fig"><b>44 ms</b><span>für eine extrem komplexe Vektorseite mit hayro und 4 Raster-Threads; PDFium braucht 173 ms</span></div>
     <div class="fig"><b>1024 px</b><span>pro Render-Aufruf. 256-px-Aufrufe kosten bei PDFium 20–30 %, bei hayro das 3- bis 5-Fache</span></div>
@@ -565,7 +565,7 @@ world plugin {
       <tr><td>Rendering</td><td>hayro (reines Rust)</td><td>PDFium über pdfium-render</td><td>doppelt so schnell auf komplexen Seiten, parallel ohne Prozess-Pool, keine DLL, speichersicher; echte Dokumente unterscheiden sich nur in der Kantenglättung. PDFium bleibt nur zum Vergleich</td></tr>
       <tr><td>PDF lesen und schreiben</td><td>eigener Lazy-Parser, lopdf für den Start</td><td>pdf-rs</td><td>Bearbeiten braucht ein beschreibbares Objektmodell; inkrementelles Schreiben selbst umsetzen</td></tr>
       <tr><td>Oberfläche</td><td>Slint unter der gebührenfreien Lizenz</td><td>iced</td><td>120 Hz wie iced, aber schnellerer Start (0,43 statt 0,70 s), weniger Speicher und als einziges barrierefrei</td></tr>
-      <tr><td>GPU</td><td>OpenGL über Slint, Skia oder FemtoVG noch offen</td><td>wgpu</td><td>Skia zeigt die erste Seite 0,13 s früher, macht das Programm aber 11 MB größer und lädt beim Build fertige Bibliotheken; wgpu startet langsamer</td></tr>
+      <tr><td>GPU</td><td>OpenGL über Slints FemtoVG</td><td>Skia</td><td>lädt beim Build keine fertigen Bibliotheken nach und weicht ohne OpenGL auf den Software-Renderer aus; Skia startet gut 0,1 s schneller, holt aber fertige Bibliotheken von GitHub und macht das Programm 11 MB größer</td></tr>
       <tr><td>Plugins</td><td>wasmtime mit Component Model</td><td>mlua</td><td>Sandbox, Plugins in beliebigen Sprachen</td></tr>
       <tr><td>Parallelität</td><td>ein Thread pro Dokument, Raster-Threads von vello_cpu</td><td>Prozess-Pool (bei PDFium nötig)</td><td>hayro hat keinen globalen Zustand; PDFium serialisiert jeden Aufruf pro Prozess</td></tr>
       <tr><td>Barrierefreiheit</td><td>AccessKit, in Slint eingebaut</td><td>–</td><td>im Spike über UI Automation geprüft: Buttons, Text, Eingabefeld und Seiten sind sichtbar</td></tr>
@@ -616,7 +616,7 @@ world plugin {
   <h2>Risiken und Gegenmaßnahmen</h2>
   <div>
     <div class="risk"><b>Darstellungsfehler bei exotischen PDFs</b><span>hayro kann nicht isolierte und Knockout-Transparenzgruppen noch nicht, und nicht eingebettete CJK-Schriften fehlen, bis Systemschriften angebunden sind. Pixelvergleich gegen PDFium über den Corpus (<code>render-spike diff</code>) mit jeder hayro-Version wiederholen.</span></div>
-    <div class="risk"><b>Start dauert auf anderen Rechnern länger</b><span>Im Spike ist die erste Seite nach 0,27–0,40 s scharf, gemessen auf einem Rechner. Erste Seite während der GPU-Initialisierung rendern; Ziel unter 600 ms auch auf schwächerer Hardware prüfen.</span></div>
+    <div class="risk"><b>Start dauert auf anderen Rechnern länger</b><span>Im Spike ist die erste Seite nach etwa 0,4 s scharf, gemessen auf einem Rechner. Erste Seite während der GPU-Initialisierung rendern; Ziel unter 600 ms auch auf schwächerer Hardware prüfen.</span></div>
     <div class="risk"><b>Speicher läuft beim Scrollen voll</b><span>30 ganze Seiten belegten im Spike 240–310 MB. Seiten-Cache mit festem Budget, Kacheln außerhalb der Sicht verwerfen.</span></div>
     <div class="risk"><b>Zwei Objektmodelle laufen auseinander</b><span>Das Render-Backend parst selbst, der eigene Kern bearbeitet. Nach dem Speichern neu laden; langfristig ein gemeinsamer Parser.</span></div>
     <div class="risk"><b>Geteilte Dateien verraten alte Inhalte</b><span>Inkrementelles Speichern lässt frühere Fassungen in der Datei. Verlauf nur auf Wunsch, „Bereinigt speichern“ schreibt neu und hinterlässt nur eine Markierung.</span></div>
@@ -628,11 +628,10 @@ world plugin {
   </div>
   <h3 style="margin-top:36px">Nächste Schritte</h3>
   <ol class="next">
-    <li>Slint-Renderer für die App festlegen: Skia oder FemtoVG.</li>
-    <li>Systemschriften an hayro anbinden, damit nicht eingebettete Schriften (vor allem CJK) erscheinen.</li>
     <li>Viewer-Kern um die Erkenntnisse aus dem Start- und Zoom-Spike erweitern.</li>
     <li>Fenster in <code>blatt-app</code>: Öffnen, Scrollen, Zoom, Seitenanzeige, Über-Dialog.</li>
     <li>Suche, Miniaturen und Gliederungsleiste – damit ist der Viewer 0.1 vollständig.</li>
+    <li>Später: Systemschriften an hayro anbinden, damit nicht eingebettete Schriften (vor allem CJK) erscheinen.</li>
   </ol>
 </div>
 </section>
