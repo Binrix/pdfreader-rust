@@ -84,6 +84,8 @@ Je 7 Läufe nach einem verworfenen, Median, gemessen ab `main`.
 
 Der Start ist rund 35–40 ms langsamer als im Spike. Vermutlich liegt das an der größeren Oberfläche mit Schrift, Symbolen und Menü; aufgeschlüsselt ist es nicht. Der jeweils erste Lauf nach dem Bauen brauchte 700–760 ms. Ein echter Kaltstart nach dem Hochfahren ist nicht gemessen.
 
+**Korrektur:** Bei diesen Messungen war das erste Bild noch falsch zusammengesetzt, siehe [Falsche Einzelbilder](#falsche-einzelbilder). Scharf und richtig war erst das zweite. Seit der Korrektur stimmt schon das erste; die Startzeit blieb im direkten Vergleich gleich (Median 450 ms vorher, 446 ms nachher; maximiertes Fenster, ohne LTO). Der Arbeitsspeicher nach dem Start ist dabei von 108 auf 132 MB gestiegen, weil die Kacheln jetzt schon im ersten Bild stecken. Die Speicherwerte in der Tabelle sind also zu niedrig.
+
 ### Bildrate
 
 Ein Bild gilt als verpasst, wenn es länger als 12,5 ms braucht.
@@ -114,6 +116,19 @@ text-100, je drei Läufe:
 Die Begrenzung kostet also bis zu rund 30 ms beim Schärfen, die Bildmitte ist dabei meist zuerst fertig. Bei vector-30 war der Unterschied kleiner (längstes Bild 25 statt 17 ms, je ein Lauf).
 
 Nicht begrenzt sind Kacheln, die schon im Cache liegen: Beim Zurückzoomen kommen sie auf einmal ins Bild. Daher stammt vermutlich der unveränderte Wert in der letzten Zeile.
+
+### Falsche Einzelbilder
+
+Beim Scrollen sprang das Bild kurz, und für einen Moment war ein schwarzer Kasten zu sehen. Ursache: Die Ansicht wurde in `RenderingState::BeforeRendering` geändert. Slint gleicht seine Elemente aber schon davor mit den Modellen ab. Neue Positionen wirkten deshalb sofort, neue und entfernte Kacheln und Seiten erst ein Bild später. Jetzt bereitet `blatt-app` jedes Bild bei `RedrawRequested` vor, das allererste bei `RenderingSetup`.
+
+Geprüft mit einem Wegwerfprogramm, das jedes gezeichnete Bild aus der GPU liest und mit den Kacheln des Viewer-Kerns vergleicht:
+
+| | vorher | nachher |
+| --- | --- | --- |
+| Falsche Bilder beim Scrollen | 181 von 1830 | 0 von 5207 |
+| Falsche Bilder beim Scrollen und Zoomen | nicht gemessen | 0 von 918 |
+
+Die Messungen mit `--bench` zeigen solche Fehler nicht: Sie prüfen, was der Viewer-Kern liefert, nicht die Pixel auf dem Bildschirm. Einen automatischen Test dafür gibt es noch nicht.
 
 ## Geprüft
 

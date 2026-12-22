@@ -132,7 +132,8 @@ pub fn create(
     connect(&ui);
     let frames_announced = window
         .set_rendering_notifier(|state, _| match state {
-            RenderingState::BeforeRendering => with_app(App::before_frame),
+            // The very first frame is drawn into the hidden window, without a redraw event.
+            RenderingState::RenderingSetup => with_app(App::before_frame),
             #[cfg(feature = "bench")]
             RenderingState::AfterRendering => with_app(App::after_frame),
             _ => {}
@@ -201,6 +202,10 @@ fn connect(ui: &MainWindow) {
     let weak = ui.as_weak();
     ui.window().on_winit_window_event(move |_, event| {
         let hovering = match event {
+            WindowEvent::RedrawRequested => {
+                with_app(App::before_frame);
+                return EventResult::Propagate;
+            }
             WindowEvent::HoveredFile(_) => true,
             WindowEvent::HoveredFileCancelled => false,
             WindowEvent::DroppedFile(path) => {
@@ -505,6 +510,11 @@ impl App {
         }
     }
 
+    /// Prepares the next frame.
+    ///
+    /// This must not wait for `RenderingState::BeforeRendering`: by then Slint has
+    /// created the elements of all models. Tiles and pages that come or go would
+    /// follow one frame later, while everything else has already moved.
     fn before_frame(&mut self) {
         // The first frame is drawn before the window appears and before any event arrives.
         // What has been rendered while the GPU was set up belongs into it.
