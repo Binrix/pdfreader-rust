@@ -8,6 +8,7 @@ use hayro_interpret::{
 };
 
 use crate::layout::{TextChar, TextRun};
+use crate::search::expand_ligature;
 use crate::{Point, Rect};
 
 // hayro hands out glyph transforms for 1000 units per em. The font's real
@@ -136,15 +137,9 @@ fn blank(glyph: &Glyph<'_>) -> Option<BfString> {
 fn unicode(text: Option<BfString>) -> Vec<char> {
     let mut out = Vec::with_capacity(1);
     let mut push = |c: char| match c {
-        // Search and copy should not depend on whether the font used a ligature glyph.
-        '\u{FB00}' => out.extend(['f', 'f']),
-        '\u{FB01}' => out.extend(['f', 'i']),
-        '\u{FB02}' => out.extend(['f', 'l']),
-        '\u{FB03}' => out.extend(['f', 'f', 'i']),
-        '\u{FB04}' => out.extend(['f', 'f', 'l']),
-        '\u{FB05}' | '\u{FB06}' => out.extend(['s', 't']),
         '\t' | '\n' | '\r' => out.push(' '),
-        c => out.push(c),
+        // Search and copy should not depend on whether the font used a ligature glyph.
+        c => out.extend(expand_ligature(c)),
     };
     match text {
         Some(BfString::Char(c)) => push(c),
