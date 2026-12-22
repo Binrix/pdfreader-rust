@@ -517,8 +517,11 @@ version = "0.1.0"
 dependencies = [
  "blatt-render",
  "blatt-render-hayro",
+ "blatt-text",
  "blatt-view",
+ "glow",
  "memory-stats",
+ "png",
  "rfd",
  "slint",
  "slint-build",

@@ -1,0 +1,142 @@
+import { Theme, Modal } from "theme.slint";
+import { IconButton, FocusRing } from "controls.slint";
+
+// Search field with the number of matches; takes no space while closed.
+export component FindBar inherits Rectangle {
+    in property <bool> open;
+    // What has been found so far, worded for the user.
+    in property <string> status;
+    in property <bool> has-match;
+    out property <string> text <=> input.text;
+    callback edited(text: string);
+    // Moves on by this many matches, back if negative.
+    callback step(by: int);
+    callback close;
+    // A key that scrolls the document, whatever has the focus.
+    callback scroll-key(text: string);
+
+    property <bool> usable: root.open && !Modal.open;
+
+    public function edit() {
+        input.focus();
+        input.select-all();
+    }
+
+    visible: root.open;
+    height: root.open ? round(48px / 1phx) * 1phx : 0px;
+    background: Theme.chrome;
+    accessible-role: search;
+    accessible-label: @tr("Find in document");
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            max-width: 340px;
+            field := Rectangle {
+                min-width: 120px;
+                height: 34px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.line;
+                background: Theme.card;
+
+                accessible-role: text-input;
+                accessible-label: @tr("Find in document");
+                accessible-value: input.text;
+                accessible-enabled: root.usable;
+                accessible-action-set-value(value) => {
+                    input.text = value;
+                    root.edited(value);
+                }
+
+                input := TextInput {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    enabled: root.usable;
+                    single-line: true;
+                    vertical-alignment: center;
+                    font-size: Theme.text;
+                    color: Theme.ink;
+                    selection-background-color: Theme.accent;
+                    selection-foreground-color: white;
+                    accessible-role: none;
+                    edited => { root.edited(self.text); }
+                    key-pressed(event) => {
+                        if event.text == Key.Return {
+                            root.step(event.modifiers.shift ? -1 : 1);
+                            return accept;
+                        }
+                        if event.text == Key.PageUp || event.text == Key.PageDown {
+                            root.scroll-key(event.text);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+                if input.text == "": Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text: @tr("Find in document");
+                    color: Theme.mute;
+                    font-size: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                FocusRing { shown: input.has-focus; }
+            }
+        }
+        Text {
+            text: root.status;
+            color: Theme.mute;
+            font-size: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 60px;
+            preferred-width: 90px;
+            accessible-live-region: polite;
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Previous match");
+                shortcut: "Shift+F3";
+                icon: "M6 15l6-6 6 6";
+                enabled: root.open && root.has-match;
+                clicked => { root.step(-1); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Next match");
+                shortcut: "F3";
+                icon: "M6 9l6 6 6-6";
+                enabled: root.open && root.has-match;
+                clicked => { root.step(1); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Close search");
+                shortcut: "Esc";
+                icon: "M6 6l12 12M18 6L6 18";
+                enabled: root.open;
+                clicked => { root.close(); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}

@@ -1,0 +1,420 @@
+import { Theme, Modal } from "theme.slint";
+import { ButtonBase, FocusRing, ScrollBar } from "controls.slint";
+import { Area } from "document-view.slint";
+
+export enum SidebarTab { outline, thumbnails }
+
+export struct OutlineRow {
+    entry: int,
+    // Device pixels from the origin of the list.
+    top: float,
+    title: string,
+    depth: int,
+    // Has entries below it, which `expanded` shows.
+    branch: bool,
+    expanded: bool,
+    // Leads somewhere in this document.
+    usable: bool,
+}
+
+// Areas in device pixels from the origin of the list.
+export struct ThumbCell {
+    page: int,
+    label: string,
+    cell: Area,
+    image: Area,
+}
+
+component TabButton inherits ButtonBase {
+    in property <string> text;
+    in property <bool> selected;
+
+    height: 34px;
+    border-radius: 8px;
+    background: root.selected ? Theme.card : transparent;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+
+    Text {
+        text: root.text;
+        color: root.selected || root.hovered ? Theme.ink : Theme.mute;
+        font-size: Theme.small;
+        font-weight: 500;
+        overflow: elide;
+        width: min(self.preferred-width, parent.width - 8px);
+        accessible-role: none;
+    }
+}
+
+// A long list of which only the visible rows exist.
+component LongList inherits Rectangle {
+    in property <string> label;
+    in property <int> count;
+    // Where the origin of the rows is, in device pixels from the top of the view.
+    in property <float> origin;
+    in property <float> position;
+    in property <float> visible-share: 1;
+    // Which of the existing rows the keyboard is on.
+    in property <int> focused-row: -1;
+    out property <bool> has-focus: scope.has-focus;
+    callback wheel(dy: length);
+    callback scroll-to(position: float);
+    // Returns whether the key meant something.
+    callback key(text: string) -> bool;
+
+    clip: true;
+
+    TouchArea {
+        enabled: !Modal.open;
+        scroll-event(event) => {
+            root.wheel(event.delta-y);
+            accept
+        }
+        scope := FocusScope {
+            enabled: root.visible && !Modal.open;
+            // The document keeps the focus, so its keys go on working.
+            focus-on-click: false;
+            accessible-role: list;
+            accessible-label: root.label;
+            accessible-item-count: root.count;
+            accessible-delegate-focus: root.focused-row;
+            key-pressed(event) => {
+                if event.modifiers.control || event.modifiers.alt {
+                    return reject;
+                }
+                root.key(event.text) ? accept : reject
+            }
+            Rectangle {
+                y: root.origin * 1phx;
+                height: 1px;
+                @children
+            }
+        }
+    }
+    ScrollBar {
+        label: @tr("Position in the list");
+        x: parent.width - self.width;
+        y: 2px;
+        width: 14px;
+        height: parent.height - 4px;
+        position: root.position;
+        visible-share: root.visible-share;
+        scroll-to(position) => { root.scroll-to(position); }
+    }
+}
+
+component OutlineItem inherits Rectangle {
+    in property <OutlineRow> item;
+    in property <bool> current;
+    in property <bool> focused;
+    callback activated;
+    callback toggled;
+
+    property <length> indent: 6px + min(self.item.depth, 8) * 14px;
+    property <bool> hovered: touch.has-hover || arrow.has-hover;
+
+    border-radius: 6px;
+    background: root.current ? Theme.soft : root.hovered ? Theme.soft.with-alpha(0.6) : transparent;
+
+    accessible-role: list-item;
+    accessible-label: root.item.title;
+    accessible-description: @tr("Level {}", root.item.depth + 1);
+    accessible-item-index: root.item.entry;
+    accessible-item-selectable: root.item.usable;
+    accessible-item-selected: root.current;
+    accessible-expandable: root.item.branch;
+    accessible-expanded: root.item.expanded;
+    accessible-action-default => { root.activated(); }
+    accessible-action-expand => { root.toggled(); }
+
+    touch := TouchArea {
+        enabled: !Modal.open;
+        clicked => { root.activated(); }
+    }
+    if root.current: Rectangle {
+        x: 0px;
+        y: 6px;
+        width: 3px;
+        height: parent.height - 12px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    text := Text {
+        x: root.indent + 22px;
+        width: parent.width - self.x - 8px;
+        height: parent.height;
+        text: root.item.title;
+        color: root.item.usable || root.item.branch ? Theme.ink : Theme.mute;
+        font-size: Theme.small;
+        font-weight: root.current ? 600 : 400;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    arrow := TouchArea {
+        x: root.indent;
+        width: 22px;
+        enabled: root.item.branch && !Modal.open;
+        clicked => { root.toggled(); }
+        if root.item.branch: Path {
+            width: 14px;
+            height: 14px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.item.expanded ? "M6 9l6 6 6-6" : "M9 6l6 6-6 6";
+            stroke: Theme.mute;
+            stroke-width: 1.4px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            accessible-role: none;
+        }
+    }
+    if text.preferred-width > text.width: Tooltip { text: @markdown("\{root.item.title}"); }
+    FocusRing { shown: root.focused; }
+}
+
+component Thumbnail inherits Rectangle {
+    in property <ThumbCell> thumb;
+    in property <image> picture;
+    in property <bool> current;
+    in property <bool> focused;
+    callback activated;
+
+    x: self.thumb.cell.x * 1phx;
+    y: self.thumb.cell.y * 1phx;
+    width: self.thumb.cell.width * 1phx;
+    height: self.thumb.cell.height * 1phx;
+
+    accessible-role: list-item;
+    accessible-label: @tr("Page {}", root.thumb.label);
+    accessible-item-index: root.thumb.page;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.activated(); }
+
+    touch := TouchArea {
+        enabled: !Modal.open;
+        clicked => { root.activated(); }
+    }
+    Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 10px;
+        background: root.current ? Theme.soft : touch.has-hover ? Theme.soft.with-alpha(0.6) : transparent;
+    }
+    page := Rectangle {
+        property <length> frame: root.current ? 2px : 1px;
+        x: (root.thumb.image.x - root.thumb.cell.x) * 1phx - self.frame;
+        y: (root.thumb.image.y - root.thumb.cell.y) * 1phx - self.frame;
+        width: root.thumb.image.width * 1phx + 2 * self.frame;
+        height: root.thumb.image.height * 1phx + 2 * self.frame;
+        background: root.current ? Theme.accent : Theme.line;
+        Rectangle {
+            x: page.frame;
+            y: page.frame;
+            width: root.thumb.image.width * 1phx;
+            height: root.thumb.image.height * 1phx;
+            background: white;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.picture;
+                accessible-role: none;
+            }
+        }
+    }
+    Text {
+        y: page.y + page.height;
+        width: parent.width - 16px;
+        height: parent.height - self.y - 4px;
+        text: root.thumb.label;
+        color: root.current ? Theme.ink : Theme.mute;
+        font-size: Theme.small;
+        font-weight: root.current ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    FocusRing { shown: root.focused; }
+}
+
+// Takes no space while closed.
+export component Sidebar inherits Rectangle {
+    in property <bool> open;
+    in property <bool> has-document;
+    in-out property <SidebarTab> tab;
+    in-out property <length> wanted-width: 240px;
+    in property <length> widest;
+
+    in property <[OutlineRow]> outline-rows;
+    in property <int> outline-count;
+    in property <bool> outline-loading;
+    // Height of a row in device pixels.
+    in property <float> outline-row-height;
+    in property <int> section: -1;
+    // Entry the keyboard is on, and which of the existing rows that is.
+    in property <int> outline-cursor: -1;
+    in property <int> outline-cursor-row: -1;
+
+    in property <[ThumbCell]> thumb-cells;
+    // Apart from the cells, because setting an image uploads it to the GPU again.
+    in property <[image]> thumb-images;
+    in property <int> page-count;
+    // Current page, counted from 0, and which of the existing cells that is.
+    in property <int> page;
+    in property <int> page-cell: -1;
+
+    in property <float> list-origin;
+    in property <float> list-position;
+    in property <float> list-share: 1;
+
+    // Size of the lists in device pixels, and their position in the window.
+    out property <float> list-width: lists.width / 1phx;
+    out property <float> list-height: lists.height / 1phx;
+    out property <float> list-x: lists.absolute-position.x / 1phx;
+    out property <float> list-y: lists.absolute-position.y / 1phx;
+
+    callback tab-changed;
+    callback wheel(dy: length);
+    callback scroll-to(position: float);
+    callback key(text: string) -> bool;
+    callback open-entry(entry: int);
+    callback toggle-entry(entry: int);
+    callback open-page(page: int);
+
+    // Whole device pixels, so that the document beside it stays sharp.
+    width: root.open ? round(clamp(root.wanted-width, 160px, root.widest) / 1phx) * 1phx : 0px;
+    visible: root.open;
+    background: Theme.chrome;
+    accessible-role: complementary;
+    accessible-label: @tr("Sidebar");
+
+    VerticalLayout {
+        padding-right: 1px;
+        HorizontalLayout {
+            padding: 8px;
+            Rectangle {
+                height: 40px;
+                border-radius: 10px;
+                background: Theme.soft;
+                accessible-role: tab-list;
+                HorizontalLayout {
+                    padding: 3px;
+                    TabButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Outline");
+                        label: self.text;
+                        selected: root.tab == SidebarTab.outline;
+                        clicked => {
+                            root.tab = SidebarTab.outline;
+                            root.tab-changed();
+                        }
+                    }
+                    TabButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Thumbnails");
+                        label: self.text;
+                        selected: root.tab == SidebarTab.thumbnails;
+                        clicked => {
+                            root.tab = SidebarTab.thumbnails;
+                            root.tab-changed();
+                        }
+                    }
+                }
+            }
+        }
+        lists := Rectangle {
+            vertical-stretch: 1;
+            if root.open && root.tab == SidebarTab.outline && root.outline-count > 0: LongList {
+                label: @tr("Outline");
+                count: root.outline-count;
+                origin: root.list-origin;
+                position: root.list-position;
+                visible-share: root.list-share;
+                focused-row: root.outline-cursor-row;
+                wheel(dy) => { root.wheel(dy); }
+                scroll-to(position) => { root.scroll-to(position); }
+                key(text) => { root.key(text) }
+                for row in root.outline-rows: OutlineItem {
+                    x: 6px;
+                    y: row.top * 1phx;
+                    width: parent.width - 20px;
+                    height: root.outline-row-height * 1phx;
+                    item: row;
+                    current: row.entry == root.section;
+                    focused: parent.has-focus && row.entry == root.outline-cursor;
+                    activated => { root.open-entry(row.entry); }
+                    toggled => { root.toggle-entry(row.entry); }
+                }
+            }
+            if root.open && root.tab == SidebarTab.outline && root.outline-count == 0 && root.has-document && !root.outline-loading: Text {
+                x: 16px;
+                y: 12px;
+                width: parent.width - 32px;
+                text: @tr("This document has no outline. The thumbnails show all of its pages.");
+                color: Theme.mute;
+                font-size: Theme.small;
+                wrap: word-wrap;
+            }
+            if root.open && root.tab == SidebarTab.thumbnails && root.page-count > 0: LongList {
+                label: @tr("Thumbnails");
+                count: root.page-count;
+                origin: root.list-origin;
+                position: root.list-position;
+                visible-share: root.list-share;
+                focused-row: root.page-cell;
+                wheel(dy) => { root.wheel(dy); }
+                scroll-to(position) => { root.scroll-to(position); }
+                key(text) => { root.key(text) }
+                for picture[i] in root.thumb-images: Thumbnail {
+                    thumb: root.thumb-cells[i];
+                    picture: picture;
+                    current: self.thumb.page == root.page;
+                    focused: parent.has-focus && self.current;
+                    activated => { root.open-page(self.thumb.page); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: resize.has-focus || drag.has-hover || drag.pressed ? Theme.accent : Theme.line;
+    }
+    resize := FocusScope {
+        x: parent.width - self.width;
+        width: 5px;
+        enabled: root.open && !Modal.open;
+        focus-on-click: false;
+        accessible-role: slider;
+        accessible-label: @tr("Width of the sidebar");
+        accessible-value: round(root.width / 1px);
+        accessible-value-minimum: 160;
+        accessible-value-maximum: round(root.widest / 1px);
+        accessible-value-step: 16;
+        accessible-action-increment => { root.wanted-width = root.width + 16px; }
+        accessible-action-decrement => { root.wanted-width = root.width - 16px; }
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow {
+                root.wanted-width = root.width - 16px;
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.wanted-width = root.width + 16px;
+                return accept;
+            }
+            reject
+        }
+        drag := TouchArea {
+            enabled: !Modal.open;
+            mouse-cursor: ew-resize;
+            moved => {
+                if self.pressed {
+                    root.wanted-width = clamp(root.width + self.mouse-x - self.pressed-x, 160px, root.widest);
+                }
+            }
+        }
+    }
+}

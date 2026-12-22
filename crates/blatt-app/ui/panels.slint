@@ -45,7 +45,7 @@ export component Banner inherits Rectangle {
     in property <string> text;
     callback dismiss;
 
-    height: layout.preferred-height;
+    height: ceil(layout.preferred-height / 1phx) * 1phx;
     background: Theme.card;
 
     layout := HorizontalLayout {

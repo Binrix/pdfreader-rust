@@ -11,13 +11,20 @@ license.workspace = true
 name = "blatt"
 path = "src/main.rs"
 
+[[test]]
+name = "pixels"
+required-features = ["pixel-check"]
+
 [features]
 # Scripted start, scroll and zoom measurements (`--bench`, `--startup`).
 bench = ["dep:memory-stats"]
+# Compares every drawn frame with the viewer core (`--check-pixels`); the only code with `unsafe`.
+pixel-check = ["bench", "dep:glow", "dep:png"]
 
 [dependencies]
 blatt-render.workspace = true
 blatt-render-hayro.workspace = true
+blatt-text.workspace = true
 blatt-view.workspace = true
 # Exact version: `unstable-winit-030` is exempt from semver, and the licence terms are re-read per update.
 slint = { version = "=1.19.1", default-features = false, features = [
@@ -36,6 +43,9 @@ slint = { version = "=1.19.1", default-features = false, features = [
 # Native file dialogs; needs only system APIs that Slint's windows crates already bind.
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 memory-stats = { version = "1.2.0", optional = true }
+# Reads the drawn pixels; the version FemtoVG already uses.
+glow = { version = "0.18.0", optional = true }
+png = { workspace = true, optional = true }
 
 [build-dependencies]
 slint-build = "=1.19.1"

@@ -1,0 +1,386 @@
+//! Compares what is on screen with what the viewer core asked for, pixel by pixel.
+//!
+//! ```text
+//! blatt --check-pixels file.pdf
+//! ```
+//!
+//! `--bench` only knows what the viewer core delivered. Whether Slint drew it
+//! in the same frame shows only in the pixels: elements created one frame late
+//! once put tiles in the wrong place for a moment, and no other test noticed.
+//! The pixels are read after Slint has drawn a frame and before it is shown.
+//! A snapshot of the window would not do, because it draws a frame of its own.
+
+use std::path::PathBuf;
+
+use blatt_view::{Drawable, Rect};
+use glow::HasContext;
+use slint::GraphicsAPI;
+
+/// Rounding of blending on the GPU; anything beyond it is a wrong pixel.
+const TOLERANCE: u8 = 4;
+/// Side of the blocks whose average is compared where tiles are scaled.
+const BLOCK: usize = 32;
+/// Difference of block averages that no filter explains. Black instead of a page is 200 and more.
+const BLOCK_TOLERANCE: u32 = 40;
+/// Pictures written per run; one bad frame usually explains the others.
+const MAX_PICTURES: usize = 3;
+
+/// How closely a pixel is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// Covered by something else, such as a scroll bar.
+    No,
+    /// Scaled by the GPU, so only the average of an area is comparable.
+    Roughly,
+    Exactly,
+}
+
+/// The picture a frame should show, in window pixels.
+pub struct Expected {
+    width: usize,
+    height: usize,
+    rgb: Vec<[u8; 3]>,
+    known: Vec<Known>,
+}
+
+impl Expected {
+    /// Creates a picture of which nothing is known yet.
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            rgb: vec![[0; 3]; width * height],
+            known: vec![Known::No; width * height],
+        }
+    }
+
+    /// Returns the pixel columns and rows of `area` inside `clip` and the picture.
+    fn pixels(&self, area: Rect, clip: Rect) -> Option<[std::ops::Range<usize>; 2]> {
+        let window = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        let r = area.intersection(&clip)?.intersection(&window)?;
+        let range = |from: f64, to: f64| from.round() as usize..to.round() as usize;
+        Some([range(r.x, r.right()), range(r.y, r.bottom())])
+    }
+
+    /// Fills `area` with a color.
+    pub fn fill(&mut self, area: Rect, clip: Rect, color: [u8; 3]) {
+        self.paint(area, clip, |_, _, _| (color, Known::Exactly));
+    }
+
+    /// Lays a translucent color over `area`.
+    pub fn blend(&mut self, area: Rect, clip: Rect, color: [u8; 3], alpha: f32) {
+        self.paint(area, clip, |_, _, below| {
+            let mix = |c: usize| {
+                (f32::from(below.0[c]) * (1.0 - alpha) + f32::from(color[c]) * alpha).round() as u8
+            };
+            ([mix(0), mix(1), mix(2)], below.1)
+        });
+    }
+
+    /// Excludes `area` from the comparison.
+    pub fn ignore(&mut self, area: Rect) {
+        self.ignore_within(area, area);
+    }
+
+    /// Excludes the part of `area` inside `clip` from the comparison.
+    pub fn ignore_within(&mut self, area: Rect, clip: Rect) {
+        self.paint(area, clip, |_, _, below| (below.0, Known::No));
+    }
+
+    /// Draws a picture of opaque RGBA pixels, `width` of them per row.
+    pub fn image(&mut self, area: Rect, clip: Rect, rgba: &[u8], width: usize) {
+        self.paint(area, clip, |x, y, _| {
+            let i = (y * width + x) * 4;
+            ([rgba[i], rgba[i + 1], rgba[i + 2]], Known::Exactly)
+        });
+    }
+
+    /// Draws a tile that `dst` places in the window.
+    pub fn tile(&mut self, d: &Drawable, dst: Rect, clip: Rect) {
+        let t = &d.tile;
+        if d.sharp {
+            return self.image(dst, clip, &t.rgba, t.width as usize);
+        }
+        let (fx, fy) = (d.src.width / dst.width, d.src.height / dst.height);
+        let sample = |offset: usize, start: f64, factor: f64, size: u32| {
+            let at = start + (offset as f64 + 0.5) * factor;
+            (at.max(0.0) as usize).min(size as usize - 1)
+        };
+        self.paint(dst, clip, |x, y, _| {
+            let x = sample(x, d.src.x, fx, t.width);
+            let y = sample(y, d.src.y, fy, t.height);
+            let i = (y * t.width as usize + x) * 4;
+            ([t.rgba[i], t.rgba[i + 1], t.rgba[i + 2]], Known::Roughly)
+        });
+    }
+
+    /// Sets the pixels of `area`; `pixel` gets their position in it and what is below.
+    fn paint(
+        &mut self,
+        area: Rect,
+        clip: Rect,
+        pixel: impl Fn(usize, usize, ([u8; 3], Known)) -> ([u8; 3], Known),
+    ) {
+        let Some([columns, rows]) = self.pixels(area, clip) else {
+            return;
+        };
+        let (left, top) = (area.x.round() as isize, area.y.round() as isize);
+        for y in rows {
+            for x in columns.clone() {
+                let i = y * self.width + x;
+                let inside = ((x as isize - left) as usize, (y as isize - top) as usize);
+                (self.rgb[i], self.known[i]) =
+                    pixel(inside.0, inside.1, (self.rgb[i], self.known[i]));
+            }
+        }
+    }
+
+    /// Compares with the RGBA pixels on screen.
+    fn compare(&self, screen: &[u8]) -> Difference {
+        let mut out = Difference::default();
+        let actual = |i: usize| [screen[i * 4], screen[i * 4 + 1], screen[i * 4 + 2]];
+        for (i, known) in self.known.iter().enumerate() {
+            if *known == Known::Exactly {
+                let (a, b) = (actual(i), self.rgb[i]);
+                if (0..3).any(|c| a[c].abs_diff(b[c]) > TOLERANCE) {
+                    out.add(i % self.width, i / self.width);
+                }
+            }
+        }
+        for top in (0..self.height.saturating_sub(BLOCK)).step_by(BLOCK) {
+            for left in (0..self.width.saturating_sub(BLOCK)).step_by(BLOCK) {
+                let block = || {
+                    (top..top + BLOCK)
+                        .flat_map(|y| (left..left + BLOCK).map(move |x| y * self.width + x))
+                };
+                if !block().all(|i| self.known[i] == Known::Roughly) {
+                    continue;
+                }
+                let differs = (0..3).any(|c| {
+                    let sum = |f: &dyn Fn(usize) -> u8| -> u32 {
+                        block().map(|i| u32::from(f(i))).sum::<u32>() / (BLOCK * BLOCK) as u32
+                    };
+                    sum(&|i| actual(i)[c]).abs_diff(sum(&|i| self.rgb[i][c])) > BLOCK_TOLERANCE
+                });
+                if differs {
+                    block().for_each(|i| out.add(i % self.width, i / self.width));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where a frame differs from what it should show.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Difference {
+    pixels: usize,
+    /// First and last wrong column and row.
+    bounds: Option<[usize; 4]>,
+}
+
+impl Difference {
+    fn add(&mut self, x: usize, y: usize) {
+        self.pixels += 1;
+        let [x0, y0, x1, y1] = self.bounds.unwrap_or([x, y, x, y]);
+        self.bounds = Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)]);
+    }
+}
+
+/// Checks every frame of a run and remembers what was wrong.
+pub struct PixelCheck {
+    gl: Option<glow::Context>,
+    screen: Vec<u8>,
+    frames: usize,
+    wrong: Vec<(usize, Difference)>,
+    folder: PathBuf,
+}
+
+impl PixelCheck {
+    /// Creates a check that writes pictures of the first wrong frames to `folder`.
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            gl: None,
+            screen: Vec::new(),
+            frames: 0,
+            wrong: Vec::new(),
+            folder,
+        }
+    }
+
+    /// Compares the frame Slint has just drawn with `expected`.
+    ///
+    /// Call this only while Slint reports `RenderingState::AfterRendering`.
+    pub fn frame(&mut self, api: &GraphicsAPI, expected: &Expected) {
+        self.frames += 1;
+        if !self.read_screen(api, expected.width, expected.height) {
+            return;
+        }
+        let difference = expected.compare(&self.screen);
+        if difference.pixels == 0 {
+            return;
+        }
+        if self.wrong.len() < MAX_PICTURES
+            && let Err(e) = self.write_pictures(expected)
+        {
+            println!("CHECK cannot write pictures: {e}");
+        }
+        self.wrong.push((self.frames, difference));
+    }
+
+    /// Reads the back buffer, top row first.
+    #[expect(
+        unsafe_code,
+        reason = "OpenGL has no safe interface, and only it knows the pixels of the frame about \
+                  to be shown. This module is compiled only with the feature `pixel-check`."
+    )]
+    fn read_screen(&mut self, api: &GraphicsAPI, width: usize, height: usize) -> bool {
+        let GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+            return false;
+        };
+        let gl = self.gl.get_or_insert_with(|| {
+            // SAFETY: Slint's context is current during the rendering notifier, and the
+            // addresses come from that context.
+            unsafe { glow::Context::from_loader_function_cstr(get_proc_address) }
+        });
+        let row = width * 4;
+        let mut upside_down = vec![0; row * height];
+        // SAFETY: The context is current. The buffer holds four bytes for each of the pixels
+        // asked for, which with RGBA leaves no padding between rows. Reading changes no state.
+        unsafe {
+            gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut upside_down)),
+            );
+        }
+        self.screen.clear();
+        for line in upside_down.chunks_exact(row).rev() {
+            self.screen.extend_from_slice(line);
+        }
+        true
+    }
+
+    fn write_pictures(&self, expected: &Expected) -> Result<(), png::EncodingError> {
+        std::fs::create_dir_all(&self.folder)?;
+        let write = |name: &str, rgb: Vec<u8>| {
+            let path = self.folder.join(format!("{:05}-{name}.png", self.frames));
+            let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+            let mut encoder =
+                png::Encoder::new(file, expected.width as u32, expected.height as u32);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.write_header()?.write_image_data(&rgb)
+        };
+        let screen = self
+            .screen
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]]);
+        write("screen", screen.collect())?;
+        write("expected", expected.rgb.as_flattened().to_vec())
+    }
+
+    /// Prints the result and returns whether every frame was right.
+    pub fn report(&self) -> bool {
+        println!("CHECK {} of {} frames wrong", self.wrong.len(), self.frames);
+        for (frame, d) in self.wrong.iter().take(10) {
+            println!(
+                "  frame {frame}: {} pixels within {:?}",
+                d.pixels,
+                d.bounds.unwrap_or_default()
+            );
+        }
+        if !self.wrong.is_empty() {
+            println!("  pictures in {}", self.folder.display());
+        }
+        self.gl.is_some() && self.frames > 0 && self.wrong.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use blatt_view::GpuTile;
+
+    use super::*;
+
+    const ALL: Rect = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+
+    fn screen(width: usize, height: usize, color: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
+        (0..width * height)
+            .flat_map(|i| {
+                let [r, g, b] = color(i % width, i / width);
+                [r, g, b, 255]
+            })
+            .collect()
+    }
+
+    fn checkered(sharp: bool, size: f64) -> Drawable {
+        let rgba = screen(2, 2, |x, y| [(x + 2 * y) as u8 * 80; 3]);
+        let tile = GpuTile {
+            id: 1,
+            page: 0,
+            scale: 1.0,
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            rgba,
+        };
+        Drawable {
+            tile: Arc::new(tile),
+            src: Rect::new(0.0, 0.0, 2.0, 2.0),
+            dst: Rect::new(0.0, 0.0, size, size),
+            sharp,
+        }
+    }
+
+    #[test]
+    fn unknown_pixels_never_count() {
+        let mut e = Expected::new(4, 4);
+        assert_eq!(e.compare(&screen(4, 4, |_, _| [9; 3])).pixels, 0);
+        e.fill(ALL, ALL, [255; 3]);
+        e.ignore(Rect::new(1.0, 0.0, 9.0, 9.0));
+        let d = e.compare(&screen(4, 4, |_, _| [9; 3]));
+        assert_eq!(d.pixels, 4);
+        assert_eq!(d.bounds, Some([0, 0, 0, 3]));
+    }
+
+    #[test]
+    fn a_sharp_tile_one_pixel_off_is_noticed() {
+        let d = checkered(true, 2.0);
+        let mut e = Expected::new(4, 4);
+        e.tile(&d, Rect::new(-1.0, 1.0, 2.0, 2.0), ALL);
+        let value = |x: usize, y: usize| [(x + 2 * y) as u8 * 80; 3];
+        let right = screen(4, 4, |x, y| value(x + 1, y.wrapping_sub(1) % 2));
+        assert_eq!(e.compare(&right).pixels, 0);
+        let shifted = screen(4, 4, |x, y| value(x + 1, y % 2));
+        assert_eq!(e.compare(&shifted).pixels, 2);
+    }
+
+    #[test]
+    fn scaled_tiles_are_compared_by_area() {
+        let d = checkered(false, 128.0);
+        let mut e = Expected::new(200, 200);
+        e.tile(&d, d.dst, ALL);
+        let blurred = |x: usize, y: usize| [((x / 64 + 2 * (y / 64)) * 80 + x % 3) as u8; 3];
+        assert_eq!(e.compare(&screen(200, 200, blurred)).pixels, 0);
+        let black = screen(200, 200, |_, _| [0; 3]);
+        assert!(e.compare(&black).pixels > 64 * 64);
+    }
+
+    #[test]
+    fn blending_keeps_what_is_known() {
+        let mut e = Expected::new(2, 1);
+        e.fill(Rect::new(0.0, 0.0, 1.0, 1.0), ALL, [100; 3]);
+        e.blend(ALL, ALL, [200; 3], 0.5);
+        assert_eq!(e.known, [Known::Exactly, Known::No]);
+        assert_eq!(e.rgb[0], [150; 3]);
+    }
+}

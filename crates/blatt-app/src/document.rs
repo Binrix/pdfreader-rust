@@ -13,6 +13,11 @@ use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
 use blatt_view::{Config, Job, JobQueue, Outcome, Rect, Viewer};
 
+use crate::labels::Labels;
+use crate::outline::Outline;
+use crate::search::PageResult;
+use crate::text::{Navigation, TextReader};
+use crate::thumbs::Thumbs;
 use crate::zoom::{View, ZoomMode};
 
 /// Size used for pages whose own size cannot be read: A4.
@@ -91,6 +96,19 @@ pub enum Message {
         job: Job,
         outcome: Outcome,
     },
+    Navigation {
+        generation: u64,
+        navigation: Box<Navigation>,
+    },
+    /// One page has been searched by the search of this number.
+    Searched {
+        generation: u64,
+        search: u64,
+        page: u32,
+        result: PageResult,
+    },
+    /// The document's text cannot be read at all.
+    Unsearchable { generation: u64, search: u64 },
 }
 
 /// A document that is open and already rendering its first page.
@@ -98,6 +116,11 @@ pub struct Opened {
     pub name: String,
     pub viewer: Viewer,
     pub queue: RenderQueue,
+    pub thumbs: Thumbs,
+    pub text: TextReader,
+    /// `None` until it has been read.
+    pub outline: Option<Outline>,
+    pub labels: Labels,
 }
 
 /// The job queue of one document; dropping it ends the document's render threads.
@@ -156,7 +179,7 @@ pub fn channel(wake: fn()) -> (Outbox, Inbox) {
 
 impl Outbox {
     /// Returns `false` once the UI is gone.
-    fn send(&self, message: Message) -> bool {
+    pub fn send(&self, message: Message) -> bool {
         if self.messages.send(message).is_err() {
             return false;
         }
@@ -180,6 +203,18 @@ impl Inbox {
         // Cleared first, so a message arriving meanwhile wakes the UI again.
         self.waking.store(false, Ordering::Release);
         self.messages.try_iter().collect()
+    }
+
+    /// Waits for the next message.
+    #[cfg(test)]
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<Message> {
+        self.messages.recv_timeout(timeout).ok()
+    }
+
+    /// Returns whether nobody is left who could send anything.
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool {
+        self.messages.try_recv().err() == Some(mpsc::TryRecvError::Disconnected)
     }
 }
 
@@ -293,6 +328,7 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
     } = loaded;
     let view = expected.view;
     let zoom = expected.zoom.zoom(sizes[0], view);
+    let thumbs = Thumbs::new(sizes.clone());
     let mut viewer = Viewer::new(sizes, Config::default());
     // The zoom decides the layout, and only the layout tells where the pages start.
     viewer.set_view(zoom, view.scale, Rect::default());
@@ -309,6 +345,10 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
             name,
             viewer,
             queue: RenderQueue(Arc::clone(&queue)),
+            thumbs,
+            text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
+            outline: None,
+            labels: Labels::default(),
         }),
     };
     // Sent before any tile, so the UI knows the document when the first one arrives.

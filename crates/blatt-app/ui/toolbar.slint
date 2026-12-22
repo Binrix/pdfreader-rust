@@ -4,11 +4,16 @@ import { IconButton, TextButton, PageField } from "controls.slint";
 export component Toolbar inherits Rectangle {
     in property <string> document-name;
     in property <bool> has-document;
-    in property <int> page;
+    // Number or label of the current page.
+    in property <string> page;
+    in property <int> page-number;
+    in property <bool> labelled;
     in property <int> page-count;
     in property <int> zoom-percent;
     in property <bool> fits-width;
     in property <bool> fits-page;
+    in property <bool> sidebar-open;
+    in property <bool> find-open;
 
     callback open;
     callback about;
@@ -20,10 +25,13 @@ export component Toolbar inherits Rectangle {
     callback fit-width;
     callback fit-page;
     callback leave-page-field;
+    callback toggle-sidebar;
+    callback toggle-find;
 
     public function edit-page() { page-field.edit(); }
 
-    height: 54px;
+    // Whole device pixels, so that everything below stays sharp.
+    height: round(54px / 1phx) * 1phx;
     background: Theme.chrome;
 
     HorizontalLayout {
@@ -40,6 +48,16 @@ export component Toolbar inherits Rectangle {
                     MenuItem {
                         title: @tr("Open…");
                         activated => { root.open(); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Find…");
+                        enabled: root.has-document;
+                        activated => { if !root.find-open { root.toggle-find(); } }
+                    }
+                    MenuItem {
+                        title: root.sidebar-open ? @tr("Hide sidebar") : @tr("Show sidebar");
+                        activated => { root.toggle-sidebar(); }
                     }
                     MenuSeparator { }
                     MenuItem {
@@ -78,6 +96,17 @@ export component Toolbar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             IconButton {
+                label: @tr("Sidebar");
+                shortcut: "F4";
+                icon: "M3 4h18v16H3zM9 4v16";
+                checkable: true;
+                checked: root.sidebar-open;
+                clicked => { root.toggle-sidebar(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
                 label: @tr("Open");
                 shortcut: "Ctrl+O";
                 icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
@@ -100,13 +129,14 @@ export component Toolbar inherits Rectangle {
             page-field := PageField {
                 page: root.page;
                 count: root.page-count;
+                labelled: root.labelled;
                 enabled: root.has-document;
                 go-to(text) => { root.go-to(text); }
                 left => { root.leave-page-field(); }
             }
         }
         Text {
-            text: root.has-document ? "/ " + root.page-count : "/ –";
+            text: !root.has-document ? "/ –" : root.labelled ? @tr("{} / {}", root.page-number, root.page-count) : "/ " + root.page-count;
             color: Theme.mute;
             font-size: Theme.text;
             vertical-alignment: center;
@@ -170,6 +200,18 @@ export component Toolbar inherits Rectangle {
                 checkable: true;
                 checked: root.has-document && root.fits-page;
                 clicked => { root.fit-page(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Find");
+                shortcut: "Ctrl+F";
+                icon: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4";
+                enabled: root.has-document;
+                checkable: true;
+                checked: root.find-open;
+                clicked => { root.toggle-find(); }
             }
         }
     }
