@@ -62,6 +62,7 @@ impl TextDocument {
         })
     }
 
+    /// Returns the number of pages.
     pub fn page_count(&self) -> usize {
         self.pdf.pages().len()
     }
