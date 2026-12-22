@@ -265,6 +265,14 @@ impl<P> Viewer<P> {
         self.issued.len()
     }
 
+    /// Returns whether the view waits for this tile, so that its pixels go to
+    /// the GPU as soon as it arrives.
+    ///
+    /// The priority of a job tells only what was in view when a worker took it.
+    pub fn is_awaited(&self, key: &RenderKey) -> bool {
+        self.visible_keys.contains(key) || self.coarse_wanted.contains(key)
+    }
+
     /// Returns the key of the coarse page image of `page` at the current device scale.
     ///
     /// Returns `None` if coarse images are turned off or the page does not exist.

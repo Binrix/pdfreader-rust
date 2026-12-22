@@ -449,7 +449,10 @@ impl App {
             return;
         };
         let mut changed = false;
-        while let Some((job, outcome)) = self.backlog.pop(&mut budget) {
+        while let Some((job, outcome)) = self
+            .backlog
+            .pop(&mut budget, |job| document.viewer.is_awaited(&job.key()))
+        {
             changed |= document.viewer.finish(&job, outcome);
             document.queue.complete(&job);
         }

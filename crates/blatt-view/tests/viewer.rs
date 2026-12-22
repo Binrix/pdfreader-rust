@@ -462,6 +462,23 @@ fn stand_ins_reach_the_edge_of_pages_whose_size_was_rounded_up() {
 }
 
 #[test]
+fn a_tile_prefetched_and_then_scrolled_to_is_awaited() {
+    let mut e = Env::new(10, config());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 100.0));
+    let ahead = plan
+        .jobs
+        .iter()
+        .find(|j| j.request.priority == Priority::Neighbor)
+        .unwrap();
+    assert!(e.viewer.is_awaited(&plan.jobs[0].key()));
+    assert!(!e.viewer.is_awaited(&ahead.key()));
+    let page = e.viewer.layout().pages()[ahead.request.page as usize].rect;
+    let top = page.y + f64::from(ahead.request.row * ahead.request.edge);
+    e.viewer.set_viewport(Rect::new(0.0, top, 120.0, 100.0));
+    assert!(e.viewer.is_awaited(&ahead.key()));
+}
+
+#[test]
 fn budget_bounds_the_cache_while_scrolling() {
     let budget = 200_000;
     let mut e = Env::new(30, Config { budget, ..config() });
