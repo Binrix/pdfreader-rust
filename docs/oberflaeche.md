@@ -41,6 +41,7 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 | `app` | verbindet Fenster, `blatt-view` und Render-Threads | ja |
 | `document` | Datei lesen und öffnen, Render-Threads, Fehlermeldungen | nein |
 | `backlog` | verteilt neue Kacheln auf mehrere Bilder | nein |
+| `pixels` | Pixelpuffer, in den die Render-Threads schreiben und aus dem Slint zeichnet | ja |
 | `tiles` | gleicht die Kacheln im Fenster mit dem Kern ab | ja |
 | `scroll`, `zoom`, `keys`, `settings` | Rechnen und Übersetzen, ohne Fenster testbar | nein |
 | `bench` | Messungen, nur mit Feature `bench` | ja |
@@ -48,6 +49,7 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 
 - **Start**: Das Dokument wird mit der gespeicherten Geometrie geplant, bevor das Fenster entsteht. Slint zeichnet das erste Bild noch in das verborgene Fenster. Bis dahin sind die Kacheln fertig.
 - **Threads**: Der UI-Thread liest und rendert nichts. Es laufen ein Viertel so viele Render-Threads wie logische Kerne, mindestens 2 und höchstens 4, hier 3. Jeder hat ein eigenes geöffnetes Dokument auf denselben Daten und `with_raster_threads_by_priority(4, 2)`.
+- **Pixel:** Die Render-Threads schneiden ihre Kacheln selbst zu und schreiben dabei gleich in Slints Puffer. Der UI-Thread kopiert keine Pixel mehr, er reicht nur Verweise weiter.
 - **Bilder und Positionen** liegen in getrennten Modellen. Slint lädt eine Textur neu hoch, sobald das Bild eines Elements gesetzt wird. So kostet Verschieben nichts.
 - **Absturz in hayro**: Ein Render-Thread öffnet sein Dokument neu, die übrigen Seiten bleiben benutzbar.
 - **Suche und Seitenleiste** kamen in Schritt 7 dazu, siehe [suche-seitenleiste.md](suche-seitenleiste.md).
@@ -96,6 +98,8 @@ Der Start ist rund 35–40 ms langsamer als im Spike. Vermutlich liegt das an de
 
 ### Bildrate
 
+Diese Werte stammen aus der ersten Fassung, die heutigen stehen in [zoomen-speicher.md](zoomen-speicher.md).
+
 Ein Bild gilt als verpasst, wenn es länger als 12,5 ms braucht.
 
 | Phase | Spike | text-100 | vector-30 |
@@ -109,6 +113,8 @@ Ein Bild gilt als verpasst, wenn es länger als 12,5 ms braucht.
 Weiße Flächen gab es bei keinem Zoomschritt. Am Ende des Ablaufs belegt der Prozess 380–420 MB, davon bis zu 256 MB Kachel-Cache. Im maximierten Fenster (Ansicht 2560×1284, ein Lauf) blieb es bei 118–120 fps, 478 ms bis zum ersten Bild und 409 MB.
 
 ### Texturen pro Bild
+
+**Überholt:** Seit die Render-Threads zuschneiden, sind es zwei Render-Kacheln je Bild, siehe [zoomen-speicher.md](zoomen-speicher.md#hochlade-grenze). Dort stehen auch die heutigen Werte.
 
 Ohne Begrenzung fielen beim Nachschärfen bis zu 36 Texturen in ein Bild. Jetzt nimmt der Kern pro Bild höchstens eine volle Render-Kachel (1024×1024 Pixel, 16 Texturen) an neuen sichtbaren Kacheln an, bis dahin zeigt er die Ersatzkacheln weiter. Das erste Bild eines Dokuments ist ausgenommen.
 
