@@ -3,9 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use blatt_render::{CancelToken, Priority, Size, Tile, TileRequest};
+use blatt_render::{CancelToken, Priority, Size, Tile, TileGrid, TileRequest};
 
 use crate::cache::{Retention, TileCache};
+use crate::cover;
 use crate::geom::{Point, Rect};
 use crate::gpu::{self, GpuTile, RenderKey};
 use crate::layout::{Layout, PageSlot};
@@ -19,6 +20,11 @@ pub const MAX_ZOOM: f32 = 32.0;
 pub const MIN_DEVICE_SCALE: f32 = 0.25;
 /// Largest device scale [`Viewer::set_device_scale`] accepts.
 pub const MAX_DEVICE_SCALE: f32 = 8.0;
+/// Longest side of a coarse page image in device pixels.
+///
+/// Larger pages get a lower coarse scale, so a poster-sized page does not
+/// turn its stand-in into a huge render call.
+pub const COARSE_MAX_EDGE: u32 = 2048;
 
 /// Tuning of the viewer; the defaults are the values the tiles spike confirmed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +40,9 @@ pub struct Config {
     pub prefetch: f64,
     /// Upper bound for cached pixels in bytes; visible tiles may exceed it.
     pub budget: usize,
+    /// Zoom of the coarse page images that stand in for visible pages nothing
+    /// else covers; 0 turns them off. Independent of the current zoom.
+    pub coarse_zoom: f32,
 }
 
 impl Default for Config {
@@ -46,6 +55,8 @@ impl Default for Config {
             // Motion-aware prefetch rendered 20-25 % more without filling a single gap.
             prefetch: 1.0,
             budget: 256 << 20,
+            // With a 48 MB budget, zooming left up to 19 % white area without it.
+            coarse_zoom: 0.5,
         }
     }
 }
@@ -99,7 +110,7 @@ pub struct Drawable {
     pub src: Rect,
     /// Target area in document device pixels.
     pub dst: Rect,
-    /// `false` for a fallback from another scale, which the GUI may filter smoothly.
+    /// `false` for a stand-in from another scale, which the GUI may filter smoothly.
     pub sharp: bool,
 }
 
@@ -108,16 +119,18 @@ pub struct Drawable {
 pub struct Frame {
     /// Pages overlapping the viewport, for backgrounds and page numbers.
     pub pages: Vec<PageSlot>,
-    /// Tiles in drawing order: fallbacks first, coarsest first, then sharp tiles.
+    /// Tiles in drawing order: stand-ins first, coarsest first, then sharp tiles.
     pub tiles: Vec<Drawable>,
-    /// `true` once every visible tile is sharp, except tiles that failed to render.
+    /// `true` once every visible tile is sharp, except tiles that failed to
+    /// render; always `false` for an empty viewport.
     pub complete: bool,
 }
 
 /// The viewer core: layout, tile cache and render planning for one document.
 ///
-/// It runs on the GUI thread and never blocks: it hands out [`Job`]s, takes
-/// their [`Outcome`]s back and answers [`frame`](Self::frame) from the cache.
+/// It never blocks: it hands out [`Job`]s, takes their [`Outcome`]s back and
+/// answers [`frame`](Self::frame) from the cache. It is `Send`, so it can be
+/// set up and plan the first page on another thread while the GUI starts.
 pub struct Viewer {
     config: Config,
     sizes: Vec<Size>,
@@ -128,12 +141,16 @@ pub struct Viewer {
     cache: TileCache,
     /// Jobs handed out and neither finished nor cancelled.
     issued: HashMap<RenderKey, Job>,
-    /// Render tiles of the current scale the renderer could not produce.
+    /// Keys of the last plan with a viewport, in its order.
+    order: Vec<RenderKey>,
+    /// Render tiles the renderer could not produce at the current levels.
     failed: HashSet<RenderKey>,
     visible: Vec<Want>,
     visible_keys: HashSet<RenderKey>,
     prefetch_rank: HashMap<RenderKey, usize>,
-    /// Render tiles of other scales drawn as fallback in the last frame.
+    /// Coarse page images the last plan asked for.
+    coarse_wanted: HashSet<RenderKey>,
+    /// Render tiles of other levels that fill a visible gap.
     in_use: HashSet<RenderKey>,
     clock: u64,
     next_job: u64,
@@ -162,10 +179,12 @@ impl Viewer {
             layout,
             viewport: Rect::default(),
             issued: HashMap::new(),
+            order: Vec::new(),
             failed: HashSet::new(),
             visible: Vec::new(),
             visible_keys: HashSet::new(),
             prefetch_rank: HashMap::new(),
+            coarse_wanted: HashSet::new(),
             in_use: HashSet::new(),
             clock: 0,
             next_job: 0,
@@ -218,9 +237,44 @@ impl Viewer {
         self.issued.len()
     }
 
+    /// Returns the key of the coarse page image of `page` at the current device scale.
+    ///
+    /// Returns `None` if coarse images are turned off or the page does not exist.
+    pub fn coarse_key(&self, page: u32) -> Option<RenderKey> {
+        coarse_key(&self.sizes, &self.config, self.device_scale, page)
+    }
+
+    /// Sets zoom, device scale and viewport at once, without moving the viewport.
+    ///
+    /// This is the entry point before the window exists: plan with the
+    /// geometry saved from the last run, so the first page renders while the
+    /// GPU context is created. Once the real values are known, set them with
+    /// this or the other setters; jobs and tiles that still fit are kept, and
+    /// tiles of a wrongly guessed scale only ever serve as stand-ins. Zoom and
+    /// device scale are clamped as in [`set_zoom`](Self::set_zoom) and
+    /// [`set_device_scale`](Self::set_device_scale).
+    pub fn set_view(&mut self, zoom: f32, device_scale: f32, viewport: Rect) -> Plan {
+        let zoom = clamp_or(zoom, MIN_ZOOM, MAX_ZOOM, self.zoom);
+        let ds = clamp_or(
+            device_scale,
+            MIN_DEVICE_SCALE,
+            MAX_DEVICE_SCALE,
+            self.device_scale,
+        );
+        if zoom != self.zoom || ds != self.device_scale {
+            self.zoom = zoom;
+            self.device_scale = ds;
+            self.relayout();
+        }
+        self.viewport = viewport;
+        self.replan()
+    }
+
     /// Moves or resizes the viewport, given in document device pixels.
     ///
-    /// The viewport is taken as is: scrolling stays with the GUI.
+    /// The viewport is taken as is: scrolling stays with the GUI. An empty
+    /// viewport, as reported by a window that has no size yet, keeps the
+    /// jobs already planned.
     pub fn set_viewport(&mut self, viewport: Rect) -> Plan {
         self.viewport = viewport;
         self.replan()
@@ -232,13 +286,9 @@ impl Viewer {
     /// pixels. The viewport moves accordingly and is kept inside the
     /// document; read it back with [`viewport`](Self::viewport). The zoom is
     /// clamped to [`MIN_ZOOM`]..=[`MAX_ZOOM`]; non-finite values are ignored.
-    /// Tiles of the previous zoom stay in the cache and serve as fallbacks.
+    /// Tiles of the previous zoom stay in the cache and serve as stand-ins.
     pub fn set_zoom(&mut self, zoom: f32, anchor: Point) -> Plan {
-        let zoom = if zoom.is_finite() {
-            zoom.clamp(MIN_ZOOM, MAX_ZOOM)
-        } else {
-            self.zoom
-        };
+        let zoom = clamp_or(zoom, MIN_ZOOM, MAX_ZOOM, self.zoom);
         self.rescale(zoom, self.device_scale, anchor)
     }
 
@@ -249,11 +299,12 @@ impl Viewer {
     /// value is clamped to [`MIN_DEVICE_SCALE`]..=[`MAX_DEVICE_SCALE`];
     /// non-finite values are ignored.
     pub fn set_device_scale(&mut self, device_scale: f32) -> Plan {
-        let ds = if device_scale.is_finite() {
-            device_scale.clamp(MIN_DEVICE_SCALE, MAX_DEVICE_SCALE)
-        } else {
-            self.device_scale
-        };
+        let ds = clamp_or(
+            device_scale,
+            MIN_DEVICE_SCALE,
+            MAX_DEVICE_SCALE,
+            self.device_scale,
+        );
         let center = Point::new(self.viewport.width / 2.0, self.viewport.height / 2.0);
         self.rescale(self.zoom, ds, center)
     }
@@ -276,7 +327,7 @@ impl Viewer {
         if self.issued.get(&key).is_some_and(|j| j.id == job.id) {
             self.issued.remove(&key);
         }
-        let current = key.has_scale(self.scale());
+        let current = self.is_current(&key);
         match outcome {
             Outcome::Rendered(tile) => {
                 if !current || self.cache.contains(&key) {
@@ -307,14 +358,16 @@ impl Viewer {
 
     /// Returns the tiles to draw for the current viewport.
     ///
-    /// Where a sharp tile is missing, cached tiles of other scales stand in,
+    /// Where a sharp tile is missing, cached tiles of other levels stand in,
     /// clipped to the gap and scaled to the current zoom.
     pub fn frame(&mut self) -> Frame {
-        self.clock += 1;
         let vp = self.viewport;
+        if vp.is_empty() {
+            return Frame::default();
+        }
+        self.clock += 1;
         let pages: Vec<PageSlot> = self.layout.pages_in(vp).copied().collect();
         let mut sharp = Vec::new();
-        let mut missing = Vec::new();
         let mut complete = true;
         for want in &self.visible {
             let Some(page) = self.layout.page(want.key.page) else {
@@ -340,25 +393,23 @@ impl Viewer {
                         }
                     }
                 }
-                None => {
-                    complete &= self.failed.contains(&want.key);
-                    if let Some(clip) = want.rect.intersection(&vp) {
-                        missing.push((want.key.page, clip));
-                    }
-                }
+                None => complete &= self.failed.contains(&want.key),
             }
         }
-        self.in_use.clear();
-        let mut fallback = fallbacks(
+        let missing = self.missing();
+        let cover = cover::scan(
             &self.cache,
             &self.layout,
             self.scale(),
+            self.config.render_edge,
             &missing,
-            &mut self.in_use,
+            true,
         );
+        self.in_use = cover.in_use;
         for key in &self.in_use {
             self.cache.touch(key, self.clock);
         }
+        let mut fallback = cover.drawables;
         // Worst first, so better stand-ins end up on top where they overlap.
         fallback.sort_by(|(a, da), (b, db)| {
             b.0.cmp(&a.0)
@@ -379,6 +430,20 @@ impl Viewer {
         self.cache.drain_evicted()
     }
 
+    /// Returns `true` for keys whose results are kept: tiles of the current
+    /// zoom level and coarse images of the current device scale.
+    fn is_current(&self, key: &RenderKey) -> bool {
+        key.is_level(self.scale(), self.config.render_edge)
+            || self.coarse_key(key.page) == Some(*key)
+    }
+
+    fn relayout(&mut self) {
+        let gap = f64::from(self.config.page_gap * self.device_scale);
+        self.layout = Layout::new(&self.sizes, self.scale(), gap);
+        let failed = std::mem::take(&mut self.failed);
+        self.failed = failed.into_iter().filter(|k| self.is_current(k)).collect();
+    }
+
     fn rescale(&mut self, zoom: f32, device_scale: f32, anchor: Point) -> Plan {
         let vp = self.viewport;
         let target = self
@@ -387,10 +452,7 @@ impl Viewer {
         let ratio = f64::from(device_scale / self.device_scale);
         self.zoom = zoom;
         self.device_scale = device_scale;
-        let scale = self.scale();
-        let gap = f64::from(self.config.page_gap * device_scale);
-        self.layout = Layout::new(&self.sizes, scale, gap);
-        self.failed.retain(|k| k.has_scale(scale));
+        self.relayout();
         let anchor = Point::new(anchor.x * ratio, anchor.y * ratio);
         let origin = target
             .and_then(|t| self.layout.from_page(t))
@@ -406,7 +468,25 @@ impl Viewer {
         self.replan()
     }
 
+    /// Returns the page and visible part of each missing sharp tile.
+    fn missing(&self) -> Vec<(u32, Rect)> {
+        self.visible
+            .iter()
+            .filter(|w| !self.cache.contains(&w.key))
+            .filter_map(|w| Some((w.key.page, w.rect.intersection(&self.viewport)?)))
+            .collect()
+    }
+
     fn replan(&mut self) -> Plan {
+        if self.viewport.is_empty() {
+            // A window without a size yet must not throw away the jobs planned ahead of it.
+            let jobs = self
+                .order
+                .iter()
+                .filter_map(|k| self.issued.get(k).cloned())
+                .collect();
+            return Plan { jobs, cancelled: 0 };
+        }
         self.clock += 1;
         let wanted = plan::wanted(
             &self.layout,
@@ -414,9 +494,37 @@ impl Viewer {
             self.config.render_edge,
             self.config.prefetch,
         );
-        // Prefetch only what fits next to the visible tiles; otherwise new
-        // prefetch tiles would evict older ones and be requested again forever.
-        let mut bytes: usize = wanted.visible.iter().map(Want::bytes).sum();
+        self.visible_keys = wanted.visible.iter().map(|w| w.key).collect();
+        self.visible = wanted.visible;
+
+        // Old levels that fill visible gaps must survive evictions until the
+        // sharp tiles arrive, even before the next frame is drawn.
+        let cover = cover::scan(
+            &self.cache,
+            &self.layout,
+            self.scale(),
+            self.config.render_edge,
+            &self.missing(),
+            false,
+        );
+        self.in_use = cover.in_use;
+        let coarse: Vec<RenderKey> = cover
+            .uncovered
+            .iter()
+            .filter_map(|&page| self.coarse_key(page))
+            .filter(|k| !self.cache.contains(k) && !self.failed.contains(k))
+            .collect();
+        self.coarse_wanted = coarse.iter().copied().collect();
+
+        // Prefetch only what fits next to everything that must stay; otherwise
+        // new prefetch tiles would evict older ones that get requested again.
+        let mut bytes: usize = self.visible.iter().map(Want::bytes).sum();
+        bytes += self
+            .in_use
+            .iter()
+            .map(|k| self.cache.bytes_of(k))
+            .sum::<usize>();
+        bytes += coarse.iter().map(|k| self.bytes_needed(k)).sum::<usize>();
         let mut prefetch = Vec::new();
         for want in wanted.prefetch {
             bytes = bytes.saturating_add(want.bytes());
@@ -425,20 +533,28 @@ impl Viewer {
             }
             prefetch.push(want);
         }
-        self.visible_keys = wanted.visible.iter().map(|w| w.key).collect();
         self.prefetch_rank = prefetch
             .iter()
             .enumerate()
             .map(|(i, w)| (w.key, i))
             .collect();
-        for w in wanted.visible.iter().chain(&prefetch) {
-            self.cache.touch(&w.key, self.clock);
+        let touched = self
+            .visible
+            .iter()
+            .chain(&prefetch)
+            .map(|w| w.key)
+            .chain(self.in_use.iter().copied());
+        for key in touched.collect::<Vec<_>>() {
+            self.cache.touch(&key, self.clock);
         }
 
         let mut cancelled = 0;
-        let (visible_keys, prefetch_rank) = (&self.visible_keys, &self.prefetch_rank);
+        let (visible_keys, prefetch_rank, coarse_wanted) =
+            (&self.visible_keys, &self.prefetch_rank, &self.coarse_wanted);
         self.issued.retain(|k, job| {
-            let keep = visible_keys.contains(k) || prefetch_rank.contains_key(k);
+            let keep = visible_keys.contains(k)
+                || prefetch_rank.contains_key(k)
+                || coarse_wanted.contains(k);
             if !keep {
                 job.cancel.cancel();
                 cancelled += 1;
@@ -446,106 +562,78 @@ impl Viewer {
             keep
         });
 
-        let mut jobs = Vec::new();
-        let ordered = wanted
-            .visible
+        // A coarse image is one cheap call that ends all white on its page, so it goes first.
+        let ordered: Vec<(RenderKey, Priority)> = coarse
             .iter()
-            .map(|w| (w, Priority::Visible))
-            .chain(prefetch.iter().map(|w| (w, Priority::Neighbor)));
-        for (want, priority) in ordered {
-            if self.cache.contains(&want.key) || self.failed.contains(&want.key) {
+            .map(|&k| (k, Priority::Visible))
+            .chain(self.visible.iter().map(|w| (w.key, Priority::Visible)))
+            .chain(prefetch.iter().map(|w| (w.key, Priority::Neighbor)))
+            .collect();
+        let mut jobs = Vec::new();
+        for (key, priority) in ordered {
+            if self.cache.contains(&key) || self.failed.contains(&key) {
                 continue;
             }
             let next_job = &mut self.next_job;
-            let job = self.issued.entry(want.key).or_insert_with(|| {
+            let job = self.issued.entry(key).or_insert_with(|| {
                 *next_job += 1;
                 Job {
                     id: *next_job,
-                    request: want.key.request(priority),
+                    request: key.request(priority),
                     cancel: CancelToken::new(),
                 }
             });
             job.request.priority = priority;
             jobs.push(job.clone());
         }
-        self.visible = wanted.visible;
+        self.order = jobs.iter().map(Job::key).collect();
         Plan { jobs, cancelled }
     }
 
     fn evict(&mut self) {
         let (visible, in_use, rank) = (&self.visible_keys, &self.in_use, &self.prefetch_rank);
+        let (sizes, config, ds) = (&self.sizes, &self.config, self.device_scale);
         self.cache.evict(|k| {
             if visible.contains(k) || in_use.contains(k) {
                 Retention::Protected
             } else if let Some(&r) = rank.get(k) {
                 Retention::Prefetch(r)
+            } else if coarse_key(sizes, config, ds, k.page) == Some(*k) {
+                // Small, and useful again at any zoom.
+                Retention::Spare
             } else {
                 Retention::Idle
             }
         });
     }
+
+    /// Returns the bytes a key's pixels will need once rendered.
+    fn bytes_needed(&self, key: &RenderKey) -> usize {
+        self.sizes.get(key.page as usize).map_or(0, |&size| {
+            let grid = TileGrid::with_edge(size, key.scale(), key.edge);
+            let (w, h) = grid.tile_size(key.col, key.row);
+            w as usize * h as usize * 4
+        })
+    }
 }
 
-/// Ranks a stand-in scale `s` for the current scale `cur`; lower is better.
-///
-/// Any finer scale beats any coarser one: downscaled pixels stay crisp,
-/// upscaled ones blur.
-fn quality(s: f64, cur: f64) -> (u8, f64) {
-    if s > cur { (0, s / cur) } else { (1, cur / s) }
+/// Returns the key of the coarse image of `page` at device scale `ds`.
+fn coarse_key(sizes: &[Size], config: &Config, ds: f32, page: u32) -> Option<RenderKey> {
+    let size = *sizes.get(page as usize)?;
+    if config.coarse_zoom.is_nan() || config.coarse_zoom <= 0.0 {
+        return None;
+    }
+    let longest = size.width.max(size.height).max(1.0);
+    let scale = (config.coarse_zoom * ds).min(COARSE_MAX_EDGE as f32 / longest);
+    let grid = TileGrid::whole_page(size, scale);
+    Some(RenderKey::new(page, scale, grid.edge, 0, 0))
 }
 
-/// Collects cached tiles of other scales that cover the `missing` areas.
-fn fallbacks(
-    cache: &TileCache,
-    layout: &Layout,
-    scale: f32,
-    missing: &[(u32, Rect)],
-    in_use: &mut HashSet<RenderKey>,
-) -> Vec<((u8, f64), Drawable)> {
-    let mut out = Vec::new();
-    if missing.is_empty() {
-        return out;
+/// Clamps `v` to `lo..=hi`, falling back to `current` for non-finite values.
+fn clamp_or(v: f32, lo: f32, hi: f32, current: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        current
     }
-    let cur = f64::from(scale);
-    for (key, tiles) in cache.iter() {
-        if key.has_scale(scale) {
-            continue;
-        }
-        let Some(page) = layout.page(key.page) else {
-            continue;
-        };
-        let s = f64::from(key.scale());
-        let f = cur / s;
-        let rank = quality(s, cur);
-        for (_, clip) in missing.iter().filter(|(p, _)| *p == key.page) {
-            for t in tiles {
-                let full = Rect::new(
-                    page.rect.x + f64::from(t.x) * f,
-                    page.rect.y + f64::from(t.y) * f,
-                    f64::from(t.width) * f,
-                    f64::from(t.height) * f,
-                );
-                let Some(dst) = full.intersection(clip) else {
-                    continue;
-                };
-                let src = Rect::new(
-                    (dst.x - full.x) / f,
-                    (dst.y - full.y) / f,
-                    dst.width / f,
-                    dst.height / f,
-                );
-                out.push((
-                    rank,
-                    Drawable {
-                        tile: Arc::clone(t),
-                        src,
-                        dst,
-                        sharp: false,
-                    },
-                ));
-                in_use.insert(*key);
-            }
-        }
-    }
-    out
 }

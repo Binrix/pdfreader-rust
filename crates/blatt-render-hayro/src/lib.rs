@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use blatt_render::{CancelToken, Renderer, Size, Tile, TileGrid, TileRequest};
+use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
@@ -86,6 +86,9 @@ enum Job {
 /// [`Renderer`] backed by hayro, with one worker thread per open document.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HayroRenderer {
+    /// Raster helper threads for [`Priority::Visible`] requests.
+    visible_raster_threads: u16,
+    /// Raster helper threads for all other requests.
     raster_threads: u16,
 }
 
@@ -101,8 +104,27 @@ impl HayroRenderer {
     /// Only the rasterization step is parallel; interpreting the page stays on
     /// the document's worker thread.
     pub fn with_raster_threads(threads: u16) -> Self {
+        Self::with_raster_threads_by_priority(threads, threads)
+    }
+
+    /// Creates a renderer that rasterizes [`Priority::Visible`] tiles on
+    /// `visible` helper threads and all other tiles on `other`.
+    ///
+    /// The GUI spike measured 4 and 2 as the best split with three render
+    /// threads on six cores: visible tiles sharpen faster after a zoom, while
+    /// prefetching does not crowd out the cores.
+    pub fn with_raster_threads_by_priority(visible: u16, other: u16) -> Self {
         Self {
-            raster_threads: threads,
+            visible_raster_threads: visible,
+            raster_threads: other,
+        }
+    }
+
+    /// Returns the number of raster helper threads used for a request of `priority`.
+    pub fn raster_threads_for(&self, priority: Priority) -> u16 {
+        match priority {
+            Priority::Visible => self.visible_raster_threads,
+            Priority::Neighbor | Priority::Thumbnail => self.raster_threads,
         }
     }
 }
@@ -114,10 +136,10 @@ impl Renderer for HayroRenderer {
     fn open(&self, data: Arc<[u8]>) -> Result<HayroDoc, Error> {
         let (jobs, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
-        let raster_threads = self.raster_threads;
+        let renderer = *self;
         thread::Builder::new()
             .name("hayro-doc".into())
-            .spawn(move || worker(data, raster_threads, rx, ready_tx))
+            .spawn(move || worker(data, renderer, rx, ready_tx))
             .map_err(|e| Error::Load(e.to_string()))?;
         let page_count = ready_rx.recv().map_err(|_| Error::WorkerGone)??;
         Ok(HayroDoc { page_count, jobs })
@@ -150,7 +172,7 @@ impl Renderer for HayroRenderer {
 
 fn worker(
     data: Arc<[u8]>,
-    raster_threads: u16,
+    renderer: HayroRenderer,
     jobs: Receiver<Job>,
     ready: Sender<Result<u32, Error>>,
 ) {
@@ -172,10 +194,7 @@ fn worker(
     let cache = RenderCache::new();
     let interpreter = InterpreterSettings::default();
     let settings = RenderSettings::default();
-    let raster = hayro::vello_cpu::RenderSettings {
-        num_threads: raster_threads,
-        ..Default::default()
-    };
+    let raster = hayro::vello_cpu::RenderSettings::default();
     let mut resources = Resources::default();
 
     let page_at = |page: u32| {
@@ -212,7 +231,13 @@ fn worker(
                             * Affine::scale(f64::from(req.scale))
                             * page.initial_transform(true).to_kurbo();
 
-                        let mut ctx = RenderContext::new_with(w, h, raster);
+                        // vello_cpu builds a thread pool per context anyway, so the
+                        // thread count can follow each request's priority for free.
+                        let threads = hayro::vello_cpu::RenderSettings {
+                            num_threads: renderer.raster_threads_for(req.priority),
+                            ..raster
+                        };
+                        let mut ctx = RenderContext::new_with(w, h, threads);
                         hayro::render_into(
                             page,
                             &cache,
@@ -256,7 +281,7 @@ fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blatt_render::{DEFAULT_TILE_EDGE, Priority};
+    use blatt_render::DEFAULT_TILE_EDGE;
 
     /// One A4 page with a black rectangle over the top-left quarter.
     fn a4_with_black_corner() -> Arc<[u8]> {
@@ -396,6 +421,38 @@ mod tests {
         let a = single.render_tile(&single.open(a4_with_black_corner()).unwrap(), &req, &cancel);
         let b = multi.render_tile(&multi.open(a4_with_black_corner()).unwrap(), &req, &cancel);
         assert_eq!(a.unwrap().unwrap().rgba, b.unwrap().unwrap().rgba);
+    }
+
+    #[test]
+    fn raster_threads_follow_the_priority() {
+        let r = HayroRenderer::with_raster_threads_by_priority(4, 2);
+        assert_eq!(r.raster_threads_for(Priority::Visible), 4);
+        assert_eq!(r.raster_threads_for(Priority::Neighbor), 2);
+        assert_eq!(r.raster_threads_for(Priority::Thumbnail), 2);
+        let same = HayroRenderer::with_raster_threads(3);
+        assert_eq!(same.raster_threads_for(Priority::Visible), 3);
+        assert_eq!(
+            HayroRenderer::new().raster_threads_for(Priority::Visible),
+            0
+        );
+    }
+
+    #[test]
+    fn priorities_render_the_same_pixels() {
+        let r = HayroRenderer::with_raster_threads_by_priority(4, 0);
+        let doc = r.open(a4_with_black_corner()).unwrap();
+        let cancel = CancelToken::new();
+        let visible = TileRequest {
+            edge: 1024,
+            ..request(0, 0)
+        };
+        let neighbor = TileRequest {
+            priority: Priority::Neighbor,
+            ..visible
+        };
+        let a = r.render_tile(&doc, &visible, &cancel).unwrap().unwrap();
+        let b = r.render_tile(&doc, &neighbor, &cancel).unwrap().unwrap();
+        assert_eq!(a.rgba, b.rgba);
     }
 
     #[test]

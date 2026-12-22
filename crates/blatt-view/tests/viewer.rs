@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
-use blatt_view::{Config, Frame, Job, JobQueue, Outcome, Plan, Point, Rect, Viewer, run_worker};
+use blatt_view::{
+    COARSE_MAX_EDGE, Config, Frame, Job, JobQueue, Outcome, Plan, Point, Rect, Viewer, run_worker,
+};
 
 const PAGE: Size = Size {
     width: 100.0,
@@ -97,6 +99,15 @@ fn config() -> Config {
         page_gap: 10.0,
         prefetch: 1.0,
         budget: usize::MAX,
+        // Most tests look at the tile path alone; coarse images have their own tests.
+        coarse_zoom: 0.0,
+    }
+}
+
+fn coarse() -> Config {
+    Config {
+        coarse_zoom: 0.5,
+        ..config()
     }
 }
 
@@ -165,7 +176,13 @@ fn tile_area(frame: &Frame, vp: Rect, scale: Option<f32>) -> f64 {
 
 #[test]
 fn renders_at_device_resolution() {
-    let mut e = Env::new(3, Config::default());
+    let mut e = Env::new(
+        3,
+        Config {
+            coarse_zoom: 0.0,
+            ..Config::default()
+        },
+    );
     e.viewer.set_device_scale(1.25);
     e.viewer.set_zoom(1.5, Point::default());
     let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 800.0, 600.0));
@@ -392,7 +409,13 @@ fn gpu_tiles_carry_the_right_pixels() {
         width: 600.0,
         height: 300.0,
     };
-    let mut e = Env::with_pages(vec![page], Config::default());
+    let mut e = Env::with_pages(
+        vec![page],
+        Config {
+            coarse_zoom: 0.0,
+            ..Config::default()
+        },
+    );
     let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 700.0, 400.0));
     assert_eq!(plan.jobs.len(), 1);
     e.run(&plan);
@@ -506,4 +529,237 @@ fn workers_render_until_the_view_is_complete() {
     assert_eq!(viewer.outstanding(), 0);
     let vp = viewer.viewport();
     assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+}
+
+fn ids(plan: &Plan) -> Vec<u64> {
+    plan.jobs.iter().map(|j| j.id).collect()
+}
+
+#[test]
+fn empty_viewport_keeps_planned_jobs() {
+    let mut e = Env::new(10, config());
+    let ahead = e
+        .viewer
+        .set_view(1.0, 1.25, Rect::new(0.0, 0.0, 150.0, 125.0));
+    assert!(!ahead.jobs.is_empty());
+
+    // The window exists but has no size yet.
+    let empty = e.viewer.set_viewport(Rect::default());
+    assert_eq!(empty.cancelled, 0);
+    assert_eq!(ids(&empty), ids(&ahead));
+    assert!(ahead.jobs.iter().all(|j| !j.cancel.is_cancelled()));
+
+    let first = &ahead.jobs[0];
+    let outcome = e.render(first);
+    e.viewer.finish(first, outcome);
+    let again = e.viewer.set_viewport(Rect::default());
+    assert_eq!(ids(&again), ids(&ahead)[1..]);
+    assert!(!e.viewer.frame().complete);
+}
+
+#[test]
+fn planning_ahead_keeps_what_the_real_window_still_needs() {
+    let mut e = Env::new(10, config());
+    let ahead = e
+        .viewer
+        .set_view(1.0, 1.25, Rect::new(0.0, 0.0, 150.0, 125.0));
+    let half = ahead.jobs.len() / 2;
+    e.run(&Plan {
+        jobs: ahead.jobs[..half].to_vec(),
+        cancelled: 0,
+    });
+
+    // The real window turns out a little larger, at the guessed scale.
+    let real = e
+        .viewer
+        .set_view(1.0, 1.25, Rect::new(0.0, 0.0, 160.0, 140.0));
+    let mut kept = 0;
+    for job in &real.jobs {
+        assert!(
+            ahead.jobs[..half]
+                .iter()
+                .all(|done| done.key() != job.key())
+        );
+        if let Some(old) = ahead.jobs[half..].iter().find(|o| o.key() == job.key()) {
+            assert_eq!(old.id, job.id);
+            assert!(!old.cancel.is_cancelled());
+            kept += 1;
+        }
+    }
+    assert!(kept > 0);
+    e.run(&real);
+    assert!(e.viewer.frame().complete);
+}
+
+#[test]
+fn wrongly_guessed_scale_never_counts_as_sharp() {
+    let mut e = Env::new(10, config());
+    let ahead = e
+        .viewer
+        .set_view(1.0, 1.0, Rect::new(0.0, 0.0, 120.0, 100.0));
+    let (late, done) = ahead.jobs.split_last().unwrap();
+    for job in done {
+        let outcome = e.render(job);
+        e.viewer.finish(job, outcome);
+    }
+
+    // The display turns out to be scaled to 125 %.
+    let real = e
+        .viewer
+        .set_view(1.0, 1.25, Rect::new(0.0, 0.0, 150.0, 125.0));
+    assert!(real.jobs.iter().all(|j| j.request.scale == 1.25));
+    assert!(late.cancel.is_cancelled());
+    let tile = e
+        .fake
+        .render_tile(&e.doc, &late.request, &CancelToken::new())
+        .unwrap()
+        .unwrap();
+    assert!(!e.viewer.finish(late, Outcome::Rendered(tile)));
+
+    let frame = e.viewer.frame();
+    assert!(!frame.complete);
+    assert!(!frame.tiles.is_empty());
+    assert!(frame.tiles.iter().all(|d| !d.sharp && d.tile.scale == 1.0));
+
+    e.run(&real);
+    let frame = e.viewer.frame();
+    assert!(frame.complete);
+    assert!(frame.tiles.iter().all(|d| d.sharp && d.tile.scale == 1.25));
+}
+
+#[test]
+fn coarse_images_come_first_for_uncovered_visible_pages() {
+    let mut e = Env::new(10, coarse());
+    // The end of page 0 and the start of page 1; page 0 is closer to the center.
+    let vp = Rect::new(0.0, 100.0, 120.0, 100.0);
+    let plan = e.viewer.set_viewport(vp);
+    let n = plan
+        .jobs
+        .iter()
+        .take_while(|j| j.request.edge != 64)
+        .count();
+    let coarse = &plan.jobs[..n];
+    let pages: Vec<u32> = coarse.iter().map(|j| j.request.page).collect();
+    assert_eq!(pages, [0, 1]);
+    for job in coarse {
+        // 100 x 140 pt at 50 %: one call for the whole page.
+        assert_eq!((job.request.scale, job.request.edge), (0.5, 70));
+        assert_eq!(job.request.priority, Priority::Visible);
+    }
+    assert!(plan.jobs[n..].iter().all(|j| j.request.edge == 64));
+
+    for job in coarse {
+        let outcome = e.render(job);
+        e.viewer.finish(job, outcome);
+    }
+    let frame = e.viewer.frame();
+    assert!(!frame.complete);
+    assert_eq!(tile_area(&frame, vp, Some(0.5)), page_area(&frame, vp));
+
+    let again = e.viewer.set_viewport(vp);
+    assert!(again.jobs.iter().all(|j| j.request.edge == 64));
+    e.run(&again);
+    let frame = e.viewer.frame();
+    assert!(frame.complete);
+    assert!(frame.tiles.iter().all(|d| d.sharp));
+}
+
+#[test]
+fn coarse_images_are_skipped_where_old_tiles_cover() {
+    let mut e = Env::new(10, coarse());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 160.0, 120.0, 100.0));
+    for job in &plan.jobs {
+        let outcome = if job.request.edge == 64 {
+            e.render(job)
+        } else {
+            Outcome::Cancelled
+        };
+        e.viewer.finish(job, outcome);
+    }
+    assert!(e.viewer.frame().complete);
+    let zoomed = e.viewer.set_zoom(1.25, Point::new(60.0, 50.0));
+    assert!(!zoomed.jobs.is_empty());
+    assert!(zoomed.jobs.iter().all(|j| j.request.edge == 64));
+}
+
+#[test]
+fn coarse_images_do_not_depend_on_the_zoom() {
+    let mut e = Env::new(10, coarse());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 160.0, 120.0, 100.0));
+    let key = e.viewer.coarse_key(1).unwrap();
+    assert!(plan.jobs.iter().any(|j| j.key() == key));
+    e.run(&plan);
+    for zoom in [1.25, 2.0, 3.0, 0.5] {
+        let plan = e.viewer.set_zoom(zoom, Point::new(60.0, 50.0));
+        assert_eq!(e.viewer.coarse_key(1), Some(key));
+        assert!(plan.jobs.iter().all(|j| j.key() != key));
+    }
+}
+
+#[test]
+fn coarse_images_follow_the_device_scale_but_stay_small() {
+    let a4 = Size {
+        width: 595.0,
+        height: 842.0,
+    };
+    let mut viewer = Viewer::new(vec![a4], Config::default());
+    viewer.set_device_scale(1.25);
+    let key = viewer.coarse_key(0).unwrap();
+    assert_eq!(key.scale(), 0.625);
+    assert_eq!(key.edge, (842.0f32 * 0.625).ceil() as u32);
+
+    let poster = Size {
+        width: 14_400.0,
+        height: 7_200.0,
+    };
+    let viewer = Viewer::new(vec![poster], Config::default());
+    assert!(viewer.coarse_key(0).unwrap().edge <= COARSE_MAX_EDGE + 1);
+
+    let off = Viewer::new(vec![a4], config());
+    assert_eq!(off.coarse_key(0), None);
+}
+
+#[test]
+fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
+    let mut e = Env::new(
+        3,
+        Config {
+            budget: 1,
+            ..config()
+        },
+    );
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 160.0));
+    e.run(&plan);
+    let old: Vec<u64> = e.viewer.frame().tiles.iter().map(|d| d.tile.id).collect();
+
+    let plan = e.viewer.set_zoom(2.0, Point::new(60.0, 80.0));
+    let vp = e.viewer.viewport();
+    // Each delivery evicts against the budget before the next frame is drawn.
+    let (first, rest) = plan.jobs.split_first().unwrap();
+    let outcome = e.render(first);
+    e.viewer.finish(first, outcome);
+    let frame = e.viewer.frame();
+    assert!(!frame.complete);
+    assert!(frame.tiles.iter().any(|d| d.sharp));
+    assert!(frame.tiles.iter().any(|d| !d.sharp));
+    assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+
+    for job in rest {
+        let outcome = e.render(job);
+        e.viewer.finish(job, outcome);
+        let frame = e.viewer.frame();
+        assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+    }
+    assert!(e.viewer.frame().complete);
+
+    // Once the new level is complete, the old one is free to go.
+    e.viewer.set_budget(1);
+    let evicted = e.viewer.drain_evicted();
+    assert!(old.iter().all(|id| evicted.contains(id)));
+}
+
+#[test]
+fn viewer_can_move_between_threads() {
+    fn assert_send<T: Send>() {}
+    assert_send::<Viewer>();
 }

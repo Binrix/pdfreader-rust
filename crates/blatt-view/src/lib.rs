@@ -12,7 +12,12 @@
 //! at zoom × device scale, so text stays sharp on scaled displays.
 //!
 //! Render calls cover [`Config::render_edge`] pixels (1024 by default) and
-//! are cut into GPU tiles of [`Config::gpu_edge`] pixels (256).
+//! are cut into GPU tiles of [`Config::gpu_edge`] pixels (256). A visible
+//! page that nothing in the cache covers first gets a coarse whole-page image
+//! ([`Config::coarse_zoom`]), which stays valid at every zoom.
+//!
+//! [`Viewer::set_view`] plans before the window exists, with the geometry
+//! saved from the last run; the real values later keep whatever still fits.
 //!
 //! # Examples
 //!
@@ -42,6 +47,7 @@
 //! ```
 
 mod cache;
+mod cover;
 mod geom;
 mod gpu;
 mod layout;
@@ -54,6 +60,6 @@ pub use gpu::{GpuTile, RenderKey};
 pub use layout::{Layout, PagePoint, PageSlot};
 pub use queue::{JobQueue, run_worker};
 pub use viewer::{
-    Config, Drawable, Frame, Job, MAX_DEVICE_SCALE, MAX_ZOOM, MIN_DEVICE_SCALE, MIN_ZOOM, Outcome,
-    Plan, Viewer,
+    COARSE_MAX_EDGE, Config, Drawable, Frame, Job, MAX_DEVICE_SCALE, MAX_ZOOM, MIN_DEVICE_SCALE,
+    MIN_ZOOM, Outcome, Plan, Viewer,
 };
