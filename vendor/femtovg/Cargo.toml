@@ -493,5 +493,10 @@ package = "web-sys"
 version = "30.0.0"
 features = ["webgl"]
 
+# Not in the original: cargo hides such warnings only for crates from the registry.
+[lints.rust]
+dead_code = "allow"
+unused_imports = "allow"
+
 [profile.release]
 debug = 2
