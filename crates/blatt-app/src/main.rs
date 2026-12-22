@@ -15,6 +15,8 @@ mod app;
 mod backlog;
 #[cfg(feature = "bench")]
 mod bench;
+#[cfg(feature = "pixel-check")]
+mod check;
 mod document;
 mod keys;
 mod scroll;
@@ -66,6 +68,11 @@ fn main() -> ExitCode {
     };
     #[cfg(feature = "bench")]
     let _timer = bench.map(bench::Bench::start);
+    #[cfg(feature = "pixel-check")]
+    if std::env::args_os().any(|a| a == "--check-pixels") {
+        let folder = std::env::temp_dir().join(format!("blatt-pixels-{}", std::process::id()));
+        app::with_app(|app| app.check = Some(check::PixelCheck::new(folder)));
+    }
     // What was ready before the inbox could wake anyone.
     app::with_app(app::App::receive);
 
@@ -79,6 +86,14 @@ fn main() -> ExitCode {
                 eprintln!("blatt: cannot save the settings: {e}");
             }
         });
+    }
+    #[cfg(feature = "pixel-check")]
+    {
+        let mut right = true;
+        app::with_app(|app| right = app.check.as_ref().is_none_or(check::PixelCheck::report));
+        if !right {
+            return ExitCode::FAILURE;
+        }
     }
     ExitCode::SUCCESS
 }

@@ -5,6 +5,9 @@
 //! blatt --bench file.pdf     scroll and zoom as in docs/spike-gui-3.md
 //! ```
 //!
+//! With the feature `pixel-check`, `--check-pixels` runs a script of its own
+//! and compares every frame, see [`check`](crate::check).
+//!
 //! Every refresh is drawn while measuring, so dropped frames show up even
 //! when nothing moves.
 
@@ -47,6 +50,13 @@ enum Act {
         speed: f64,
         seconds: f64,
     },
+    /// Turns the mouse wheel by one notch of `distance` pixels every `every` seconds.
+    #[cfg(feature = "pixel-check")]
+    Wheel {
+        distance: f64,
+        every: f64,
+        seconds: f64,
+    },
 }
 
 /// What the application has to do next.
@@ -54,6 +64,8 @@ enum Order {
     Nothing,
     Zoom(u16),
     ScrollTo(f64),
+    #[cfg(feature = "pixel-check")]
+    Wheel(f64),
     Quit,
 }
 
@@ -93,6 +105,9 @@ pub struct Bench {
     first_frame: Option<f64>,
     first_sharp: Option<f64>,
     visible: Option<f64>,
+    /// Notches turned by the current entry.
+    #[cfg(feature = "pixel-check")]
+    notches: u32,
 }
 
 fn full_script() -> VecDeque<Act> {
@@ -125,6 +140,29 @@ fn full_script() -> VecDeque<Act> {
     script
 }
 
+/// Moves in every way that changes tiles and positions in the same frame.
+#[cfg(feature = "pixel-check")]
+fn check_script() -> VecDeque<Act> {
+    let wheel = |distance, every, seconds| Act::Wheel {
+        distance,
+        every,
+        seconds,
+    };
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        wheel(125.0, 0.05, 3.0),
+        wheel(-125.0, 0.02, 1.5),
+        Act::Scroll {
+            speed: SPEED,
+            seconds: 2.0,
+        },
+    ]);
+    for zoom in [150, 200, 110, 67, 33, 100] {
+        script.extend([Act::Zoom("step", zoom), wheel(125.0, 0.04, 1.0)]);
+    }
+    script
+}
+
 impl Bench {
     /// Reads the command line; returns no measurement if none is asked for.
     pub fn from_args() -> (Option<Self>, Option<PathBuf>) {
@@ -135,6 +173,8 @@ impl Bench {
             match arg.to_str() {
                 Some("--startup") => script = Some(VecDeque::from([Act::FirstSharp])),
                 Some("--bench") => script = Some(full_script()),
+                #[cfg(feature = "pixel-check")]
+                Some("--check-pixels") => script = Some(check_script()),
                 _ => path = Some(PathBuf::from(arg)),
             }
         }
@@ -148,6 +188,8 @@ impl Bench {
             first_frame: None,
             first_sharp: None,
             visible: None,
+            #[cfg(feature = "pixel-check")]
+            notches: 0,
         });
         (bench, path)
     }
@@ -256,7 +298,24 @@ impl Bench {
                 Act::Scroll { speed, seconds } if elapsed < seconds => {
                     return Order::ScrollTo(from + speed * elapsed);
                 }
+                #[cfg(feature = "pixel-check")]
+                Act::Wheel {
+                    distance,
+                    every,
+                    seconds,
+                } if elapsed < seconds => {
+                    if elapsed < f64::from(self.notches) * every {
+                        return Order::Nothing;
+                    }
+                    self.notches += 1;
+                    return Order::Wheel(distance);
+                }
                 Act::Wait(_) | Act::Scroll { .. } => None,
+                #[cfg(feature = "pixel-check")]
+                Act::Wheel { .. } => {
+                    self.notches = 0;
+                    None
+                }
             };
             self.script.pop_front();
             self.current = None;
@@ -340,6 +399,8 @@ fn tick(app: &mut App) {
         Order::Nothing => {}
         Order::Zoom(percent) => app.set_zoom(ZoomMode::Percent(percent), None),
         Order::ScrollTo(to) => app.scroll_by(0.0, to - y, false),
+        #[cfg(feature = "pixel-check")]
+        Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
         Order::Quit => {
             app.bench = None;
             let _ = slint::quit_event_loop();

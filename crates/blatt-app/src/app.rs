@@ -63,6 +63,8 @@ pub struct App {
     choosing_file: bool,
     #[cfg(feature = "bench")]
     pub bench: Option<crate::bench::Bench>,
+    #[cfg(feature = "pixel-check")]
+    pub check: Option<crate::check::PixelCheck>,
 }
 
 thread_local! {
@@ -131,11 +133,11 @@ pub fn create(
 
     connect(&ui);
     let frames_announced = window
-        .set_rendering_notifier(|state, _| match state {
+        .set_rendering_notifier(|state, _api| match state {
             // The very first frame is drawn into the hidden window, without a redraw event.
             RenderingState::RenderingSetup => with_app(App::before_frame),
             #[cfg(feature = "bench")]
-            RenderingState::AfterRendering => with_app(App::after_frame),
+            RenderingState::AfterRendering => with_app(|app| app.after_frame(_api)),
             _ => {}
         })
         .is_ok();
@@ -161,6 +163,8 @@ pub fn create(
         choosing_file: false,
         #[cfg(feature = "bench")]
         bench: None,
+        #[cfg(feature = "pixel-check")]
+        check: None,
     };
     app.inbox.start();
     APP.with(|slot| *slot.borrow_mut() = Some(app));
@@ -700,10 +704,59 @@ impl App {
     }
 
     #[cfg(feature = "bench")]
-    fn after_frame(&mut self) {
+    fn after_frame(&mut self, _api: &slint::GraphicsAPI) {
         if let Some(bench) = &mut self.bench {
             bench.after_frame();
         }
+        #[cfg(feature = "pixel-check")]
+        if self.check.is_some()
+            && let Some(expected) = self.expected_picture()
+            && let Some(check) = &mut self.check
+        {
+            check.frame(_api, &expected);
+        }
+    }
+
+    /// Draws what the window should show, as far as that is known.
+    #[cfg(feature = "pixel-check")]
+    fn expected_picture(&mut self) -> Option<crate::check::Expected> {
+        /// Logical pixels at the right and lower edge that belong to the scroll bars.
+        const SCROLL_BAR: f64 = 14.0;
+
+        let ui = self.ui.upgrade()?;
+        let (_, document) = self.document.as_mut()?;
+        let rgb = |c: slint::Color| [c.red(), c.green(), c.blue()];
+        let theme = ui.global::<crate::ui::Theme>();
+        let size = ui.window().size();
+        let mut out = crate::check::Expected::new(size.width as usize, size.height as usize);
+
+        // What a page covers beyond its area.
+        let shadow = f64::from(self.view.scale).ceil();
+        let clip = Rect::new(
+            f64::from(ui.get_view_x()).round(),
+            f64::from(ui.get_view_y()).round(),
+            self.view.width,
+            self.view.height,
+        );
+        let viewport = document.viewer.viewport();
+        let frame = document.viewer.frame();
+        let in_window = |r: Rect| Rect {
+            x: r.x - viewport.x + clip.x,
+            y: r.y - viewport.y + clip.y,
+            ..r
+        };
+        out.fill(clip, clip, rgb(theme.get_desk()));
+        for page in &frame.pages {
+            out.ignore(in_window(page.rect.inflate(shadow, shadow)));
+            out.fill(in_window(page.rect), clip, [255; 3]);
+        }
+        for tile in &frame.tiles {
+            out.tile(tile, in_window(tile.dst), clip);
+        }
+        let bar = (SCROLL_BAR * f64::from(self.view.scale)).ceil();
+        out.ignore(Rect::new(clip.right() - bar, clip.y, bar, clip.height));
+        out.ignore(Rect::new(clip.x, clip.bottom() - bar, clip.width, bar));
+        Some(out)
     }
 }
 

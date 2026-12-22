@@ -3,7 +3,7 @@ import { Toolbar } from "toolbar.slint";
 import { DocumentView, Area } from "document-view.slint";
 import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
 
-export { Area }
+export { Area, Theme }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -34,6 +34,9 @@ export component MainWindow inherits Window {
     out property <float> view-width: view.width / 1phx;
     out property <float> view-height: view.height / 1phx;
     out property <float> device-scale: 1px / 1phx;
+    // Its position in the window.
+    out property <float> view-x: view.absolute-position.x / 1phx;
+    out property <float> view-y: view.absolute-position.y / 1phx;
 
     callback open;
     callback quit;

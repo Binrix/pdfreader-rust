@@ -23,7 +23,8 @@ export component Toolbar inherits Rectangle {
 
     public function edit-page() { page-field.edit(); }
 
-    height: 54px;
+    // Whole device pixels, so that everything below stays sharp.
+    height: round(54px / 1phx) * 1phx;
     background: Theme.chrome;
 
     HorizontalLayout {
