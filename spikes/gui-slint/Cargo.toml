@@ -11,9 +11,16 @@ publish = false
 blatt-render = { path = "../../crates/blatt-render" }
 blatt-render-hayro = { path = "../../crates/blatt-render-hayro" }
 # Default features: winit backend, FemtoVG (OpenGL) and software renderer, AccessKit.
-slint = "1.19.1"
+# The winit hook gives frame times where Slint's rendering notifier is missing (software renderer).
+slint = { version = "1.19.1", features = ["unstable-winit-030"] }
 # Only for --snapshot in the tiles spike.
 png = "0.18.1"
+# Working set and private bytes for the start measurement.
+memory-stats = "1.2.0"
+
+[features]
+# Skia pulls in prebuilt Skia binaries and wgpu; off by default to keep the build lean.
+skia = ["slint/renderer-skia", "slint/renderer-skia-opengl"]
 
 [lints.rust]
 unsafe_code = "deny"
