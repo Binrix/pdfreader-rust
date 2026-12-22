@@ -147,8 +147,9 @@ impl Expected {
                 }
             }
         }
-        for top in (0..self.height.saturating_sub(BLOCK)).step_by(BLOCK) {
-            for left in (0..self.width.saturating_sub(BLOCK)).step_by(BLOCK) {
+        let blocks = |length: usize| (0..(length + 1).saturating_sub(BLOCK)).step_by(BLOCK);
+        for top in blocks(self.height) {
+            for left in blocks(self.width) {
                 let block = || {
                     (top..top + BLOCK)
                         .flat_map(|y| (left..left + BLOCK).map(move |x| y * self.width + x))
@@ -373,6 +374,18 @@ mod tests {
         assert_eq!(e.compare(&screen(200, 200, blurred)).pixels, 0);
         let black = screen(200, 200, |_, _| [0; 3]);
         assert!(e.compare(&black).pixels > 64 * 64);
+    }
+
+    #[test]
+    fn the_last_blocks_are_compared_too() {
+        let d = checkered(false, 64.0);
+        let mut e = Expected::new(64, 64);
+        e.tile(&d, d.dst, ALL);
+        let inverted = screen(64, 64, |x, y| {
+            [255 - ((x / 32 + 2 * (y / 32)) * 80) as u8; 3]
+        });
+        // The blocks of the shades 80 and 160 differ by 95 as well.
+        assert_eq!(e.compare(&inverted).pixels, 64 * 64);
     }
 
     #[test]
