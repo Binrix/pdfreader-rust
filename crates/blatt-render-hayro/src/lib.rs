@@ -45,6 +45,8 @@ pub enum Error {
     TileOutOfRange,
     /// The tile is larger than vello_cpu's 65,535-pixel limit per side.
     TileTooLarge,
+    /// The system could not start the document's worker thread.
+    Thread(String),
     /// The document's worker thread has stopped, usually after a panic in hayro.
     WorkerGone,
 }
@@ -60,6 +62,7 @@ impl fmt::Display for Error {
             }
             Self::TileOutOfRange => f.write_str("tile lies outside the page"),
             Self::TileTooLarge => f.write_str("tile exceeds 65,535 pixels per side"),
+            Self::Thread(msg) => write!(f, "cannot start a thread: {msg}"),
             Self::WorkerGone => f.write_str("document worker thread has stopped"),
         }
     }
@@ -164,7 +167,7 @@ impl Renderer for HayroRenderer {
         thread::Builder::new()
             .name("hayro-doc".into())
             .spawn(move || worker(data, renderer, rx, ready_tx))
-            .map_err(|e| Error::Load(e.to_string()))?;
+            .map_err(|e| Error::Thread(e.to_string()))?;
         let page_count = ready_rx.recv().map_err(|_| Error::WorkerGone)??;
         Ok(HayroDoc { page_count, jobs })
     }

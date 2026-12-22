@@ -283,6 +283,7 @@ fn load(path: &std::path::Path) -> Result<Loaded, OpenError> {
     let doc = renderer.open(Arc::clone(&data)).map_err(|e| match e {
         Error::PasswordRequired => OpenError::PasswordRequired,
         Error::UnsupportedEncryption => OpenError::UnsupportedEncryption,
+        Error::Thread(reason) => OpenError::Unreadable(reason),
         _ if has_pdf_header(&data) => OpenError::Damaged,
         _ => OpenError::NotAPdf,
     })?;
