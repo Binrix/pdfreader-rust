@@ -18,9 +18,13 @@ mod bench;
 #[cfg(feature = "pixel-check")]
 mod check;
 mod document;
+mod highlights;
 mod keys;
+mod rows;
 mod scroll;
+mod search;
 mod settings;
+mod text;
 mod tiles;
 mod zoom;
 

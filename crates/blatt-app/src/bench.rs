@@ -3,6 +3,7 @@
 //! ```text
 //! blatt --startup file.pdf   quit as soon as the first page is sharp
 //! blatt --bench file.pdf     scroll and zoom as in docs/spike-gui-3.md
+//! blatt --bench-find file.pdf   search and scroll with matches on screen
 //! ```
 //!
 //! With the feature `pixel-check`, `--check-pixels` runs a script of its own
@@ -38,6 +39,8 @@ fn since_start() -> f64 {
 }
 
 /// One entry of the script.
+// The benchmarks alone do not use all of them.
+#[cfg_attr(not(feature = "pixel-check"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 enum Act {
     /// Waits for the first sharp page and reports the start.
@@ -51,12 +54,17 @@ enum Act {
         seconds: f64,
     },
     /// Turns the mouse wheel by one notch of `distance` pixels every `every` seconds.
-    #[cfg(feature = "pixel-check")]
     Wheel {
         distance: f64,
         every: f64,
         seconds: f64,
     },
+    /// Searches for a text; an empty one ends the search.
+    Find(&'static str),
+    /// Waits for the end of the search and reports how long it took.
+    Searched,
+    /// Moves on by this many matches.
+    FindStep(i32),
 }
 
 /// What the application has to do next.
@@ -64,8 +72,9 @@ enum Order {
     Nothing,
     Zoom(u16),
     ScrollTo(f64),
-    #[cfg(feature = "pixel-check")]
     Wheel(f64),
+    Find(&'static str),
+    FindStep(i32),
     Quit,
 }
 
@@ -106,8 +115,10 @@ pub struct Bench {
     first_sharp: Option<f64>,
     visible: Option<f64>,
     /// Notches turned by the current entry.
-    #[cfg(feature = "pixel-check")]
     notches: u32,
+    /// Start of the search and the time until its first match.
+    search: Option<(Instant, Option<f64>)>,
+    search_finished: bool,
 }
 
 fn full_script() -> VecDeque<Act> {
@@ -140,6 +151,29 @@ fn full_script() -> VecDeque<Act> {
     script
 }
 
+/// Searches for a rare and for a very common text, and scrolls with the matches on screen.
+fn find_script() -> VecDeque<Act> {
+    let scroll = |speed, seconds| Act::Scroll { speed, seconds };
+    VecDeque::from([
+        Act::FirstSharp,
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(1.0),
+        Act::Phase("search for “zoom page”"),
+        Act::Find("zoom page"),
+        Act::Searched,
+        Act::Phase("scroll with matches"),
+        scroll(SPEED, 3.0),
+        Act::Phase("search for “e”"),
+        Act::Find("e"),
+        Act::Searched,
+        Act::Phase("scroll with matches of “e”"),
+        scroll(SPEED, 3.0),
+        Act::Phase("zoom out with matches of “e”"),
+        Act::Zoom("out", 33),
+        scroll(SPEED, 3.0),
+    ])
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -160,6 +194,25 @@ fn check_script() -> VecDeque<Act> {
     for zoom in [150, 200, 110, 67, 33, 100] {
         script.extend([Act::Zoom("step", zoom), wheel(125.0, 0.04, 1.0)]);
     }
+    script.extend([
+        wheel(-250.0, 0.03, 1.5),
+        Act::Find("the"),
+        wheel(250.0, 0.04, 1.0),
+    ]);
+    for _ in 0..8 {
+        script.extend([Act::FindStep(3), Act::Wait(0.1)]);
+    }
+    script.extend([
+        Act::Zoom("with matches", 175),
+        wheel(125.0, 0.04, 1.0),
+        Act::Find("e"),
+        wheel(-250.0, 0.04, 1.0),
+        Act::Zoom("with matches", 50),
+        wheel(-250.0, 0.04, 1.0),
+        wheel(125.0, 0.04, 0.5),
+        Act::Find(""),
+        wheel(125.0, 0.04, 0.5),
+    ]);
     script
 }
 
@@ -173,6 +226,7 @@ impl Bench {
             match arg.to_str() {
                 Some("--startup") => script = Some(VecDeque::from([Act::FirstSharp])),
                 Some("--bench") => script = Some(full_script()),
+                Some("--bench-find") => script = Some(find_script()),
                 #[cfg(feature = "pixel-check")]
                 Some("--check-pixels") => script = Some(check_script()),
                 _ => path = Some(PathBuf::from(arg)),
@@ -188,8 +242,9 @@ impl Bench {
             first_frame: None,
             first_sharp: None,
             visible: None,
-            #[cfg(feature = "pixel-check")]
             notches: 0,
+            search: None,
+            search_finished: false,
         });
         (bench, path)
     }
@@ -258,6 +313,16 @@ impl Bench {
         self.last_frame = Some(now);
     }
 
+    /// Notes how far the search has come.
+    pub fn searched(&mut self, has_match: bool, finished: bool) {
+        self.search_finished = finished;
+        if let Some((start, first @ None)) = &mut self.search
+            && has_match
+        {
+            *first = Some(start.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
     fn next(&mut self, y: f64) -> Order {
         if self.first_frame.is_some() {
             self.visible.get_or_insert_with(since_start);
@@ -298,7 +363,6 @@ impl Bench {
                 Act::Scroll { speed, seconds } if elapsed < seconds => {
                     return Order::ScrollTo(from + speed * elapsed);
                 }
-                #[cfg(feature = "pixel-check")]
                 Act::Wheel {
                     distance,
                     every,
@@ -311,7 +375,18 @@ impl Bench {
                     return Order::Wheel(distance);
                 }
                 Act::Wait(_) | Act::Scroll { .. } => None,
-                #[cfg(feature = "pixel-check")]
+                Act::Find(text) => {
+                    self.search = Some((Instant::now(), None));
+                    Some(Order::Find(text))
+                }
+                Act::Searched if !self.search_finished => return Order::Nothing,
+                Act::Searched => {
+                    let (start, first) = self.search.take().unwrap_or((Instant::now(), None));
+                    let all = start.elapsed().as_secs_f64() * 1000.0;
+                    println!("SEARCH first match {} | all pages {all:.0} ms", ms(first));
+                    None
+                }
+                Act::FindStep(by) => Some(Order::FindStep(by)),
                 Act::Wheel { .. } => {
                     self.notches = 0;
                     None
@@ -399,8 +474,9 @@ fn tick(app: &mut App) {
         Order::Nothing => {}
         Order::Zoom(percent) => app.set_zoom(ZoomMode::Percent(percent), None),
         Order::ScrollTo(to) => app.scroll_by(0.0, to - y, false),
-        #[cfg(feature = "pixel-check")]
         Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
+        Order::Find(text) => app.find(text),
+        Order::FindStep(by) => app.find_step(by),
         Order::Quit => {
             app.bench = None;
             let _ = slint::quit_event_loop();

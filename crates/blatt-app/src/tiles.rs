@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use blatt_view::{Drawable, GpuTile, Point, Rect};
+use blatt_view::{Drawable, Frame, GpuTile, PageSlot, Point, Rect};
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::Area;
@@ -50,12 +50,12 @@ impl TileList {
         self.area_model.clone().into()
     }
 
-    /// Shows `tiles`, placed relative to `origin`.
+    /// Shows the tiles of `frame`, placed relative to `origin`.
     ///
     /// Returns the number of images that are new to the GPU.
-    pub fn show(&mut self, tiles: &[Drawable], origin: Point) -> usize {
+    pub fn show(&mut self, frame: &Frame, origin: Point) -> usize {
         let rows: HashMap<u64, usize> = self.ids.iter().copied().zip(0..).collect();
-        let placed = place(tiles, &rows);
+        let placed = place(frame, &rows);
         let old: Vec<Option<usize>> = placed
             .iter()
             .map(|p| rows.get(&p.tile.id).copied())
@@ -93,7 +93,8 @@ impl TileList {
                 self.areas.insert(row, area);
                 // The area first: an element reads it as soon as its image exists.
                 self.area_model.insert(row, area.into());
-                self.image_model.insert(row, image(p.tile));
+                let image = image(&p.tile.rgba, p.tile.width, p.tile.height);
+                self.image_model.insert(row, image);
                 uploads += 1;
             }
         }
@@ -125,11 +126,10 @@ impl From<Rect> for Area {
     }
 }
 
-fn image(tile: &GpuTile) -> Image {
+/// Copies rendered pixels for Slint.
+pub fn image(rgba: &[u8], width: u32, height: u32) -> Image {
     Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        &tile.rgba,
-        tile.width,
-        tile.height,
+        rgba, width, height,
     ))
 }
 
@@ -139,11 +139,11 @@ fn image(tile: &GpuTile) -> Image {
 /// tiles are drawn last, so whole stand-ins look the same, and their elements
 /// stay as they are while the gaps shrink. Within a zoom level tiles do not
 /// overlap; there, the order of the existing elements wins.
-fn place<'a>(tiles: &'a [Drawable], rows: &HashMap<u64, usize>) -> Vec<Placed<'a>> {
+fn place<'a>(frame: &'a Frame, rows: &HashMap<u64, usize>) -> Vec<Placed<'a>> {
     let mut levels: Vec<(bool, f32)> = Vec::new();
     let mut seen = HashSet::new();
     let mut out: Vec<(usize, usize, Placed)> = Vec::new();
-    for d in tiles {
+    for d in &frame.tiles {
         let level = (d.sharp, d.tile.scale);
         let rank = levels.iter().position(|&l| l == level).unwrap_or_else(|| {
             levels.push(level);
@@ -151,7 +151,8 @@ fn place<'a>(tiles: &'a [Drawable], rows: &HashMap<u64, usize>) -> Vec<Placed<'a
         });
         if seen.insert(d.tile.id) {
             let row = rows.get(&d.tile.id).copied().unwrap_or(usize::MAX);
-            let area = whole(d);
+            let page = frame.pages.iter().find(|p| p.index == d.tile.page);
+            let area = whole(d, page);
             out.push((
                 rank,
                 row,
@@ -166,16 +167,19 @@ fn place<'a>(tiles: &'a [Drawable], rows: &HashMap<u64, usize>) -> Vec<Placed<'a
     out.into_iter().map(|(_, _, p)| p).collect()
 }
 
-/// Returns the area of the whole tile that `d` shows a part of.
-fn whole(d: &Drawable) -> Rect {
+/// Returns the area of the whole tile that `d` shows a part of, `page` being its page.
+fn whole(d: &Drawable, page: Option<&PageSlot>) -> Rect {
     if d.sharp {
         return d.dst;
     }
     let (fx, fy) = (d.dst.width / d.src.width, d.dst.height / d.src.height);
     let x = d.dst.x - d.src.x * fx;
     let y = d.dst.y - d.src.y * fy;
-    let right = x + f64::from(d.tile.width) * fx;
-    let bottom = y + f64::from(d.tile.height) * fy;
+    // Page sizes round up at every zoom level, so an enlarged tile can reach past the page.
+    let (page_right, page_bottom) =
+        page.map_or((f64::MAX, f64::MAX), |p| (p.rect.right(), p.rect.bottom()));
+    let right = (x + f64::from(d.tile.width) * fx).min(page_right);
+    let bottom = (y + f64::from(d.tile.height) * fy).min(page_bottom);
     // Whole pixels, rounded outwards: otherwise neighbors leave hairline gaps.
     Rect::new(
         x.floor(),
@@ -240,6 +244,14 @@ mod tests {
         }
     }
 
+    /// A frame of tiles without their pages.
+    fn frame(tiles: &[Drawable]) -> Frame {
+        Frame {
+            tiles: tiles.to_vec(),
+            ..Frame::default()
+        }
+    }
+
     fn sharp(id: u64, x: f64) -> Drawable {
         drawable(id, 1.0, true, Rect::new(x, 0.0, 4.0, 4.0))
     }
@@ -269,8 +281,14 @@ mod tests {
     fn scrolling_uploads_only_new_tiles() {
         let mut list = TileList::new();
         let origin = Point::default();
-        assert_eq!(list.show(&[sharp(1, 0.0), sharp(2, 4.0)], origin), 2);
-        assert_eq!(list.show(&[sharp(2, 4.0), sharp(3, 8.0)], origin), 1);
+        assert_eq!(
+            list.show(&frame(&[sharp(1, 0.0), sharp(2, 4.0)]), origin),
+            2
+        );
+        assert_eq!(
+            list.show(&frame(&[sharp(2, 4.0), sharp(3, 8.0)]), origin),
+            1
+        );
         assert_eq!(list.ids, [2, 3]);
         assert_in_step(&list);
     }
@@ -278,8 +296,11 @@ mod tests {
     #[test]
     fn a_new_origin_moves_without_uploading() {
         let mut list = TileList::new();
-        list.show(&[sharp(1, 100.0)], Point::default());
-        assert_eq!(list.show(&[sharp(1, 100.0)], Point::new(90.0, 0.0)), 0);
+        list.show(&frame(&[sharp(1, 100.0)]), Point::default());
+        assert_eq!(
+            list.show(&frame(&[sharp(1, 100.0)]), Point::new(90.0, 0.0)),
+            0
+        );
         assert_eq!(list.areas[0].x, 10.0);
         assert_in_step(&list);
     }
@@ -289,17 +310,20 @@ mod tests {
         let mut list = TileList::new();
         let origin = Point::default();
         // Arrived in this order, which is not the order of their ids.
-        list.show(&[sharp(5, 0.0)], origin);
-        list.show(&[sharp(5, 0.0), sharp(2, 4.0)], origin);
+        list.show(&frame(&[sharp(5, 0.0)]), origin);
+        list.show(&frame(&[sharp(5, 0.0), sharp(2, 4.0)]), origin);
         assert_eq!(list.ids, [5, 2]);
 
         let old = |id, x| drawable(id, 1.0, false, Rect::new(x, 0.0, 8.0, 8.0));
-        assert_eq!(list.show(&[old(2, 8.0), old(5, 0.0)], origin), 0);
+        assert_eq!(list.show(&frame(&[old(2, 8.0), old(5, 0.0)]), origin), 0);
         assert_eq!(list.areas[0], Rect::new(0.0, 0.0, 8.0, 8.0));
 
         // The first sharp tile goes on top of the old ones.
         let new = drawable(9, 2.0, true, Rect::new(0.0, 0.0, 4.0, 4.0));
-        assert_eq!(list.show(&[old(2, 8.0), old(5, 0.0), new], origin), 1);
+        assert_eq!(
+            list.show(&frame(&[old(2, 8.0), old(5, 0.0), new]), origin),
+            1
+        );
         assert_eq!(list.ids, [5, 2, 9]);
         assert_in_step(&list);
     }
@@ -312,12 +336,12 @@ mod tests {
         let finer = drawable(3, 2.0, false, area);
         let new = drawable(1, 1.0, true, area);
         list.show(
-            &[coarse.clone(), finer.clone(), new.clone()],
+            &frame(&[coarse.clone(), finer.clone(), new.clone()]),
             Point::default(),
         );
         assert_eq!(list.ids, [8, 3, 1]);
         // Once the order changes, tiles are moved, not lost.
-        list.show(&[finer, coarse, new], Point::default());
+        list.show(&frame(&[finer, coarse, new]), Point::default());
         assert_eq!(list.ids, [3, 8, 1]);
         assert_in_step(&list);
     }
@@ -334,7 +358,7 @@ mod tests {
         let mut list = TileList::new();
         // Pixels 1 and 3 of a tile at x = 100, magnified twice.
         let shown = [piece(1.0, 102.0), piece(3.0, 106.0)];
-        assert_eq!(list.show(&shown, Point::default()), 1);
+        assert_eq!(list.show(&frame(&shown), Point::default()), 1);
         assert_eq!(list.areas, [Rect::new(100.0, 100.0, 8.0, 8.0)]);
     }
 
@@ -347,6 +371,17 @@ mod tests {
             dst: Rect::new(10.3, 10.0, 5.0, 5.0),
             sharp: false,
         };
-        assert_eq!(whole(&d), Rect::new(10.0, 10.0, 6.0, 5.0));
+        assert_eq!(whole(&d, None), Rect::new(10.0, 10.0, 6.0, 5.0));
+
+        let page = PageSlot {
+            index: 0,
+            size: blatt_render::Size {
+                width: 5.0,
+                height: 4.0,
+            },
+            rect: Rect::new(10.0, 10.0, 5.0, 4.0),
+        };
+        let inside = Rect::new(10.0, 10.0, 5.0, 4.0);
+        assert_eq!(whole(&d, Some(&page)), inside, "not past the page");
     }
 }

@@ -5,8 +5,12 @@
 
 use std::time::Duration;
 
-use blatt_view::{Layout, Point, Rect};
+use blatt_view::{Layout, PagePoint, Point, Rect};
 
+/// Part of the view above a match that had to be scrolled to.
+const ABOVE_MATCH: f64 = 0.3;
+/// Part of the view at each edge where a match does not count as visible.
+const EDGE: f64 = 0.12;
 /// Time constant of the easing: after this time, 63 % of the way are done.
 const EASING: f64 = 0.045;
 
@@ -16,8 +20,8 @@ pub struct Scroller {
     /// Exact position while easing; the viewport itself sits on whole pixels.
     position: Point,
     target: Option<Point>,
-    /// Page last jumped to, until the user scrolls.
-    pinned: Option<u32>,
+    /// Place last jumped to, until the user scrolls.
+    pinned: Option<PagePoint>,
 }
 
 impl Scroller {
@@ -79,10 +83,91 @@ impl Scroller {
 
     /// Jumps to the top of a page.
     pub fn go_to_page(&mut self, layout: &Layout, viewport: Rect, page: u32) -> Option<Rect> {
-        let to = page_origin(layout, viewport, page)?;
+        self.go_to_place(layout, viewport, page, None)
+    }
+
+    /// Jumps to a point on a page, given in points from its top left corner.
+    ///
+    /// Without a point, or if the page fits into the width of the view, the
+    /// page is placed as by [`go_to_page`](Self::go_to_page).
+    pub fn go_to_place(
+        &mut self,
+        layout: &Layout,
+        viewport: Rect,
+        page: u32,
+        at: Option<(f32, f32)>,
+    ) -> Option<Rect> {
+        let origin = page_origin(layout, viewport, page)?;
+        let slot = layout.page(page)?;
+        let (x, y) = at.map_or((0.0, 0.0), |(x, y)| (f64::from(x), f64::from(y)));
+        let scale = f64::from(layout.scale());
+        // Destinations can lie outside the page; its edges are as close as it gets.
+        let across = (x * scale).clamp(0.0, slot.rect.width);
+        let down = (y * scale).clamp(0.0, slot.rect.height);
+        let to = Point::new(
+            if slot.rect.width > viewport.width {
+                origin.x + across
+            } else {
+                origin.x
+            },
+            origin.y + down,
+        );
         let moved = self.scroll_to(layout, viewport, to, false);
-        self.pinned = Some(page);
+        self.pinned = Some(PagePoint {
+            page,
+            x,
+            y: y + viewport.height * ABOVE_MATCH / scale,
+        });
         moved
+    }
+
+    /// Makes an area of a page visible, given in points from its top left corner.
+    ///
+    /// Nothing moves if the area is visible already and not close to an edge.
+    pub fn reveal(
+        &mut self,
+        layout: &Layout,
+        viewport: Rect,
+        page: u32,
+        area: Rect,
+    ) -> Option<Rect> {
+        let corner = |x, y| layout.from_page(PagePoint { page, x, y });
+        let (start, end) = (
+            corner(area.x, area.y)?,
+            corner(area.right(), area.bottom())?,
+        );
+        let visible = |from: f64, to: f64, view: f64, size: f64| {
+            from >= view + size * EDGE && to <= view + size * (1.0 - EDGE)
+        };
+        let y = if visible(start.y, end.y, viewport.y, viewport.height) {
+            viewport.y
+        } else {
+            start.y - viewport.height * ABOVE_MATCH
+        };
+        let x = if visible(start.x, end.x, viewport.x, viewport.width) {
+            viewport.x
+        } else {
+            // The usual place of the page, unless that hides the area.
+            let usual = page_origin(layout, viewport, page)?.x;
+            if visible(start.x, end.x, usual, viewport.width) {
+                usual
+            } else {
+                // Centered; an area wider than the view shows its start.
+                ((start.x + end.x - viewport.width) / 2.0).min(start.x - viewport.width * EDGE)
+            }
+        };
+        let moved = self.scroll_to(layout, viewport, Point::new(x, y), false);
+        self.pinned = Some(PagePoint {
+            page,
+            x: area.x,
+            y: area.bottom(),
+        });
+        moved
+    }
+
+    /// Returns `true` from a jump until the user scrolls.
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.is_some()
     }
 
     /// Moves towards the target by the time `elapsed` since the last call.
@@ -90,7 +175,7 @@ impl Scroller {
     /// Returns the new viewport, or `None` if nothing is moving.
     pub fn advance(&mut self, viewport: Rect, elapsed: Duration) -> Option<Rect> {
         let target = self.target?;
-        let share = 1.0 - (-elapsed.as_secs_f64() / EASING).exp();
+        let share = eased(elapsed);
         let step = |from: f64, to: f64| from + (to - from) * share;
         self.position = Point::new(
             step(self.position.x, target.x),
@@ -117,15 +202,25 @@ impl Scroller {
     pub fn current_page(&self, layout: &Layout, viewport: Rect) -> Option<u32> {
         let pages = layout.pages();
         let last = pages.len().checked_sub(1)?;
-        if let Some(page) = self.pinned.filter(|&p| p as usize <= last) {
-            return Some(page);
+        if let Some(place) = self.pinned.filter(|p| p.page as usize <= last) {
+            return Some(place.page);
         }
-        let progress = fraction(viewport.y, layout.height() - viewport.height);
-        let probe = viewport.y + viewport.height * progress;
+        let probe = probe(layout, viewport);
         // The gap above a page belongs to it: that is where a jump ends up.
         let index = pages.partition_point(|p| p.rect.bottom() <= probe);
         Some(index.min(last) as u32)
     }
+}
+
+/// Returns the height in the document that decides where the user is.
+fn probe(layout: &Layout, viewport: Rect) -> f64 {
+    let progress = fraction(viewport.y, layout.height() - viewport.height);
+    viewport.y + viewport.height * progress
+}
+
+/// Returns the share of a movement that is done after `elapsed`.
+pub fn eased(elapsed: Duration) -> f64 {
+    1.0 - (-elapsed.as_secs_f64() / EASING).exp()
 }
 
 /// Returns the viewport origin that shows the top of `page`, centered if it fits.
@@ -292,6 +387,69 @@ mod tests {
         // Already at the end, so nothing moves, but the user did scroll.
         assert_eq!(s.scroll_by(&l, v, 0.0, 10.0, false), None);
         assert_eq!(s.current_page(&l, v), Some(5));
+    }
+
+    #[test]
+    fn a_jump_to_a_place_puts_it_at_the_top() {
+        let l = layout(5);
+        let mut s = Scroller::default();
+        let v = s.go_to_place(&l, at(0.0), 1, Some((50.0, 80.0))).unwrap();
+        // Page 1 starts at 220; the gap of 10 stays above the place.
+        assert_eq!((v.x, v.y), (-40.0, 290.0));
+        assert_eq!(s.current_page(&l, v), Some(1));
+        let far = s.go_to_place(&l, v, 1, Some((0.0, 1e9))).unwrap();
+        assert_eq!(far.y, 410.0, "not past the page");
+    }
+
+    #[test]
+    fn a_place_on_a_wide_page_moves_sideways() {
+        let l = Layout::new(&[PAGE; 2], 5.0, 10.0);
+        let mut s = Scroller::default();
+        let view = Rect::new(0.0, 0.0, 200.0, 150.0);
+        let v = s.go_to_place(&l, view, 1, Some((30.0, 0.0))).unwrap();
+        assert_eq!((v.x, v.y), (150.0, 1010.0));
+    }
+
+    #[test]
+    fn a_visible_match_stays_where_it_is() {
+        let l = layout(5);
+        let mut s = Scroller::default();
+        let area = |y| Rect::new(20.0, y, 30.0, 10.0);
+        assert_eq!(s.reveal(&l, at(0.0), 0, area(60.0)), None);
+        assert!(s.is_pinned());
+        // Right at the lower edge of the view.
+        let v = s.reveal(&l, at(0.0), 0, area(130.0)).unwrap();
+        assert_eq!(v.y, 140.0 - 45.0);
+        assert_eq!(v.x, -40.0);
+    }
+
+    #[test]
+    fn a_match_beside_the_view_is_brought_in() {
+        let l = Layout::new(&[PAGE; 2], 5.0, 10.0);
+        let mut s = Scroller::default();
+        let view = Rect::new(0.0, 0.0, 200.0, 150.0);
+        for x in [0.0, 5.0, 45.0, 90.0] {
+            let v = s
+                .reveal(&l, view, 0, Rect::new(x, 100.0, 10.0, 4.0))
+                .unwrap();
+            let left = 10.0 + 5.0 * x;
+            assert!(v.x <= left && v.right() >= left + 50.0, "{x}: {v:?}");
+        }
+        // Wider than the view: its start counts.
+        let v = s.reveal(&l, view, 0, Rect::new(20.0, 100.0, 60.0, 4.0));
+        assert_eq!(v.unwrap().x, 110.0 - 24.0);
+    }
+
+    #[test]
+    fn a_match_is_on_the_current_page() {
+        let l = layout(6);
+        let mut s = Scroller::default();
+        let v = s
+            .reveal(&l, at(0.0), 3, Rect::new(0.0, 5.0, 10.0, 10.0))
+            .unwrap();
+        assert_eq!(s.current_page(&l, v), Some(3));
+        s.scroll_by(&l, v, 0.0, 1.0, false);
+        assert!(!s.is_pinned());
     }
 
     #[test]

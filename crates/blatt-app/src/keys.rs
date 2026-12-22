@@ -8,6 +8,12 @@ pub enum Command {
     Open,
     /// Move the keyboard focus to the page number.
     EnterPage,
+    /// Open the search bar.
+    Find,
+    FindNext,
+    FindPrevious,
+    /// Close the search bar and return to the document.
+    Leave,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -41,6 +47,7 @@ impl Command {
             return Some(match key.to_ascii_lowercase() {
                 'o' => Self::Open,
                 'g' => Self::EnterPage,
+                'f' => Self::Find,
                 // On US keyboards plus needs Shift, and Ctrl with the bare key is what people press.
                 '+' | '=' => Self::ZoomIn,
                 '-' | '_' => Self::ZoomOut,
@@ -55,6 +62,9 @@ impl Command {
         Some(match key {
             ' ' if shift => Self::ScreenUp,
             ' ' => Self::ScreenDown,
+            _ if is(Key::Escape) => Self::Leave,
+            _ if is(Key::F3) && shift => Self::FindPrevious,
+            _ if is(Key::F3) => Self::FindNext,
             _ if is(Key::UpArrow) => Self::LineUp,
             _ if is(Key::DownArrow) => Self::LineDown,
             _ if is(Key::LeftArrow) => Self::LineLeft,
@@ -95,6 +105,17 @@ mod tests {
         assert_eq!(ctrl('='), Some(Command::ZoomIn));
         assert_eq!(ctrl('-'), Some(Command::ZoomOut));
         assert_eq!(ctrl('0'), Some(Command::ActualSize));
+    }
+
+    #[test]
+    fn search_keys_follow_common_practice() {
+        assert_eq!(ctrl('f'), Some(Command::Find));
+        assert_eq!(plain(Key::F3), Some(Command::FindNext));
+        let f3 = char::from(Key::F3).to_string();
+        let back = Command::from_key(&f3, false, true, false);
+        assert_eq!(back, Some(Command::FindPrevious));
+        assert_eq!(plain(Key::Escape), Some(Command::Leave));
+        assert_eq!(plain('f'), None);
     }
 
     #[test]

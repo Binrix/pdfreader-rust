@@ -1,0 +1,133 @@
+//! Shows the matches of a search on the visible pages.
+
+use std::rc::Rc;
+
+use blatt_view::{PageSlot, Point, Rect};
+use slint::{ModelRc, VecModel};
+
+use crate::rows;
+use crate::search::{Hit, Search};
+use crate::{Area, MainWindow};
+
+/// The highlights in the document view.
+///
+/// Their areas are in points and never change, so scrolling and zooming only
+/// move the few pages they belong to.
+pub struct Highlights {
+    search: u64,
+    pages: Vec<u32>,
+    places: Vec<Rect>,
+    hits: Rc<VecModel<ModelRc<Area>>>,
+    place_model: Rc<VecModel<Area>>,
+    current: Option<Hit>,
+    current_hits: Rc<VecModel<Area>>,
+}
+
+impl Highlights {
+    /// Creates the models and hands them to the window.
+    pub fn new(ui: &MainWindow) -> Self {
+        let out = Self {
+            search: 0,
+            pages: Vec::new(),
+            places: Vec::new(),
+            hits: Rc::default(),
+            place_model: Rc::default(),
+            current: None,
+            current_hits: Rc::default(),
+        };
+        ui.set_hits(out.hits.clone().into());
+        ui.set_hit_pages(out.place_model.clone().into());
+        ui.set_current_hits(out.current_hits.clone().into());
+        out
+    }
+
+    /// Highlights the matches on `pages`, placed relative to `origin`.
+    pub fn show(
+        &mut self,
+        ui: &MainWindow,
+        search: Option<&Search>,
+        pages: &[PageSlot],
+        origin: Point,
+    ) {
+        let id = search.map_or(0, |s| s.id);
+        if id != self.search {
+            self.search = id;
+            self.pages.clear();
+            self.places.clear();
+            self.hits.clear();
+            self.place_model.clear();
+            self.current = None;
+            self.current_hits.clear();
+        }
+        let Some(search) = search else { return };
+
+        let matches = |page: u32| search.matches(page).filter(|m| m.len() > 0);
+        let shown: Vec<&PageSlot> = pages
+            .iter()
+            .filter(|p| matches(p.index).is_some())
+            .collect();
+        let keys: Vec<u32> = shown.iter().map(|p| p.index).collect();
+        let place = |p: &PageSlot| Rect {
+            x: p.rect.x - origin.x,
+            y: p.rect.y - origin.y,
+            ..p.rect
+        };
+        // Both closures change the list of places.
+        let places = std::cell::RefCell::new(&mut self.places);
+        rows::sync(
+            &mut self.pages,
+            &keys,
+            |row| {
+                places.borrow_mut().remove(row);
+                self.hits.remove(row);
+                self.place_model.remove(row);
+            },
+            |row, page| {
+                let at = place(shown[row]);
+                places.borrow_mut().insert(row, at);
+                // The place first: an element reads it as soon as its matches exist.
+                self.place_model.insert(row, at.into());
+                let areas = matches(page).map_or(&[][..], |m| m.rects());
+                let areas: Vec<Area> = areas.iter().map(|&r| r.into()).collect();
+                self.hits.insert(row, Rc::new(VecModel::from(areas)).into());
+            },
+        );
+        for (row, page) in shown.iter().enumerate() {
+            let at = place(page);
+            if self.places[row] != at {
+                self.places[row] = at;
+                slint::Model::set_row_data(&*self.place_model, row, at.into());
+            }
+        }
+
+        let current = search.current();
+        let page = current.and_then(|hit| pages.iter().find(|p| p.index == hit.page));
+        if let Some(page) = page {
+            ui.set_current_hit_page(place(page).into());
+        }
+        let current = current.filter(|_| page.is_some());
+        let row = current.and_then(|hit| self.pages.binary_search(&hit.page).ok());
+        ui.set_current_hit_row(row.map_or(-1, |row| row as i32));
+        if current != self.current {
+            self.current = current;
+            let range = current.and_then(|hit| Some(matches(hit.page)?.match_range(hit.index)));
+            let range = range.unwrap_or_default();
+            ui.set_current_hit_first(range.start as i32);
+            ui.set_current_hit_end(range.end as i32);
+            let areas = current.map_or(&[][..], |_| search.current_rects());
+            self.current_hits
+                .set_vec(areas.iter().map(|&r| r.into()).collect::<Vec<Area>>());
+        }
+    }
+}
+
+impl From<blatt_text::Rect> for Area {
+    fn from(r: blatt_text::Rect) -> Self {
+        Self {
+            x: r.x0,
+            y: r.y0,
+            width: r.width(),
+            height: r.height(),
+        }
+    }
+}

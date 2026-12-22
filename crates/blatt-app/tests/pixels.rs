@@ -1,6 +1,6 @@
 //! Runs Blatt in a real window and compares every frame it draws.
 //!
-//! Needs a desktop with OpenGL and takes about 15 seconds, so it only runs on request:
+//! Needs a desktop with OpenGL and takes about 30 seconds, so it only runs on request:
 //!
 //! ```text
 //! cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
@@ -9,12 +9,16 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Pages of changing size full of bars, so that every misplaced tile shows.
+/// Pages of changing size full of bars, so that every misplaced tile shows, with
+/// some text to search for.
 fn striped_pdf(pages: usize) -> String {
     let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {pages} /Resources << /Font << /F {} 0 R >> >> >>",
+            3 + 2 * pages
+        ),
     ];
     for page in 0..pages {
         let (width, height) = [(595, 842), (842, 595), (420, 595)][page % 3];
@@ -35,11 +39,21 @@ fn striped_pdf(pages: usize) -> String {
                 )
             })
             .collect();
+        let lines: String = (1..12)
+            .map(|i| {
+                format!(
+                    "1 0 0 1 90 {} Tm (Here the {i}th line meets the bars) Tj\n",
+                    i * 45
+                )
+            })
+            .collect();
+        let content = format!("{bars}BT 0 g /F 14 Tf\n{lines}ET");
         objects.push(format!(
-            "<< /Length {} >>\nstream\n{bars}\nendstream",
-            bars.len()
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
         ));
     }
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
     let mut out = String::from("%PDF-1.7\n");
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {

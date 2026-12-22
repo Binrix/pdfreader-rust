@@ -5,6 +5,18 @@ import { ScrollBar } from "controls.slint";
 // coordinates would outgrow 32-bit floats in long documents.
 export struct Area { x: float, y: float, width: float, height: float }
 
+// A highlight; its edges sit on whole device pixels, so neighbors do not overlap.
+component Hit inherits Rectangle {
+    in property <Area> area;
+    in property <float> scale;
+    property <float> left: round(self.area.x * self.scale);
+    property <float> top: round(self.area.y * self.scale);
+    x: self.left * 1phx;
+    y: self.top * 1phx;
+    width: (round((self.area.x + self.area.width) * self.scale) - self.left) * 1phx;
+    height: (round((self.area.y + self.area.height) * self.scale) - self.top) * 1phx;
+}
+
 export component DocumentView inherits Rectangle {
     in property <[Area]> pages;
     in property <[image]> tiles;
@@ -16,6 +28,18 @@ export component DocumentView inherits Rectangle {
     in property <float> origin-y;
     in property <int> page;
     in property <int> page-count;
+    // Matches of a search in points, for each page that has any. Apart from the
+    // positions of these pages, which change more often.
+    in property <[[Area]]> hits;
+    in property <[Area]> hit-pages;
+    in property <[Area]> current-hits;
+    in property <Area> current-hit-page;
+    // Which of the hits the current one is: row of its page, first area and the one after its last.
+    in property <int> current-hit-row: -1;
+    in property <int> current-hit-first;
+    in property <int> current-hit-end;
+    // Device pixels per point.
+    in property <float> page-scale;
     in property <float> scroll-x;
     in property <float> scroll-y;
     in property <float> share-x: 1;
@@ -61,6 +85,50 @@ export component DocumentView inherits Rectangle {
             height: self.area.height * 1phx;
             source: tile;
             accessible-role: none;
+        }
+    }
+    Rectangle {
+        x: root.origin-x * 1phx;
+        y: root.origin-y * 1phx;
+        width: 1px;
+        height: 1px;
+        for page-hits[i] in root.hits: Rectangle {
+            x: root.hit-pages[i].x * 1phx;
+            y: root.hit-pages[i].y * 1phx;
+            width: root.hit-pages[i].width * 1phx;
+            height: root.hit-pages[i].height * 1phx;
+            // Text can reach past the page, where it is not visible.
+            clip: true;
+            for hit[n] in page-hits: Hit {
+                area: hit;
+                scale: root.page-scale;
+                // Two colors on top of each other would leave little of the text.
+                visible: i != root.current-hit-row || n < root.current-hit-first || n >= root.current-hit-end;
+                background: Theme.hit;
+            }
+        }
+        Rectangle {
+            x: root.current-hit-page.x * 1phx;
+            y: root.current-hit-page.y * 1phx;
+            width: root.current-hit-page.width * 1phx;
+            height: root.current-hit-page.height * 1phx;
+            clip: true;
+            for hit in root.current-hits: Hit {
+                area: hit;
+                scale: root.page-scale;
+                background: Theme.current-hit;
+                // Around the text, not on it.
+                Rectangle {
+                    x: -2px;
+                    y: -2px;
+                    width: parent.width + 4px;
+                    height: parent.height + 4px;
+                    // As wide as the border, which keeps the corners of the highlight free.
+                    border-radius: 2px;
+                    border-width: 2px;
+                    border-color: Theme.accent;
+                }
+            }
         }
     }
     touch := TouchArea {

@@ -67,9 +67,24 @@ impl Expected {
         self.paint(area, clip, |_, _, _| (color, Known::Exactly));
     }
 
+    /// Lays a translucent color over `area`.
+    pub fn blend(&mut self, area: Rect, clip: Rect, color: [u8; 3], alpha: f32) {
+        self.paint(area, clip, |_, _, below| {
+            let mix = |c: usize| {
+                (f32::from(below.0[c]) * (1.0 - alpha) + f32::from(color[c]) * alpha).round() as u8
+            };
+            ([mix(0), mix(1), mix(2)], below.1)
+        });
+    }
+
     /// Excludes `area` from the comparison.
     pub fn ignore(&mut self, area: Rect) {
-        self.paint(area, area, |_, _, below| (below.0, Known::No));
+        self.ignore_within(area, area);
+    }
+
+    /// Excludes the part of `area` inside `clip` from the comparison.
+    pub fn ignore_within(&mut self, area: Rect, clip: Rect) {
+        self.paint(area, clip, |_, _, below| (below.0, Known::No));
     }
 
     /// Draws a picture of opaque RGBA pixels, `width` of them per row.
@@ -260,7 +275,12 @@ impl PixelCheck {
             encoder.set_color(png::ColorType::Rgb);
             encoder.write_header()?.write_image_data(&rgb)
         };
-        let screen = self.screen.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]);
+        let screen = self
+            .screen
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]]);
         write("screen", screen.collect())?;
         write("expected", expected.rgb.as_flattened().to_vec())
     }
@@ -353,5 +373,14 @@ mod tests {
         assert_eq!(e.compare(&screen(200, 200, blurred)).pixels, 0);
         let black = screen(200, 200, |_, _| [0; 3]);
         assert!(e.compare(&black).pixels > 64 * 64);
+    }
+
+    #[test]
+    fn blending_keeps_what_is_known() {
+        let mut e = Expected::new(2, 1);
+        e.fill(Rect::new(0.0, 0.0, 1.0, 1.0), ALL, [100; 3]);
+        e.blend(ALL, ALL, [200; 3], 0.5);
+        assert_eq!(e.known, [Known::Exactly, Known::No]);
+        assert_eq!(e.rgb[0], [150; 3]);
     }
 }

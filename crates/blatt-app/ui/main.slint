@@ -2,6 +2,7 @@ import { Theme, Modal } from "theme.slint";
 import { Toolbar } from "toolbar.slint";
 import { DocumentView, Area } from "document-view.slint";
 import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
+import { FindBar } from "find-bar.slint";
 
 export { Area, Theme }
 
@@ -24,11 +25,26 @@ export component MainWindow inherits Window {
     in property <float> share-x <=> view.share-x;
     in property <float> share-y <=> view.share-y;
 
+    in property <[[Area]]> hits <=> view.hits;
+    in property <[Area]> hit-pages <=> view.hit-pages;
+    in property <[Area]> current-hits <=> view.current-hits;
+    in property <Area> current-hit-page <=> view.current-hit-page;
+    in property <int> current-hit-row <=> view.current-hit-row;
+    in property <int> current-hit-first <=> view.current-hit-first;
+    in property <int> current-hit-end <=> view.current-hit-end;
+    in property <float> page-scale <=> view.page-scale;
+
+    // Counted from 1.
     in property <int> page;
     in property <int> page-count;
     in property <int> zoom-percent: 100;
     in property <bool> fits-width;
     in property <bool> fits-page;
+
+    in-out property <bool> find-open;
+    in property <string> find-status;
+    in property <bool> has-match;
+    out property <string> find-text: find-bar.text;
 
     // Size of the document view in device pixels.
     out property <float> view-width: view.width / 1phx;
@@ -48,6 +64,9 @@ export component MainWindow inherits Window {
     callback fit-width;
     callback fit-page;
     callback view-changed;
+    callback find-edited(text: string);
+    callback find-step(by: int);
+    callback find-closed;
     callback wheel <=> view.wheel;
     callback scroll-to-x <=> view.scroll-to-x;
     callback scroll-to-y <=> view.scroll-to-y;
@@ -55,10 +74,23 @@ export component MainWindow inherits Window {
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
     public function edit-page() { toolbar.edit-page(); }
-    public function focus-document() { view.focus(); }
-
+    public function open-find() {
+        if !root.find-open {
+            root.find-open = true;
+            root.find-edited(find-bar.text);
+        }
+        find-bar.edit();
+    }
+    // Returns to the document, whatever has the focus.
+    public function close-find() {
+        if root.find-open {
+            root.find-open = false;
+            root.find-closed();
+        }
+        view.focus();
+    }
     title: root.document-name == "" ? "Blatt" : root.document-name + " – Blatt";
-    min-width: 500px;
+    min-width: 560px;
     min-height: 320px;
     preferred-width: 1000px;
     preferred-height: 900px;
@@ -86,6 +118,7 @@ export component MainWindow inherits Window {
                 has-document: root.has-document;
                 page: root.page;
                 page-count: root.page-count;
+                find-open: root.find-open;
                 zoom-percent: root.zoom-percent;
                 fits-width: root.fits-width;
                 fits-page: root.fits-page;
@@ -99,6 +132,7 @@ export component MainWindow inherits Window {
                 fit-width => { root.fit-width(); }
                 fit-page => { root.fit-page(); }
                 leave-page-field => { view.focus(); }
+                toggle-find => { if root.find-open { root.close-find(); } else { root.open-find(); } }
             }
             if root.error-title != "": Banner {
                 title: root.error-title;
@@ -108,10 +142,20 @@ export component MainWindow inherits Window {
                     view.focus();
                 }
             }
-            // The search bar goes above this row, the sidebar to the left of the document.
+            find-bar := FindBar {
+                open: root.find-open;
+                status: root.find-status;
+                has-match: root.has-match;
+                edited(text) => { root.find-edited(text); }
+                step(by) => { root.find-step(by); }
+                close => { root.close-find(); }
+                scroll-key(text) => { root.key(text, false, false, false); }
+            }
+            // The sidebar goes to the left of the document.
             HorizontalLayout {
                 vertical-stretch: 1;
                 Rectangle {
+                    horizontal-stretch: 1;
                     view := DocumentView {
                         page: root.page;
                         page-count: root.page-count;

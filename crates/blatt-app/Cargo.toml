@@ -24,6 +24,7 @@ pixel-check = ["bench", "dep:glow", "dep:png"]
 [dependencies]
 blatt-render.workspace = true
 blatt-render-hayro.workspace = true
+blatt-text.workspace = true
 blatt-view.workspace = true
 # Exact version: `unstable-winit-030` is exempt from semver, and the licence terms are re-read per update.
 slint = { version = "=1.19.1", default-features = false, features = [

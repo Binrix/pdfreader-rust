@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::ops::{ControlFlow, Range};
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
@@ -80,10 +80,12 @@ impl TextDocument {
     /// which can stop early by returning [`ControlFlow::Break`].
     ///
     /// Faster than calling [`page_text`](Self::page_text) per page, because
-    /// fonts are parsed once for all pages.
+    /// fonts are parsed once for all pages. The next page is asked for only
+    /// when the previous one is done, so several threads can draw their pages
+    /// from one shared source.
     pub fn for_each_page_text(
         &self,
-        pages: Range<usize>,
+        pages: impl IntoIterator<Item = usize>,
         mut f: impl FnMut(usize, Result<PageText, Error>) -> ControlFlow<()>,
     ) {
         let mut cache = InterpreterCache::new();

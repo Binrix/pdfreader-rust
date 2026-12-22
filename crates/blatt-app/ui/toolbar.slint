@@ -9,6 +9,7 @@ export component Toolbar inherits Rectangle {
     in property <int> zoom-percent;
     in property <bool> fits-width;
     in property <bool> fits-page;
+    in property <bool> find-open;
 
     callback open;
     callback about;
@@ -20,6 +21,7 @@ export component Toolbar inherits Rectangle {
     callback fit-width;
     callback fit-page;
     callback leave-page-field;
+    callback toggle-find;
 
     public function edit-page() { page-field.edit(); }
 
@@ -41,6 +43,12 @@ export component Toolbar inherits Rectangle {
                     MenuItem {
                         title: @tr("Open…");
                         activated => { root.open(); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Find…");
+                        enabled: root.has-document;
+                        activated => { if !root.find-open { root.toggle-find(); } }
                     }
                     MenuSeparator { }
                     MenuItem {
@@ -171,6 +179,18 @@ export component Toolbar inherits Rectangle {
                 checkable: true;
                 checked: root.has-document && root.fits-page;
                 clicked => { root.fit-page(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Find");
+                shortcut: "Ctrl+F";
+                icon: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4";
+                enabled: root.has-document;
+                checkable: true;
+                checked: root.find-open;
+                clicked => { root.toggle-find(); }
             }
         }
     }

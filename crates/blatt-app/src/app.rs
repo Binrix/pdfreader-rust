@@ -8,14 +8,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use blatt_text::SearchQuery;
 use blatt_view::{Config, Point, Rect, Viewer};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, Model, ModelRc, RenderingState, Timer, TimerMode, VecModel};
 
 use crate::backlog::{Backlog, PIXELS_PER_FRAME};
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
+use crate::highlights::Highlights;
 use crate::keys::Command;
 use crate::scroll::{self, Bar, Scroller};
+use crate::search::{Anchor, Search};
 use crate::settings::Settings;
 use crate::tiles::TileList;
 use crate::zoom::{self, View, WheelZoom, ZoomMode};
@@ -35,6 +38,9 @@ const SCREEN: f64 = 0.9;
 const MAX_DISTANCE: f64 = 100_000.0;
 /// Interval of the animation timer, twice per frame at 120 Hz.
 const TICK: Duration = Duration::from_millis(4);
+/// Pause between the first complete page and repeating the search, in which the
+/// page appears.
+const SEARCH_DELAY: Duration = Duration::from_millis(50);
 
 /// Everything the UI thread knows.
 pub struct App {
@@ -53,6 +59,14 @@ pub struct App {
     wheel_zoom: WheelZoom,
     tiles: TileList,
     pages: Rc<VecModel<Area>>,
+    highlights: Highlights,
+    search: Option<Search>,
+    /// Where the next search starts, unless the user has scrolled since.
+    search_from: Option<Anchor>,
+    /// Whether results have arrived that the window does not show yet.
+    news: bool,
+    /// Whether the document has been shown completely before.
+    was_complete: bool,
     /// Document position that tile and page positions in the GUI refer to.
     origin: Point,
     settings: Settings,
@@ -155,6 +169,11 @@ pub fn create(
         wheel_zoom: WheelZoom::default(),
         tiles,
         pages,
+        highlights: Highlights::new(&ui),
+        search: None,
+        search_from: None,
+        news: false,
+        was_complete: false,
         origin: Point::default(),
         settings,
         animation: Timer::default(),
@@ -189,14 +208,24 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_scroll_to_x(|position| with_app(|app| app.scroll_bar(Some(position), None)));
     ui.on_scroll_to_y(|position| with_app(|app| app.scroll_bar(None, Some(position))));
+    ui.on_find_edited(|text| with_app(|app| app.find(&text)));
+    ui.on_find_step(|by| with_app(|app| app.find_step(by)));
+    ui.on_find_closed(|| with_app(App::end_search));
     let weak = ui.as_weak();
     ui.on_key(move |text, ctrl, shift, alt| {
         let Some(command) = Command::from_key(&text, ctrl, shift, alt) else {
             return false;
         };
+        // The first three move the focus or call back, which the busy application would miss.
         match (command, weak.upgrade()) {
-            // Moves the focus, which calls back into Slint and has no use for the application.
             (Command::EnterPage, Some(ui)) => ui.invoke_edit_page(),
+            (Command::Find, Some(ui)) if ui.get_has_document() => ui.invoke_open_find(),
+            (Command::Leave, Some(ui)) => ui.invoke_close_find(),
+            (Command::FindNext | Command::FindPrevious, Some(ui))
+                if ui.get_has_document() && !ui.get_find_open() =>
+            {
+                ui.invoke_open_find();
+            }
             _ => with_app(|app| app.run(command)),
         }
         true
@@ -294,12 +323,32 @@ impl App {
                     job,
                     outcome,
                 } => {
-                    if self
-                        .document
-                        .as_ref()
-                        .is_some_and(|(g, _)| *g == generation)
-                    {
+                    if self.document_of(generation).is_some() {
                         self.backlog.push(job, outcome);
+                    }
+                }
+                Message::Searched {
+                    generation,
+                    search: id,
+                    page,
+                    result,
+                } => {
+                    if self.document_of(generation).is_some()
+                        && let Some(search) = self.search.as_mut().filter(|s| s.id == id)
+                    {
+                        search.add(page, result);
+                        self.news = true;
+                    }
+                }
+                Message::Unsearchable {
+                    generation,
+                    search: id,
+                } => {
+                    if self.document_of(generation).is_some()
+                        && let Some(search) = self.search.as_mut().filter(|s| s.id == id)
+                    {
+                        search.fail();
+                        self.news = true;
                     }
                 }
                 Message::Opened { .. } | Message::Failed { .. } => {}
@@ -308,8 +357,29 @@ impl App {
         if !self.frames_announced {
             // The software renderer uploads nothing.
             self.finish_jobs(u64::MAX);
-        } else if !self.backlog.is_empty() {
+            self.show_news();
+        } else if self.news || !self.backlog.is_empty() {
             self.redraw();
+        }
+    }
+
+    /// Returns the document if it was opened as number `generation`.
+    fn document_of(&mut self, generation: u64) -> Option<&mut Opened> {
+        self.document
+            .as_mut()
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, document)| document)
+    }
+
+    /// Shows new search results.
+    fn show_news(&mut self) {
+        if !std::mem::take(&mut self.news) {
+            return;
+        }
+        if self.search.as_mut().is_some_and(Search::settle) {
+            self.reveal_match();
+        } else {
+            self.show();
         }
     }
 
@@ -337,6 +407,9 @@ impl App {
         self.scroller = Scroller::default();
         self.tiles.clear();
         self.backlog.clear();
+        self.search = None;
+        self.search_from = None;
+        self.was_complete = false;
         if let Some(old) = self.document.replace((generation, document)) {
             // Freeing some hundred megabytes of tiles takes longer than a frame.
             std::thread::spawn(move || drop(old));
@@ -344,6 +417,102 @@ impl App {
         // The window may have changed since the document was asked for.
         self.fit_view();
         self.show();
+    }
+
+    /// Searches a new document for what the open search bar says.
+    fn repeat_search(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if ui.get_find_open() && self.search.is_none() {
+            self.find(&ui.get_find_text());
+        }
+    }
+
+    /// Searches for what the user has typed; an empty text ends the search.
+    pub fn find(&mut self, text: &str) {
+        let Some(query) = SearchQuery::new(text) else {
+            return self.end_search();
+        };
+        let anchor = self.search_anchor();
+        let Some((_, document)) = &mut self.document else {
+            return;
+        };
+        let id = document.text.search(query, anchor.page);
+        let pages = document.viewer.layout().pages().len();
+        self.search = Some(Search::new(id, pages, anchor));
+        self.show();
+    }
+
+    /// Returns where a new search begins: where the last one did or ended, or at
+    /// the top of the view if the user has gone elsewhere since.
+    fn search_anchor(&self) -> Anchor {
+        if self.scroller.is_pinned()
+            && let Some(anchor) = self.search_from
+        {
+            return anchor;
+        }
+        let Some((_, document)) = &self.document else {
+            return Anchor::default();
+        };
+        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let top = layout.to_page(Point::new(viewport.x, viewport.y));
+        let page = top.map_or(0, |p| p.page);
+        // Nothing of the page may be left in view.
+        let ends_above = layout
+            .page(page)
+            .is_some_and(|p| p.rect.bottom() <= viewport.y);
+        if ends_above {
+            return Anchor {
+                page: page + 1,
+                y: 0.0,
+            };
+        }
+        Anchor {
+            page,
+            y: top.map_or(0.0, |p| p.y as f32),
+        }
+    }
+
+    /// Moves on by this many matches, back if negative.
+    pub fn find_step(&mut self, by: i32) {
+        if let Some(search) = &mut self.search {
+            search.step(i64::from(by));
+            search.settle();
+            // Even the same match again: the user may have scrolled away from it.
+            self.reveal_match();
+        }
+    }
+
+    fn end_search(&mut self) {
+        if let Some((_, document)) = &self.document {
+            document.text.stop_search();
+        }
+        self.search = None;
+        self.show();
+    }
+
+    /// Scrolls to the current match unless it is in view.
+    fn reveal_match(&mut self) {
+        let (Some((_, document)), Some(search)) = (&self.document, &self.search) else {
+            return;
+        };
+        self.search_from = Some(search.next_anchor());
+        let rects = search.current_rects().iter().copied();
+        let area = rects.reduce(blatt_text::Rect::union);
+        if let (Some(hit), Some(area)) = (search.current(), area) {
+            let area = Rect::new(
+                f64::from(area.x0),
+                f64::from(area.y0),
+                f64::from(area.width()),
+                f64::from(area.height()),
+            );
+            let viewer = &document.viewer;
+            let moved = self
+                .scroller
+                .reveal(viewer.layout(), viewer.viewport(), hit.page, area);
+            self.move_to(moved);
+        } else {
+            self.show();
+        }
     }
 
     fn show_error(&self, title: &str, text: &str) {
@@ -369,7 +538,9 @@ impl App {
         let screen = viewport.height * SCREEN;
         let sideways = layout.width() > viewport.width;
         match command {
-            Command::Open | Command::EnterPage => {}
+            Command::Open | Command::EnterPage | Command::Find | Command::Leave => {}
+            Command::FindNext => self.find_step(1),
+            Command::FindPrevious => self.find_step(-1),
             Command::ZoomIn => self.set_zoom(zoom::step(viewer.zoom(), 1), None),
             Command::ZoomOut => self.set_zoom(zoom::step(viewer.zoom(), -1), None),
             Command::ActualSize => self.set_zoom(ZoomMode::Percent(100), None),
@@ -390,7 +561,7 @@ impl App {
         }
     }
 
-    /// Goes to the page the user typed; anything but a number changes nothing.
+    /// Goes to the page whose number the user typed; anything else changes nothing.
     pub fn go_to(&mut self, text: &str) {
         let Some((_, document)) = &self.document else {
             return;
@@ -416,6 +587,7 @@ impl App {
         let moved = self
             .scroller
             .go_to_page(viewer.layout(), viewer.viewport(), page);
+        self.search_from = None;
         self.move_to(moved);
     }
 
@@ -509,9 +681,8 @@ impl App {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_step);
         self.last_step = now;
-        if let Some(viewport) = self.scroller.advance(document.viewer.viewport(), elapsed) {
-            self.move_to(Some(viewport));
-        }
+        let viewport = self.scroller.advance(document.viewer.viewport(), elapsed);
+        self.move_to(viewport);
     }
 
     /// Prepares the next frame.
@@ -534,6 +705,7 @@ impl App {
         if !self.backlog.is_empty() {
             self.redraw();
         }
+        self.show_news();
         if self.scroller.is_active() {
             self.step();
         }
@@ -635,10 +807,13 @@ impl App {
         let origin = self.origin;
 
         let frame = viewer.frame();
-        let _uploads = self.tiles.show(&frame.tiles, origin);
+        let _uploads = self.tiles.show(&frame, origin);
         #[cfg(feature = "bench")]
         if let Some(bench) = &mut self.bench {
             bench.shown(&frame, viewport, _uploads);
+            if let Some(search) = &self.search {
+                bench.searched(search.current().is_some(), search.is_finished());
+            }
         }
         // Images leave the window as soon as they are out of view, so there is nothing to free.
         viewer.drain_evicted();
@@ -668,9 +843,19 @@ impl App {
         ui.set_share_y(y.size);
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
         ui.set_page(page as i32 + 1);
+        ui.set_page_scale(layout.scale());
+        self.highlights
+            .show(&ui, self.search.as_ref(), &frame.pages, origin);
+        let status = self.search.as_ref().map(Search::status);
+        ui.set_find_status(status.unwrap_or_default().into());
+        ui.set_has_match(self.search.as_ref().is_some_and(|s| s.current().is_some()));
         ui.set_zoom_percent(zoom::percent(viewer.zoom()) as i32);
         ui.set_fits_width(self.zoom == ZoomMode::FitWidth);
         ui.set_fits_page(self.zoom == ZoomMode::FitPage);
+
+        if frame.complete && !std::mem::replace(&mut self.was_complete, true) {
+            Timer::single_shot(SEARCH_DELAY, || with_app(App::repeat_search));
+        }
     }
 
     fn remember_window(&mut self, ui: &MainWindow) {
@@ -753,6 +938,57 @@ impl App {
         for tile in &frame.tiles {
             out.tile(tile, in_window(tile.dst), clip);
         }
+        let hits = |page| self.search.as_ref().and_then(|s| s.matches(page));
+        for page in &frame.pages {
+            let scale = document.viewer.scale();
+            // As in `Hit` in document-view.slint.
+            let area = |r: blatt_text::Rect| {
+                let edge = |v: f32| f64::from((v * scale).round());
+                let (x, y) = (edge(r.x0), edge(r.y0));
+                in_window(Rect::new(
+                    page.rect.x + x,
+                    page.rect.y + y,
+                    edge(r.x0 + r.width()) - x,
+                    edge(r.y0 + r.height()) - y,
+                ))
+            };
+            let mut mark = |r: Rect, color: slint::Color| {
+                let Some(on_page) = clip.intersection(&in_window(page.rect)) else {
+                    return;
+                };
+                out.blend(r, on_page, rgb(color), f32::from(color.alpha()) / 255.0);
+            };
+            let current = self.search.as_ref().and_then(Search::current);
+            let current = current.filter(|hit| hit.page == page.index);
+            if let Some(matches) = hits(page.index) {
+                let skip = current.map_or(0..0, |hit| matches.match_range(hit.index));
+                for (i, r) in matches.rects().iter().enumerate() {
+                    if !skip.contains(&i) {
+                        mark(area(*r), theme.get_hit());
+                    }
+                }
+            }
+            if current.is_some() {
+                let rects = self.search.as_ref().map_or(&[][..], Search::current_rects);
+                rects
+                    .iter()
+                    .for_each(|r| mark(area(*r), theme.get_current_hit()));
+                // Only the frame is left out, whose rounded corners are hard to predict.
+                let frame = (2.0 * f64::from(self.view.scale)).ceil() + 1.0;
+                for r in rects.iter().map(|r| area(*r)) {
+                    let outer = r.inflate(frame, frame);
+                    for side in [
+                        Rect::new(outer.x, outer.y, outer.width, frame),
+                        Rect::new(outer.x, r.bottom(), outer.width, frame),
+                        Rect::new(outer.x, outer.y, frame, outer.height),
+                        Rect::new(r.right(), outer.y, frame, outer.height),
+                    ] {
+                        out.ignore_within(side, clip);
+                    }
+                }
+            }
+        }
+
         let bar = (SCROLL_BAR * f64::from(self.view.scale)).ceil();
         out.ignore(Rect::new(clip.right() - bar, clip.y, bar, clip.height));
         out.ignore(Rect::new(clip.x, clip.bottom() - bar, clip.width, bar));
