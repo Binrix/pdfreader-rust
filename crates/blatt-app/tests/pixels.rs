@@ -1,6 +1,6 @@
 //! Runs Blatt in a real window and compares every frame it draws.
 //!
-//! Needs a desktop with OpenGL and takes about 30 seconds, so it only runs on request:
+//! Needs a desktop with OpenGL and takes about 40 seconds, so it only runs on request:
 //!
 //! ```text
 //! cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
@@ -68,7 +68,14 @@ fn striped_pdf(pages: usize) -> String {
     out + &format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
 }
 
-fn check(folder: &Path, pdf: &Path) {
+/// Runs the check with settings that start at a zoom of `percent`.
+fn check(folder: &Path, pdf: &Path, percent: u32) {
+    // Where the settings are on Windows, macOS and Linux.
+    for place in ["Blatt", "Library/Application Support/Blatt", "blatt"] {
+        let place = folder.join(place);
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("settings.txt"), format!("zoom = {percent}\n")).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_blatt"))
         .arg("--check-pixels")
         .arg(pdf)
@@ -79,8 +86,8 @@ fn check(folder: &Path, pdf: &Path) {
         .output()
         .expect("Blatt should start");
     let report = String::from_utf8_lossy(&output.stdout);
-    println!("{report}");
-    assert!(output.status.success(), "{report}");
+    println!("start at {percent} %: {report}");
+    assert!(output.status.success(), "start at {percent} %: {report}");
 }
 
 #[test]
@@ -90,6 +97,9 @@ fn every_frame_shows_what_the_viewer_core_asked_for() {
     std::fs::create_dir_all(&folder).unwrap();
     let pdf = folder.join("stripes.pdf");
     std::fs::write(&pdf, striped_pdf(60)).unwrap();
-    check(&folder, &pdf);
+    // Starting large, some stand-ins end within the last row of pixels of a page.
+    for percent in [100, 220] {
+        check(&folder, &pdf, percent);
+    }
     std::fs::remove_dir_all(&folder).unwrap();
 }

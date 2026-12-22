@@ -102,13 +102,21 @@ impl Expected {
             return self.image(dst, clip, &t.rgba, t.width as usize);
         }
         let (fx, fy) = (d.src.width / dst.width, d.src.height / dst.height);
-        let sample = |offset: usize, start: f64, factor: f64, size: u32| {
-            let at = start + (offset as f64 + 0.5) * factor;
+        // The window shows stand-ins rounded outwards, so that no hairlines stay open.
+        let (left, top) = (dst.x.floor(), dst.y.floor());
+        let area = Rect::new(
+            left,
+            top,
+            dst.right().ceil() - left,
+            dst.bottom().ceil() - top,
+        );
+        let sample = |offset: usize, before: f64, start: f64, factor: f64, size: u32| {
+            let at = start + (offset as f64 + 0.5 - before) * factor;
             (at.max(0.0) as usize).min(size as usize - 1)
         };
-        self.paint(dst, clip, |x, y, _| {
-            let x = sample(x, d.src.x, fx, t.width);
-            let y = sample(y, d.src.y, fy, t.height);
+        self.paint(area, clip, |x, y, _| {
+            let x = sample(x, dst.x - left, d.src.x, fx, t.width);
+            let y = sample(y, dst.y - top, d.src.y, fy, t.height);
             let i = (y * t.width as usize + x) * 4;
             ([t.rgba[i], t.rgba[i + 1], t.rgba[i + 2]], Known::Roughly)
         });
@@ -374,6 +382,16 @@ mod tests {
         assert_eq!(e.compare(&screen(200, 200, blurred)).pixels, 0);
         let black = screen(200, 200, |_, _| [0; 3]);
         assert!(e.compare(&black).pixels > 64 * 64);
+    }
+
+    #[test]
+    fn scaled_tiles_reach_the_edge_of_a_page_whose_size_was_rounded_up() {
+        let mut d = checkered(false, 63.3);
+        Arc::get_mut(&mut d.tile).unwrap().rgba.fill(0);
+        let mut e = Expected::new(64, 64);
+        e.fill(ALL, ALL, [255; 3]);
+        e.tile(&d, d.dst, ALL);
+        assert_eq!(e.compare(&screen(64, 64, |_, _| [0; 3])).pixels, 0);
     }
 
     #[test]
