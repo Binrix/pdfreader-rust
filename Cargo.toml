@@ -10,6 +10,7 @@ edition = "2024"
 # hayro 0.10 requires 1.92.
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
+publish = false
 
 [workspace.dependencies]
 blatt-pdf = { path = "crates/blatt-pdf" }

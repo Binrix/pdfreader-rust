@@ -217,8 +217,7 @@ fn group(chars: &[TextChar], runs: &[TextRun]) -> (Vec<Word>, Vec<Line>) {
             let offset = (ux * dy - uy * dx).abs();
             let same_direction = ux * direction.0 + uy * direction.1 > SAME_DIRECTION;
             let scale = size.max(state.font_size);
-            if !same_direction || offset > LINE_OFFSET * scale || gap < -LINE_BACKTRACK * scale
-            {
+            if !same_direction || offset > LINE_OFFSET * scale || gap < -LINE_BACKTRACK * scale {
                 finish_word(&mut word, &mut words);
                 finish_line(line_first_word, &words, &mut lines);
                 line_first_word = words.len();

@@ -64,12 +64,18 @@ fn boxes_are_in_top_left_page_space() {
     assert!(close(h.origin.x, 72.0) && close(h.origin.y, 92.0), "{h:?}");
     // Helvetica's H is 722/1000 em wide; ascent and descent are 0.8 and 0.2 em.
     assert!(close(h.bbox.x1, 72.0 + 8.664), "{h:?}");
-    assert!(close(h.bbox.y0, 92.0 - 9.6) && close(h.bbox.y1, 92.0 + 2.4), "{h:?}");
+    assert!(
+        close(h.bbox.y0, 92.0 - 9.6) && close(h.bbox.y1, 92.0 + 2.4),
+        "{h:?}"
+    );
 
     let hello = &page.words[0];
     assert_eq!(page.word_text(0), "Hello");
     // H e l l o = 722 + 556 + 222 + 222 + 556 = 2278/1000 em.
-    assert!(close(hello.bbox.x1 - hello.bbox.x0, 2.278 * 12.0), "{hello:?}");
+    assert!(
+        close(hello.bbox.x1 - hello.bbox.x0, 2.278 * 12.0),
+        "{hello:?}"
+    );
 
     let run = &page.runs[0];
     assert_eq!(run.font_size, 12.0);
@@ -94,6 +100,25 @@ fn fill_and_stroke_text_is_not_duplicated() {
 }
 
 #[test]
+fn text_of_equal_length_over_other_text_is_kept() {
+    let mut b = PdfBuilder::default();
+    let pages = b.reserve();
+    let font = helvetica(&mut b);
+    // The second line is filled and stroked, so all of its texts arrive twice.
+    let content = b.add_stream(
+        "BT /F1 12 Tf 72 700 Td (Total 000) Tj ET BT /F1 12 Tf 72 700 Td (Total 512) Tj ET\n\
+         BT /F1 12 Tf 2 Tr 72 600 Td (_____) Tj ET BT /F1 12 Tf 2 Tr 72 600 Td (12345) Tj ET",
+    );
+    let first = b.add(page(pages, font, content, ""));
+    let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
+    let page = doc.page_text(0).unwrap();
+    for text in ["Total 000", "Total 512", "_____", "12345"] {
+        let count = page.find(&SearchQuery::new(text).unwrap()).len();
+        assert_eq!(count, 1, "{text}");
+    }
+}
+
+#[test]
 fn search_finds_hyphenated_words_across_lines_with_two_rects() {
     let doc = TextDocument::open(sample()).unwrap();
     let matches = doc.find_all(&SearchQuery::new("SILBENTRENNUNG").unwrap());
@@ -106,7 +131,10 @@ fn search_finds_hyphenated_words_across_lines_with_two_rects() {
     let words = doc.find_all(&SearchQuery::new("world kerning").unwrap());
     assert_eq!(words.len(), 1);
     let grusse = doc.find_all(&SearchQuery::new("GRÜSSE").unwrap());
-    assert!(grusse.is_empty(), "ß does not fold to ss in simple lowercasing");
+    assert!(
+        grusse.is_empty(),
+        "ß does not fold to ss in simple lowercasing"
+    );
     assert_eq!(doc.find_all(&SearchQuery::new("grüße").unwrap()).len(), 1);
 }
 

@@ -10,7 +10,9 @@
 //! and compares every frame, see [`check`](crate::check).
 //!
 //! Every refresh is drawn while measuring, so dropped frames show up even
-//! when nothing moves.
+//! when nothing moves. At a fixed refresh rate the intervals hide how much time
+//! is left, so the work of the UI thread is measured as well: from preparing a
+//! frame until it is drawn, without the wait for the display.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -32,6 +34,9 @@ const ZOOMS: [u16; 4] = [113, 141, 176, 220];
 /// Device pixels per second, as in the spike.
 const SPEED: f64 = 3000.0;
 const REFRESH: f64 = 1000.0 / 120.0;
+/// Median interval in milliseconds that no display in use explains. Windows
+/// slows down to 30 frames per second while the display is off.
+const DISPLAY_OFF: f64 = 25.0;
 
 fn since_start() -> f64 {
     START
@@ -84,9 +89,18 @@ enum Order {
 
 struct Phase {
     name: &'static str,
-    /// Interval in milliseconds and uploads of each frame.
-    frames: Vec<(f64, usize)>,
+    frames: Vec<FrameCost>,
     incomplete: usize,
+}
+
+/// What one frame took; times are in milliseconds.
+#[derive(Debug, Clone, Copy)]
+struct FrameCost {
+    /// Time since the previous frame.
+    interval: f64,
+    /// Time the UI thread spent on the frame.
+    work: f64,
+    uploads: usize,
 }
 
 struct ZoomEvent {
@@ -114,6 +128,8 @@ pub struct Bench {
     phases: Vec<Phase>,
     zooms: Vec<ZoomEvent>,
     shown: Shown,
+    /// When the UI thread began to prepare the current frame.
+    frame_start: Option<Instant>,
     last_frame: Option<Instant>,
     first_frame: Option<f64>,
     first_sharp: Option<f64>,
@@ -245,6 +261,7 @@ impl Bench {
             phases: Vec::new(),
             zooms: Vec::new(),
             shown: Shown::default(),
+            frame_start: None,
             last_frame: None,
             first_frame: None,
             first_sharp: None,
@@ -292,9 +309,15 @@ impl Bench {
         };
     }
 
+    /// Notes that the UI thread begins to prepare a frame.
+    pub fn before_frame(&mut self) {
+        self.frame_start = Some(Instant::now());
+    }
+
     /// Notes that a frame has been drawn.
     pub fn after_frame(&mut self) {
         let now = Instant::now();
+        let work = self.frame_start.take().map(|start| now - start);
         self.first_frame.get_or_insert_with(since_start);
         if self.shown.complete {
             self.first_sharp.get_or_insert_with(since_start);
@@ -310,9 +333,12 @@ impl Bench {
             zoom.sharp = self.shown.complete.then_some(ms);
         }
         if let Some(phase) = self.phases.last_mut() {
-            if let Some(last) = self.last_frame {
-                let ms = now.duration_since(last).as_secs_f64() * 1000.0;
-                phase.frames.push((ms, self.shown.uploads));
+            if let (Some(last), Some(work)) = (self.last_frame, work) {
+                phase.frames.push(FrameCost {
+                    interval: now.duration_since(last).as_secs_f64() * 1000.0,
+                    work: work.as_secs_f64() * 1000.0,
+                    uploads: self.shown.uploads,
+                });
             }
             phase.incomplete += usize::from(!self.shown.complete);
         }
@@ -423,28 +449,44 @@ impl Bench {
     fn report(&self) {
         for p in &self.phases {
             let mut frames = p.frames.clone();
-            frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+            frames.sort_by(|a, b| a.interval.total_cmp(&b.interval));
             if frames.is_empty() {
                 continue;
             }
             let count = frames.len();
-            let at = |q: f64| frames[((count - 1) as f64 * q).round() as usize].0;
-            let missed = frames.iter().filter(|f| f.0 > REFRESH * 1.5).count();
+            let intervals = Spread::of(frames.iter().map(|f| f.interval));
+            let work = Spread::of(frames.iter().map(|f| f.work));
+            let missed = frames.iter().filter(|f| f.interval > REFRESH * 1.5).count();
             println!(
                 "PHASE {}: {:.1} fps | p50 {:.2} | p95 {:.2} | p99 {:.2} | max {:.2} ms | missed {missed} of {count} ({:.1} %) | incomplete {} | uploads max {}",
                 p.name,
-                count as f64 * 1000.0 / frames.iter().map(|f| f.0).sum::<f64>(),
-                at(0.5),
-                at(0.95),
-                at(0.99),
-                at(1.0),
+                1000.0 / intervals.mean(),
+                intervals.at(0.5),
+                intervals.at(0.95),
+                intervals.at(0.99),
+                intervals.at(1.0),
                 missed as f64 * 100.0 / count as f64,
                 p.incomplete,
-                frames.iter().map(|f| f.1).max().unwrap_or(0),
+                frames.iter().map(|f| f.uploads).max().unwrap_or(0),
             );
-            for (ms, uploads) in frames.iter().rev().take(missed.min(6)) {
-                println!("  LONG {ms:.1} ms with {uploads} uploads");
+            println!(
+                "  WORK mean {:.2} | p99 {:.2} | max {:.2} ms",
+                work.mean(),
+                work.at(0.99),
+                work.at(1.0),
+            );
+            for f in frames.iter().rev().take(missed.min(6)) {
+                println!(
+                    "  LONG {:.1} ms with {:.1} ms work and {} uploads",
+                    f.interval, f.work, f.uploads
+                );
             }
+        }
+        let intervals = self.phases.iter().flat_map(|p| &p.frames);
+        if let Some(median) = suspicious_median(intervals.map(|f| f.interval)) {
+            println!(
+                "WARNING median interval {median:.1} ms: the display is probably off or the window hidden, so these numbers are useless"
+            );
         }
         for z in &self.zooms {
             println!(
@@ -458,6 +500,35 @@ impl Bench {
         let (working_set, private) = memory();
         println!("END working set {working_set} MB | private {private} MB");
     }
+}
+
+/// Measured values in ascending order; never empty.
+struct Spread(Vec<f64>);
+
+impl Spread {
+    fn of(values: impl Iterator<Item = f64>) -> Self {
+        let mut values: Vec<f64> = values.collect();
+        values.sort_by(f64::total_cmp);
+        Self(values)
+    }
+
+    fn mean(&self) -> f64 {
+        self.0.iter().sum::<f64>() / self.0.len() as f64
+    }
+
+    /// Returns the value that the share `q` of all values does not exceed.
+    fn at(&self, q: f64) -> f64 {
+        self.0[((self.0.len() - 1) as f64 * q).round() as usize]
+    }
+}
+
+/// Returns the median frame interval if it is too long for a display that is on.
+fn suspicious_median(intervals: impl Iterator<Item = f64>) -> Option<f64> {
+    let intervals = Spread::of(intervals);
+    if intervals.0.is_empty() {
+        return None;
+    }
+    Some(intervals.at(0.5)).filter(|&median| median > DISPLAY_OFF)
 }
 
 fn ms(time: Option<f64>) -> String {
@@ -492,4 +563,28 @@ fn tick(app: &mut App) {
         }
     }
     app.redraw();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spread_does_not_depend_on_the_order() {
+        let spread = Spread::of([4.0, 1.0, 10.0, 3.0, 2.0].into_iter());
+        assert_eq!((spread.at(0.5), spread.at(1.0)), (3.0, 10.0));
+        assert_eq!(spread.mean(), 4.0);
+    }
+
+    #[test]
+    fn only_a_display_that_is_off_is_suspicious() {
+        let run = |interval: f64| {
+            let one_long_frame = std::iter::once(500.0);
+            suspicious_median(one_long_frame.chain(std::iter::repeat_n(interval, 99)))
+        };
+        assert_eq!(run(1000.0 / 120.0), None);
+        assert_eq!(run(1000.0 / 60.0), None);
+        assert_eq!(run(33.3), Some(33.3));
+        assert_eq!(suspicious_median(std::iter::empty()), None);
+    }
 }

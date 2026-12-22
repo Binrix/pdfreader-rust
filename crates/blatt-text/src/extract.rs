@@ -1,6 +1,6 @@
 //! Collects positioned characters from hayro's glyph runs.
 
-use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::font::{Glyph, GlyphRun, PositionedGlyph};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::kurbo::{BezPath, Rect as KurboRect};
 use hayro_interpret::{
@@ -8,6 +8,7 @@ use hayro_interpret::{
 };
 
 use crate::layout::{TextChar, TextRun};
+use crate::search::expand_ligature;
 use crate::{Point, Rect};
 
 // hayro hands out glyph transforms for 1000 units per em. The font's real
@@ -23,7 +24,8 @@ const FALLBACK_ADVANCE: f64 = 500.0;
 pub(crate) struct Collector {
     pub chars: Vec<TextChar>,
     pub runs: Vec<TextRun>,
-    // Fill-and-stroke text arrives as two identical runs; this detects the second one.
+    // Fill-and-stroke text arrives as two identical runs; place and length of the last one
+    // tell cheaply when the text itself needs a comparison.
     last_run: Option<([f64; 6], usize)>,
 }
 
@@ -33,8 +35,11 @@ impl Collector {
         let Some(first) = glyphs.first() else {
             return;
         };
-        let key = ((props.transform * first.transform()).as_coeffs(), glyphs.len());
-        if self.last_run == Some(key) {
+        let key = (
+            (props.transform * first.transform()).as_coeffs(),
+            glyphs.len(),
+        );
+        if self.last_run == Some(key) && self.repeats_last_run(glyphs) {
             return;
         }
         self.last_run = Some(key);
@@ -77,7 +82,7 @@ impl Collector {
                 direction = ((along.0 / len) as f32, (along.1 / len) as f32);
             }
 
-            let text = unicode(glyph.as_unicode().or_else(|| blank(glyph)));
+            let text = text_of(glyph);
             let n = text.len().max(1) as f64;
             for (i, &ch) in text.iter().enumerate() {
                 // Ligatures expand to several characters that share the glyph's box evenly.
@@ -116,6 +121,20 @@ impl Collector {
             });
         }
     }
+
+    /// Returns whether `glyphs` show the same text as the last run.
+    ///
+    /// Forms print one text over another, such as a value over a line of underscores.
+    fn repeats_last_run(&self, glyphs: &[PositionedGlyph<'_>]) -> bool {
+        let last = self.runs.last().map_or(0..0, |run| run.chars.clone());
+        let last = self.chars[last].iter().map(|c| c.c);
+        glyphs.iter().flat_map(|glyph| text_of(glyph)).eq(last)
+    }
+}
+
+/// Returns the characters that `glyph` stands for.
+fn text_of(glyph: &Glyph<'_>) -> Vec<char> {
+    unicode(glyph.as_unicode().or_else(|| blank(glyph)))
 }
 
 /// Returns a space for a glyph that draws nothing.
@@ -133,15 +152,9 @@ fn blank(glyph: &Glyph<'_>) -> Option<BfString> {
 fn unicode(text: Option<BfString>) -> Vec<char> {
     let mut out = Vec::with_capacity(1);
     let mut push = |c: char| match c {
-        // Search and copy should not depend on whether the font used a ligature glyph.
-        '\u{FB00}' => out.extend(['f', 'f']),
-        '\u{FB01}' => out.extend(['f', 'i']),
-        '\u{FB02}' => out.extend(['f', 'l']),
-        '\u{FB03}' => out.extend(['f', 'f', 'i']),
-        '\u{FB04}' => out.extend(['f', 'f', 'l']),
-        '\u{FB05}' | '\u{FB06}' => out.extend(['s', 't']),
         '\t' | '\n' | '\r' => out.push(' '),
-        c => out.push(c),
+        // Search and copy should not depend on whether the font used a ligature glyph.
+        c => out.extend(expand_ligature(c)),
     };
     match text {
         Some(BfString::Char(c)) => push(c),

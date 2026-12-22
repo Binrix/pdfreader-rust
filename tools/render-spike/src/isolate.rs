@@ -9,7 +9,9 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{DynRenderer, Options, Result, Row, file_name, finish, measure_guarded};
+use crate::{
+    BackendUnavailable, DynRenderer, Options, Result, Row, file_name, finish, measure_guarded,
+};
 
 /// How rendering one file ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -190,7 +192,8 @@ pub fn child_main(r: &dyn DynRenderer, path: &Path, o: &Options) {
 ///
 /// # Errors
 ///
-/// Returns an error if a child cannot be started or the results cannot be written.
+/// Returns an error if a child cannot be started or cannot load the backend, or if the
+/// results cannot be written.
 pub fn run_isolated(files: &[PathBuf], o: &Options) -> Result<()> {
     let exe = std::env::current_exe()?;
     println!(
@@ -232,12 +235,13 @@ fn run_child(exe: &Path, path: &Path, o: &Options) -> Result<(Option<Row>, Statu
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
 
-    let deadline = Instant::now() + o.timeout;
+    // Too far away to be a time means never.
+    let deadline = Instant::now().checked_add(o.timeout);
     let exit = loop {
         if let Some(exit) = child.try_wait()? {
             break Some(exit);
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -256,6 +260,9 @@ fn run_child(exe: &Path, path: &Path, o: &Options) -> Result<(Option<Row>, Statu
         );
         return Ok((None, status));
     };
+    if exit.code() == Some(BackendUnavailable::EXIT_CODE.into()) {
+        return Err(stderr.trim().into());
+    }
 
     let row = stdout
         .lines()

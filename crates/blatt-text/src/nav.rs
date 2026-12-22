@@ -211,7 +211,13 @@ impl<'a> Nav<'a, '_> {
                     point(Some(arg(0)?), Some(arg(1)?)),
                     point(Some(arg(2)?), Some(arg(3)?)),
                 ])?;
-                (Some(Point { x: rect.x0, y: rect.y0 }), Fit::Rect(rect))
+                (
+                    Some(Point {
+                        x: rect.x0,
+                        y: rect.y0,
+                    }),
+                    Fit::Rect(rect),
+                )
             }
             // XYZ, and the fallback for missing or unknown kinds.
             _ => {
@@ -349,7 +355,10 @@ impl<'a> Nav<'a, '_> {
         let transform = page_transform(page);
         annots
             .filter_iter::<Dict<'_>>()
-            .filter(|a| a.get::<Name<'_>>(SUBTYPE).is_some_and(|s| s.as_ref() == b"Link"))
+            .filter(|a| {
+                a.get::<Name<'_>>(SUBTYPE)
+                    .is_some_and(|s| s.as_ref() == b"Link")
+            })
             .filter_map(|annot| {
                 let r = annot.get::<PdfRect>(RECT)?;
                 let rect = Rect::from_points(
@@ -456,7 +465,11 @@ fn letters(n: i64) -> String {
 /// Decodes a PDF text string: UTF-16 or UTF-8 with byte order mark, else PDFDocEncoding.
 pub(crate) fn decode_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units = rest.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c));
+        let units = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c));
         return char::decode_utf16(units)
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();

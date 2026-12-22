@@ -13,7 +13,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use crate::isolate::{Outcome, Status, read_statuses};
-use crate::{Result, write_png};
+use crate::{Result, unknown_option, write_png};
 
 // Below this per-channel difference, two pixels count as equal: anti-aliasing
 // and gamma choices alone produce small deviations along every edge.
@@ -39,7 +39,8 @@ impl Options {
     ///
     /// # Errors
     ///
-    /// Returns an error if an option lacks its value or not exactly two directories are given.
+    /// Returns an error if an option is unknown or lacks its value, or if not exactly two
+    /// directories are given.
     pub fn parse(args: &[String]) -> Result<Self> {
         let mut dirs = Vec::new();
         let (mut out, mut report, mut sources) = (None, None, None);
@@ -54,6 +55,7 @@ impl Options {
                 "--out" => out = Some(value()?),
                 "--report" => report = Some(value()?),
                 "--sources" => sources = Some(value()?),
+                option if option.starts_with("--") => return Err(unknown_option(option)),
                 _ => dirs.push(PathBuf::from(arg)),
             }
         }

@@ -71,8 +71,7 @@ fn main() -> ExitCode {
     let ui = match app::create(settings, outbox, inbox, path.as_deref()) {
         Ok(ui) => ui,
         Err(e) => {
-            eprintln!("blatt: cannot create a window: {e}");
-            return ExitCode::FAILURE;
+            return fail(&format!("Blatt cannot create a window: {e}"));
         }
     };
     #[cfg(feature = "bench")]
@@ -86,8 +85,7 @@ fn main() -> ExitCode {
     app::with_app(app::App::receive);
 
     if let Err(e) = ui.run() {
-        eprintln!("blatt: the window failed: {e}");
-        return ExitCode::FAILURE;
+        return fail(&format!("The window failed: {e}"));
     }
     if let Some(path) = settings_path {
         app::with_app(|app| {
@@ -105,4 +103,20 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Reports an error that ends the program.
+///
+/// Release builds on Windows have no console, so there is a dialog as well;
+/// it belongs to the system and needs no window of ours.
+fn fail(message: &str) -> ExitCode {
+    eprintln!("blatt: {message}");
+    // Nobody is there to close it during a scripted run.
+    #[cfg(not(feature = "bench"))]
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Blatt")
+        .set_description(message)
+        .show();
+    ExitCode::FAILURE
 }

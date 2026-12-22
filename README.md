@@ -39,13 +39,19 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+Ein Git-Hook prüft vor jedem Commit die Formatierung (`cargo fmt --all --check`). Einmalig einschalten, gilt dann für alle Worktrees:
+
+```powershell
+git config core.hooksPath .githooks
+```
+
 ```powershell
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
 Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md)
 
-Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet für etwa 20 Sekunden ein Fenster und läuft nur auf Anforderung:
+Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet zweimal nacheinander für je etwa 20 Sekunden ein Fenster und läuft nur auf Anforderung:
 
 ```powershell
 cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored

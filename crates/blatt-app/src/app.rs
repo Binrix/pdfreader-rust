@@ -453,8 +453,11 @@ impl App {
         self.search_from = None;
         self.navigation_asked = false;
         if let Some(old) = self.document.replace((generation, document)) {
-            // Freeing some hundred megabytes of tiles takes longer than a frame.
-            std::thread::spawn(move || drop(old));
+            // Freeing some hundred megabytes of tiles takes longer than a frame. If there is
+            // no thread to be had, the closure and the document in it are freed right here.
+            let _ = std::thread::Builder::new()
+                .name("free".into())
+                .spawn(move || drop(old));
         }
         self.show_labels();
         // The window may have changed since the document was asked for.
@@ -836,6 +839,10 @@ impl App {
     /// created the elements of all models. Tiles and pages that come or go would
     /// follow one frame later, while everything else has already moved.
     fn before_frame(&mut self) {
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            bench.before_frame();
+        }
         // The first frame is drawn before the window appears and before any event arrives.
         // What has been rendered while the GPU was set up belongs into it.
         self.view_changed();

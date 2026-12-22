@@ -21,6 +21,13 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings};
 
+/// Shifts every page by a distance too small to see.
+///
+/// hayro rounds the position of letters, half pixels away from zero. The same
+/// letter has a positive position in the tile above and a negative one in the
+/// tile below, so without the shift its halves can end up a pixel apart.
+const NUDGE: f64 = 0.0001;
+
 /// Error returned by [`HayroRenderer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -242,7 +249,7 @@ fn worker(
                         let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
 
                         // Shift the page so this tile's top-left corner lands at the origin.
-                        let offset = |index: u32| -f64::from(index.saturating_mul(req.edge));
+                        let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
                         let transform = Affine::translate((offset(req.col), offset(req.row)))
                             * Affine::scale(f64::from(req.scale))
                             * page.initial_transform(true).to_kurbo();
@@ -296,20 +303,32 @@ fn worker(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
     use blatt_render::DEFAULT_TILE_EDGE;
 
     /// One A4 page with a black rectangle over the top-left quarter.
     fn a4_with_black_corner() -> Arc<[u8]> {
-        let content = "0 0 0 rg 0 421 297.5 421 re f";
+        a4("", BLACK_CORNER)
+    }
+
+    const BLACK_CORNER: &str = "0 0 0 rg 0 421 297.5 421 re f";
+
+    /// One A4 page with `extra` entries, showing `content`; `/F` is Helvetica.
+    fn a4(extra: &str, content: &str) -> Arc<[u8]> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R \
+                 /Resources << /Font << /F 5 0 R >> >> {extra} >>"
+            ),
             format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
                 content.len()
             ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         ];
         let mut pdf = String::from("%PDF-1.7\n");
         let mut offsets = Vec::new();
@@ -395,10 +414,10 @@ mod tests {
         assert_eq!(pixel(&bottom_right, 40, 40), [255, 255, 255, 255]);
     }
 
-    #[test]
-    fn whole_page_matches_small_tiles() {
+    /// Compares some tiles with the same pixels of the page rendered in one piece.
+    fn assert_tiles_match_whole_page(data: Arc<[u8]>) {
         let r = HayroRenderer::new();
-        let doc = r.open(a4_with_black_corner()).unwrap();
+        let doc = r.open(data).unwrap();
         let cancel = CancelToken::new();
         let whole = TileRequest {
             edge: 1024,
@@ -407,7 +426,7 @@ mod tests {
         let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
         assert_eq!((page.width, page.height), (595, 842));
 
-        for (col, row) in [(1, 0), (2, 3), (1, 1)] {
+        for (col, row) in [(1, 0), (2, 3), (1, 1), (0, 1), (1, 2)] {
             let tile = r
                 .render_tile(&doc, &request(col, row), &cancel)
                 .unwrap()
@@ -423,6 +442,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn whole_page_matches_small_tiles() {
+        assert_tiles_match_whole_page(a4_with_black_corner());
+    }
+
+    #[test]
+    fn letters_on_tile_borders_match_the_whole_page() {
+        // Around both borders, at every quarter and eighth of a pixel: halves are where the
+        // baseline is rounded, odd eighths where the position along the line is.
+        let mut content = String::from("BT /F 14 Tf\n");
+        for border in [256.0, 512.0] {
+            for i in 0..32 {
+                let baseline = 842.0 - border + f64::from(i % 16) * 0.25 - 2.0;
+                let x = 8.0 + f64::from(i) * 18.0;
+                content += &format!("1 0 0 1 {x} {baseline} Tm (g) Tj\n");
+                let (x, y) = (border - 4.0 + f64::from(i % 8) * 0.125, 20 + i * 22);
+                content += &format!("1 0 0 1 {x} {y} Tm (m) Tj\n");
+            }
+        }
+        assert_tiles_match_whole_page(a4("", &(content + "ET")));
+    }
+
+    #[test]
+    fn rotation_and_crop_box_apply() {
+        let r = HayroRenderer::new();
+        let tile = |extra: &str| {
+            let doc = r.open(a4(extra, BLACK_CORNER)).unwrap();
+            let size = r.page_size(&doc, 0).unwrap();
+            let whole = TileRequest {
+                edge: 1024,
+                ..request(0, 0)
+            };
+            let tile = r.render_tile(&doc, &whole, &CancelToken::new());
+            let tile = tile.unwrap().unwrap();
+            assert_eq!(
+                (tile.width as f32, tile.height as f32),
+                (size.width, size.height)
+            );
+            tile
+        };
+        let (black, white) = ([0, 0, 0, 255], [255; 4]);
+
+        // Turned clockwise, the top-left corner becomes the top-right one.
+        let turned = tile("/Rotate 90");
+        assert_eq!((turned.width, turned.height), (842, 595));
+        assert_eq!(pixel(&turned, 830, 10), black);
+        for (x, y) in [(10, 10), (10, 585), (830, 585)] {
+            assert_eq!(pixel(&turned, x, y), white, "({x}, {y})");
+        }
+
+        // 100 points off the left and 200 off the top leave 197.5 by 221 of the rectangle.
+        let cropped = tile("/CropBox [100 0 595 642]");
+        assert_eq!((cropped.width, cropped.height), (495, 642));
+        assert_eq!(pixel(&cropped, 190, 215), black);
+        assert_eq!(pixel(&cropped, 205, 215), white);
+        assert_eq!(pixel(&cropped, 190, 226), white);
     }
 
     #[test]
@@ -488,6 +565,39 @@ mod tests {
             .render_tile(&doc, &request(9, 9), &CancelToken::new())
             .unwrap_err();
         assert_eq!(err, Error::TileOutOfRange);
+    }
+
+    #[test]
+    fn cancelling_while_a_tile_renders_drops_it() {
+        let lines: String = (0..40_000)
+            .map(|i| format!("{} 0 m {} 842 l S\n", i % 595, i * 7 % 595))
+            .collect();
+        let r = HayroRenderer::new();
+        let doc = r.open(a4("", &lines)).unwrap();
+        let req = request(0, 0);
+        let start = Instant::now();
+        assert!(
+            r.render_tile(&doc, &req, &CancelToken::new())
+                .unwrap()
+                .is_some()
+        );
+        let took = start.elapsed();
+
+        let cancel = CancelToken::new();
+        let tile = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(took / 4);
+                cancel.cancel();
+            });
+            r.render_tile(&doc, &req, &cancel)
+        });
+        assert!(tile.unwrap().is_none());
+        assert!(
+            r.render_tile(&doc, &req, &CancelToken::new())
+                .unwrap()
+                .is_some(),
+            "the document still renders"
+        );
     }
 
     #[test]

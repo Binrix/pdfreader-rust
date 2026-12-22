@@ -11,8 +11,10 @@ $url     = "https://github.com/bblanchon/pdfium-binaries/releases/download/chrom
 $root = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $root '.pdfium'
 $dll  = Join-Path $dest 'pdfium.dll'
+# The DLL does not tell which build it is.
+$mark = Join-Path $dest 'version.txt'
 
-if (Test-Path $dll) {
+if ((Test-Path $dll) -and (Test-Path $mark) -and (Get-Content $mark -TotalCount 1) -eq $version) {
     Write-Output "PDFium $version already present: $dll"
     return
 }
@@ -31,6 +33,7 @@ tar -xzf $archive -C $tmp
 New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item (Join-Path $tmp 'bin\pdfium.dll') $dll
 Copy-Item (Join-Path $tmp 'LICENSE') (Join-Path $dest 'LICENSE') -ErrorAction SilentlyContinue
+Set-Content $mark $version -Encoding ascii
 Remove-Item -Recurse -Force $tmp
 
 Write-Output "PDFium $version installed: $dll"
