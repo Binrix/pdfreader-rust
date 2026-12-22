@@ -105,7 +105,10 @@ impl PageText {
                 }
                 for i in word.chars.clone() {
                     let c = self.chars[i].c;
-                    if c == SOFT_HYPHEN {
+                    // A shortcut for most of the text, which needs none of the tables.
+                    if c.is_ascii() {
+                        units.push(Unit::Char(c.to_ascii_lowercase(), i));
+                    } else if c == SOFT_HYPHEN {
                         units.push(Unit::OptionalHyphen(i));
                     } else if !is_ignored(c) {
                         units.extend(fold(c).map(|f| Unit::Char(f, i)));
