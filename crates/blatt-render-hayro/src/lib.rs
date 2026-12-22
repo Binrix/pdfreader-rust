@@ -2,14 +2,15 @@
 //!
 //! hayro is a pure-Rust PDF rasterizer on top of vello_cpu. Its types use `Rc`
 //! internally and borrow from the parsed document, so each open document gets
-//! its own worker thread that owns the document, its caches and its pages.
-//! Unlike PDFium there is no process-wide state: different documents render in
+//! its own worker thread that owns hayro's caches. A new worker takes over from
+//! time to time, because these caches only ever grow. Unlike PDFium there is no process-wide state: different documents render in
 //! parallel, and a panic while rendering a broken file only takes down that
 //! document's thread.
 
 use std::fmt;
-use std::sync::Arc;
+use std::panic;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
@@ -28,6 +29,15 @@ use hayro::{RenderCache, RenderSettings};
 /// letter has a positive position in the tile above and a negative one in the
 /// tile below, so without the shift its halves can end up a pixel apart.
 const NUDGE: f64 = 0.0001;
+
+/// Number of tiles after which a new worker with an empty cache takes over.
+///
+/// hayro keeps every letter in every size it has drawn and never forgets any,
+/// so its cache grows with each zoom.
+const RENEW_AFTER: u32 = 30;
+/// The same for tiles in view, which should not wait until the new worker has
+/// read all fonts again. Only documents that need no other tiles get this far.
+const RENEW_AT_LATEST: u32 = 4 * RENEW_AFTER;
 
 /// Error returned by [`HayroRenderer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,17 +93,71 @@ impl From<LoadPdfError> for Error {
 /// A document opened by [`HayroRenderer`].
 ///
 /// Dropping it closes the channel, which ends the document's worker thread.
-#[derive(Debug)]
 pub struct HayroDoc {
+    pdf: Arc<Pdf>,
     page_count: u32,
+    renderer: HayroRenderer,
+    worker: Mutex<Worker>,
+}
+
+/// The thread that renders a document at the moment.
+struct Worker {
     jobs: Sender<Job>,
+    /// Tiles it has been asked for.
+    tiles: u32,
+}
+
+impl fmt::Debug for HayroDoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HayroDoc")
+            .field("page_count", &self.page_count)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HayroDoc {
     fn call<T>(&self, job: impl FnOnce(Sender<Result<T, Error>>) -> Job) -> Result<T, Error> {
         let (reply, rx) = mpsc::channel();
-        self.jobs.send(job(reply)).map_err(|_| Error::WorkerGone)?;
+        let sent = self.worker().jobs.send(job(reply));
+        sent.map_err(|_| Error::WorkerGone)?;
         rx.recv().map_err(|_| Error::WorkerGone)?
+    }
+
+    /// Counts a tile and replaces the worker, and with it hayro's cache, from time to time.
+    ///
+    /// The old worker frees its cache on its own thread once it has finished its last job.
+    /// That can take 100 ms, but nobody waits for it.
+    fn count_tile(&self, priority: Priority) {
+        let limit = match priority {
+            Priority::Visible => RENEW_AT_LATEST,
+            Priority::Neighbor | Priority::Thumbnail => RENEW_AFTER,
+        };
+        let mut worker = self.worker();
+        // Without a new thread, the old one simply carries on.
+        if worker.tiles >= limit
+            && let Ok(fresh) = Worker::start(&self.pdf, self.renderer)
+        {
+            *worker = fresh;
+        }
+        worker.tiles += 1;
+    }
+
+    fn worker(&self) -> MutexGuard<'_, Worker> {
+        // Nothing under the lock can leave the worker half changed.
+        self.worker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Worker {
+    /// Starts a thread that renders pages of `pdf` until the worker is dropped.
+    fn start(pdf: &Arc<Pdf>, renderer: HayroRenderer) -> Result<Self, Error> {
+        let (jobs, rx) = mpsc::channel();
+        let pdf = Arc::clone(pdf);
+        thread::Builder::new()
+            .name("hayro-doc".into())
+            .spawn(move || Painter::new(&pdf, renderer).run(rx))
+            .map_err(|e| Error::Thread(e.to_string()))?;
+        Ok(Self { jobs, tiles: 0 })
     }
 }
 
@@ -161,15 +225,16 @@ impl Renderer for HayroRenderer {
     type Error = Error;
 
     fn open(&self, data: Arc<[u8]>) -> Result<HayroDoc, Error> {
-        let (jobs, rx) = mpsc::channel();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let renderer = *self;
-        thread::Builder::new()
-            .name("hayro-doc".into())
-            .spawn(move || worker(data, renderer, rx, ready_tx))
-            .map_err(|e| Error::Thread(e.to_string()))?;
-        let page_count = ready_rx.recv().map_err(|_| Error::WorkerGone)??;
-        Ok(HayroDoc { page_count, jobs })
+        // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
+        let pdf = panic::catch_unwind(|| Pdf::new(Arc::new(data)))
+            .map_err(|_| Error::Load("hayro panicked".into()))??;
+        let pdf = Arc::new(pdf);
+        Ok(HayroDoc {
+            page_count: u32::try_from(pdf.pages().len()).unwrap_or(u32::MAX),
+            renderer: *self,
+            worker: Mutex::new(Worker::start(&pdf, *self)?),
+            pdf,
+        })
     }
 
     fn page_count(&self, doc: &HayroDoc) -> u32 {
@@ -189,31 +254,12 @@ impl Renderer for HayroRenderer {
         if cancel.is_cancelled() {
             return Ok(None);
         }
+        doc.count_tile(req.priority);
         doc.call(|reply| Job::Render {
             req: *req,
             cancel: cancel.clone(),
             reply,
         })
-    }
-}
-
-fn worker(
-    data: Arc<[u8]>,
-    renderer: HayroRenderer,
-    jobs: Receiver<Job>,
-    ready: Sender<Result<u32, Error>>,
-) {
-    // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
-    let pdf = match Pdf::new(Arc::new(data)) {
-        Ok(pdf) => pdf,
-        Err(e) => {
-            let _ = ready.send(Err(e.into()));
-            return;
-        }
-    };
-    let mut painter = Painter::new(&pdf, renderer);
-    if ready.send(Ok(painter.page_count())).is_ok() {
-        painter.run(jobs);
     }
 }
 
@@ -253,17 +299,11 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn page_count(&self) -> u32 {
-        u32::try_from(self.pages.len()).unwrap_or(u32::MAX)
-    }
-
     fn page(&self, page: u32) -> Result<&'a Page<'a>, Error> {
+        let count = self.pages.len() as u32;
         self.pages
             .get(page as usize)
-            .ok_or_else(|| Error::PageOutOfRange {
-                page,
-                count: self.page_count(),
-            })
+            .ok_or(Error::PageOutOfRange { page, count })
     }
 
     /// Renders one tile, or nothing if `cancel` is set before the tile is done.
@@ -336,7 +376,7 @@ fn size(page: &Page<'_>) -> Size {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use blatt_render::DEFAULT_TILE_EDGE;
@@ -533,6 +573,47 @@ mod tests {
         assert_eq!(pixel(&cropped, 190, 215), black);
         assert_eq!(pixel(&cropped, 205, 215), white);
         assert_eq!(pixel(&cropped, 190, 226), white);
+    }
+
+    #[test]
+    fn a_new_worker_draws_the_same_pixels() {
+        let r = HayroRenderer::new();
+        let text = "BT /F 14 Tf 50 700 Td (All the same) Tj ET 0.8 0.2 0.1 rg 9 9 400 300 re f";
+        let doc = r.open(a4("", text)).unwrap();
+        let tile = |(col, row), priority| {
+            let req = TileRequest {
+                priority,
+                ..request(col, row)
+            };
+            let tile = r.render_tile(&doc, &req, &CancelToken::new());
+            tile.unwrap().unwrap().rgba
+        };
+        let places = [(0, 0), (1, 0), (0, 2), (1, 3)];
+        let before = places.map(|place| tile(place, Priority::Visible));
+        assert!(before[0].iter().any(|&v| v != 255));
+
+        let mut renewals = Vec::new();
+        for i in 5..=2 * RENEW_AFTER + 4 {
+            assert!(tile(places[i as usize % 4], Priority::Neighbor) == before[i as usize % 4]);
+            if doc.worker().tiles == 1 {
+                renewals.push(i);
+            }
+        }
+        assert_eq!(renewals, [RENEW_AFTER + 1, 2 * RENEW_AFTER + 1]);
+
+        // Tiles in view stay with a worker that knows the fonts, but not forever.
+        while doc.worker().tiles < RENEW_AT_LATEST {
+            tile(places[0], Priority::Visible);
+        }
+        assert!(tile(places[0], Priority::Visible) == before[0]);
+        assert_eq!(doc.worker().tiles, 1);
+
+        // Only the document itself and its worker are left.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(&doc.pdf) > 2 {
+            assert!(Instant::now() < deadline, "an old worker still runs");
+            thread::yield_now();
+        }
     }
 
     #[test]
