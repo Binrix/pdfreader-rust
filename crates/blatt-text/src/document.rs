@@ -117,25 +117,26 @@ impl TextDocument {
         out
     }
 
-    /// Returns the outline (bookmarks); empty if the document has none.
+    /// Returns the outline (bookmarks); empty if the document has none or hayro panics on it.
     pub fn outline(&self) -> Vec<OutlineItem> {
-        self.nav().outline()
+        catch(|| self.nav().outline()).unwrap_or_default()
     }
 
     /// Returns the label of every page, or `None` if the document defines none
-    /// and the viewer should show plain page numbers.
+    /// and the viewer should show plain page numbers; the same if hayro panics on them.
     pub fn page_labels(&self) -> Option<Vec<String>> {
-        self.nav().page_labels()
+        catch(|| self.nav().page_labels()).flatten()
     }
 
     /// Returns the link annotations of a page.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::PageOutOfRange`] for a bad index.
+    /// Returns [`Error::PageOutOfRange`] for a bad index and [`Error::Interpret`]
+    /// if hayro panics on the links.
     pub fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
         self.check_page(page)?;
-        Ok(self.nav().links(page))
+        catch(|| self.nav().links(page)).ok_or(Error::Interpret { page })
     }
 
     /// Resolves a named destination, as used in `file.pdf#nameddest=…` links.
@@ -145,11 +146,11 @@ impl TextDocument {
 
     fn named_dests(&self) -> &NamedDests {
         self.names.get_or_init(|| {
-            Nav {
+            let nav = Nav {
                 names: None,
                 ..self.nav_parts()
-            }
-            .named_dests()
+            };
+            catch(|| nav.named_dests()).unwrap_or_default()
         })
     }
 
@@ -182,7 +183,7 @@ impl TextDocument {
         self.check_page(page)?;
         let p = &self.pdf.pages()[page];
         let (width, height) = p.render_dimensions();
-        let (chars, runs) = catch_unwind(AssertUnwindSafe(|| {
+        let (chars, runs) = catch(|| {
             let settings = InterpreterSettings {
                 // Annotation appearances are form fields and stamps, not page text.
                 render_content: RenderContent::PAGE,
@@ -193,15 +194,28 @@ impl TextDocument {
             let mut collector = Collector::default();
             interpret_page(p, &mut ctx, &mut collector);
             (collector.chars, collector.runs)
-        }))
-        .map_err(|_| Error::Interpret { page })?;
+        })
+        .ok_or(Error::Interpret { page })?;
         Ok(PageText::new(width, height, chars, runs))
     }
+}
+
+/// Runs `read` and returns `None` if hayro panics, which only broken files make it do.
+///
+/// The caller must not use caches again that `read` may have left half-built.
+fn catch<T>(read: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(read)).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_while_reading_becomes_nothing() {
+        assert_eq!(catch(|| 1), Some(1));
+        assert_eq!(catch(|| -> i32 { panic!("expected by this test") }), None);
+    }
 
     #[test]
     fn document_can_move_between_threads() {
