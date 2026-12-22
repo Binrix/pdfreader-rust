@@ -6,7 +6,7 @@ Stand: 22. Dezember 2026. `crates/blatt-app` ist jetzt ein Slint-Fenster, das PD
 cargo run --release -p blatt-app -- datei.pdf
 ```
 
-Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach dem Start (Spike: rund 385 ms). Scrollen läuft mit 120 Hz. Nach einem Zoomschritt in eine neue Stufe ist die Ansicht nach 26–67 ms scharf (Spike: 56 ms, Spanne 40–76). Lange Einzelbilder beim Nachschärfen sind von 28–44 ms auf 17–18 ms gesunken.
+Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach dem Start (Spike: rund 385 ms). Seit der eigenen Kopie von FemtoVG sind es rund 250 ms, siehe [schneller-start.md](schneller-start.md). Scrollen läuft mit 120 Hz. Nach einem Zoomschritt in eine neue Stufe ist die Ansicht nach 26–67 ms scharf (Spike: 56 ms, Spanne 40–76). Lange Einzelbilder beim Nachschärfen sind von 28–44 ms auf 17–18 ms gesunken.
 
 ## Bedienung
 
@@ -79,6 +79,8 @@ cargo run --release -p blatt-app --features bench -- --bench target/spike/synthe
 ```
 
 ### Start
+
+Diese Werte sind überholt: Heute startet Blatt rund 165 ms schneller, siehe [schneller-start.md](schneller-start.md).
 
 Je 7 Läufe nach einem verworfenen, Median, gemessen ab `main`.
 
