@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use blatt_text::{SearchQuery, TextDocument};
+use blatt_text::{SearchQuery, SearchText, TextDocument, TextMatch};
 
 use crate::document::{Message, Outbox};
 use crate::labels::Labels;
 use crate::outline::Outline;
 use crate::search::PageResult;
+use crate::texts::{self, PageTexts};
 
 /// Everything for finding one's way around a document.
 #[derive(Debug, Default)]
@@ -71,7 +72,8 @@ impl TextReader {
     /// Starts a search from page `start` on and ends the previous one.
     ///
     /// Returns its number. Every page is reported as [`Message::Searched`],
-    /// with or without matches.
+    /// with or without matches. Pages that an earlier search has read, even one
+    /// that was ended, are not read again.
     pub fn search(&mut self, query: SearchQuery, start: u32) -> u64 {
         self.next += 1;
         let id = self.next;
@@ -110,6 +112,7 @@ impl Reader {
             self.report_nothing(request, requests);
             return;
         };
+        let texts = PageTexts::new(doc.page_count(), texts::LIMIT);
         loop {
             match request {
                 Request::Navigation => {
@@ -121,7 +124,9 @@ impl Reader {
                         }),
                     });
                 }
-                Request::Search { id, query, start } => self.search(&doc, id, &query, start),
+                Request::Search { id, query, start } => {
+                    self.search(&doc, &texts, id, &query, start);
+                }
             }
             let Ok(next) = requests.recv() else { return };
             request = next;
@@ -143,34 +148,52 @@ impl Reader {
         }
     }
 
-    fn search(&self, doc: &TextDocument, id: u64, query: &SearchQuery, start: u32) {
+    fn search(
+        &self,
+        doc: &TextDocument,
+        texts: &PageTexts,
+        id: u64,
+        query: &SearchQuery,
+        start: u32,
+    ) {
         let count = doc.page_count();
         let is_wanted = || self.latest.load(Ordering::Relaxed) == id;
-        let taken = AtomicUsize::new(0);
-        let work = || {
-            let pages = std::iter::from_fn(|| {
-                let nth = taken.fetch_add(1, Ordering::Relaxed);
-                (is_wanted() && nth < count).then(|| (start as usize + nth) % count)
-            });
-            doc.for_each_page_text(pages, |page, text| {
-                if !is_wanted() {
-                    return ControlFlow::Break(());
-                }
-                // A page that cannot be read has nothing to find.
-                let result = text.map_or_else(
-                    |_| PageResult::default(),
-                    |text| PageResult {
-                        matches: text.find(query).into_iter().collect(),
-                        has_text: !text.words.is_empty(),
-                        is_garbled: text.is_mostly_unknown(),
-                    },
-                );
-                let delivered = self.outbox.send(Message::Searched {
+        let report = |page: usize, text: &SearchText| {
+            is_wanted()
+                && self.outbox.send(Message::Searched {
                     generation: self.generation,
                     search: id,
                     page: page as u32,
-                    result,
-                });
+                    result: PageResult {
+                        matches: text.find(query).map(TextMatch::rects).collect(),
+                        has_text: text.has_words(),
+                        is_garbled: text.is_mostly_unknown(),
+                    },
+                })
+        };
+        let taken = AtomicUsize::new(0);
+        let work = || {
+            let unread = std::iter::from_fn(|| {
+                loop {
+                    let nth = taken.fetch_add(1, Ordering::Relaxed);
+                    if nth >= count || !is_wanted() {
+                        return None;
+                    }
+                    let page = (start as usize + nth) % count;
+                    let Some(text) = texts.get(page) else {
+                        return Some(page);
+                    };
+                    if !report(page, text) {
+                        return None;
+                    }
+                }
+            });
+            doc.for_each_page_text(unread, |page, text| {
+                // A page that cannot be read has nothing to find.
+                let text = text.map_or_else(|_| SearchText::default(), |t| SearchText::new(&t));
+                let delivered = report(page, &text);
+                // Even if this search has ended meanwhile: the next one is about to ask for it.
+                texts.keep(page, text);
                 if delivered {
                     ControlFlow::Continue(())
                 } else {
@@ -289,13 +312,133 @@ mod tests {
         assert_eq!(results(&inbox, new, 300).len(), 300);
     }
 
+    /// A reader that searches on the calling thread, with texts of its own.
+    struct Bare {
+        reader: Reader,
+        doc: TextDocument,
+        texts: PageTexts,
+        inbox: Inbox,
+    }
+
+    impl Bare {
+        fn new(pages: &[&str], limit: usize) -> Self {
+            let data = pdf(pages);
+            let (outbox, inbox) = document::channel(|| {});
+            Self {
+                doc: TextDocument::open(Arc::clone(&data)).unwrap(),
+                reader: Reader {
+                    data,
+                    generation: 7,
+                    outbox,
+                    latest: Arc::default(),
+                },
+                texts: PageTexts::new(pages.len(), limit),
+                inbox,
+            }
+        }
+
+        /// Runs a search to its end and returns the results by page.
+        fn search(&self, id: u64, text: &str) -> Vec<(u32, PageResult)> {
+            self.reader.latest.store(id, Ordering::Relaxed);
+            self.reader
+                .search(&self.doc, &self.texts, id, &query(text), 1);
+            self.results(id)
+        }
+
+        fn results(&self, wanted: u64) -> Vec<(u32, PageResult)> {
+            let results = self.inbox.take().into_iter().filter_map(|m| match m {
+                Message::Searched {
+                    search,
+                    page,
+                    result,
+                    ..
+                } if search == wanted => Some((page, result)),
+                _ => None,
+            });
+            let mut out: Vec<_> = results.collect();
+            out.sort_unstable_by_key(|(page, _)| *page);
+            out
+        }
+
+        fn kept(&self) -> Vec<usize> {
+            let pages = 0..self.doc.page_count();
+            pages.filter(|&p| self.texts.get(p).is_some()).collect()
+        }
+    }
+
     #[test]
-    fn dropping_the_reader_ends_its_thread() {
+    fn a_page_is_read_only_once() {
+        let bare = Bare::new(&["one", "two", "three"], texts::LIMIT);
+        let other = TextDocument::open(pdf(&["planted"])).unwrap();
+        let planted = SearchText::new(&other.page_text(0).unwrap());
+        bare.texts.keep(1, planted);
+        let hits = |id, text| -> Vec<usize> {
+            let results = bare.search(id, text);
+            results.iter().map(|(_, r)| r.matches.len()).collect()
+        };
+        assert_eq!(hits(1, "planted"), [0, 1, 0], "page 1 was read again");
+        assert_eq!(hits(2, "two"), [0, 0, 0], "page 1 was read again");
+        assert_eq!(hits(3, "e"), [1, 1, 2]);
+        assert_eq!(bare.kept(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn kept_pages_give_the_same_results() {
+        let bare = Bare::new(&["word", "", "a word and a word"], texts::LIMIT);
+        let read = bare.search(1, "word");
+        assert_eq!(read.len(), 3);
+        assert!(read[0].1.has_text && !read[1].1.has_text);
+        assert_eq!(bare.search(2, "word"), read);
+    }
+
+    #[test]
+    fn an_ended_search_keeps_what_it_has_read() {
+        let bare = Bare::new(&["word"; 300], texts::LIMIT);
+        bare.reader.latest.store(1, Ordering::Relaxed);
+        let reported = thread::scope(|scope| {
+            let search = || {
+                bare.reader
+                    .search(&bare.doc, &bare.texts, 1, &query("w"), 0);
+            };
+            scope.spawn(search);
+            let first = bare.inbox.wait(Duration::from_secs(20));
+            bare.reader.latest.store(2, Ordering::Relaxed);
+            let Some(Message::Searched { page, .. }) = first else {
+                panic!("expected a result");
+            };
+            page
+        });
+        let mut reported = vec![reported as usize];
+        reported.extend(bare.results(1).iter().map(|(page, _)| *page as usize));
+        let kept = bare.kept();
+        assert!(reported.iter().all(|page| kept.contains(page)));
+        assert_eq!(bare.search(3, "word").len(), 300);
+        assert_eq!(bare.kept().len(), 300);
+    }
+
+    #[test]
+    fn pages_beyond_the_limit_are_searched_all_the_same() {
+        let page = TextDocument::open(pdf(&["word"])).unwrap().page_text(0);
+        let size = SearchText::new(&page.unwrap()).size();
+        let bare = Bare::new(&["word"; 20], 3 * size);
+        for id in 1..=3 {
+            let results = bare.search(id, "word");
+            assert_eq!(results.len(), 20);
+            assert!(results.iter().all(|(_, r)| r.matches.len() == 1));
+            assert_eq!(bare.kept().len(), 3);
+        }
+    }
+
+    #[test]
+    fn dropping_the_reader_ends_its_thread_and_frees_the_texts_there() {
         let texts = vec!["word"; 300];
         let (mut reader, inbox) = reader(pdf(&texts));
-        reader.search(query("word"), 0);
+        let id = reader.search(query("word"), 0);
+        results(&inbox, id, 300);
+        reader.search(query("or"), 0);
         drop(reader);
-        // The channel ends once the last thread has dropped its sender.
+        // The channel ends once the last thread has dropped its sender, which it
+        // does after everything else.
         while inbox.wait(Duration::from_secs(20)).is_some() {}
         assert!(inbox.is_closed());
     }

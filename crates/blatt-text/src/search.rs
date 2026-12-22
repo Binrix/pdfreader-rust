@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::Rect;
 use crate::layout::{PageText, is_cjk};
+use crate::search_text::SearchText;
 
 /// A prepared search string.
 ///
@@ -13,24 +14,24 @@ use crate::layout::{PageText, is_cjk};
 /// characters without width match nothing, in the query as well as on the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
-    needle: Vec<char>,
+    pub(crate) needle: String,
 }
 
 impl SearchQuery {
     /// Prepares `text` for searching, or returns `None` if it is blank.
     pub fn new(text: &str) -> Option<Self> {
-        let mut needle = Vec::new();
+        let mut needle = String::new();
         let visible = text.chars().filter(|&c| !is_ignored(c) && c != SOFT_HYPHEN);
         for c in visible.flat_map(expand_ligature).flat_map(fold) {
             if c == ' ' {
-                if needle.last().is_some_and(|&l| l != ' ') {
+                if !needle.is_empty() && !needle.ends_with(' ') {
                     needle.push(' ');
                 }
             } else {
                 needle.push(c);
             }
         }
-        if needle.last() == Some(&' ') {
+        if needle.ends_with(' ') {
             needle.pop();
         }
         (!needle.is_empty()).then_some(Self { needle })
@@ -42,128 +43,109 @@ impl SearchQuery {
 pub struct SearchMatch {
     /// Range in [`PageText::chars`], from the first to the last matched character.
     pub chars: Range<usize>,
-    /// One rectangle per line, as returned by [`PageText::rects`].
+    /// One rectangle per line, within 1/256 point of [`PageText::rects`].
     pub rects: Vec<Rect>,
-}
-
-/// What the matcher sees of the page: folded characters and the breaks between words.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Unit {
-    Char(char, usize),
-    Break,
-    /// A hyphen at a line end, or a soft hyphen: matches `-` or nothing.
-    OptionalHyphen(usize),
 }
 
 impl PageText {
     /// Returns all non-overlapping matches of `query`, in text order.
+    ///
+    /// To search a page more than once, make a [`SearchText`] of it.
     pub fn find(&self, query: &SearchQuery) -> Vec<SearchMatch> {
-        let units = self.units();
-        let mut out = Vec::new();
-        let mut start = 0;
-        while start < units.len() {
-            let can_start = match units[start] {
-                Unit::Char(..) => true,
-                Unit::OptionalHyphen(_) => query.needle[0] == '-',
-                Unit::Break => false,
-            };
-            if can_start && let Some((chars, end)) = match_at(&units, start, &query.needle) {
-                out.push(SearchMatch {
-                    rects: self.rects(chars.clone()),
-                    chars,
-                });
-                start = end;
-            } else {
-                start += 1;
+        let folded = Folded::new(self);
+        let text = SearchText::pack(self, &folded);
+        text.find(query)
+            .map(|m| {
+                let chars = &folded.chars[m.chars.clone()];
+                SearchMatch {
+                    chars: chars[0] as usize..chars[chars.len() - 1] as usize + 1,
+                    rects: m.rects().collect(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Separates words and lines in [`Folded::text`].
+pub(crate) const BREAK: char = ' ';
+/// Stands in [`Folded::text`] for a hyphen at a line end, or a soft hyphen: matches `-` or nothing.
+pub(crate) const OPTIONAL_HYPHEN: char = SOFT_HYPHEN;
+
+/// The text of a page as it is compared with a [`SearchQuery`].
+#[derive(Default)]
+pub(crate) struct Folded {
+    pub text: String,
+    /// For each character of `text` that is no break, its index in [`PageText::chars`].
+    pub chars: Vec<u32>,
+    /// Indices in `chars` where a new line begins.
+    pub line_starts: Vec<u32>,
+}
+
+impl Folded {
+    pub fn new(page: &PageText) -> Self {
+        let mut out = Self {
+            text: String::with_capacity(page.chars.len()),
+            chars: Vec::with_capacity(page.chars.len()),
+            line_starts: Vec::with_capacity(page.lines.len()),
+        };
+        for (l, line) in page.lines.iter().enumerate() {
+            if l > 0 {
+                let next = page.chars[page.words[line.words.start].chars.start].c;
+                out.end_line(page, next);
+            }
+            let start = out.chars.len() as u32;
+            if out.line_starts.last() != Some(&start) {
+                out.line_starts.push(start);
+            }
+            for (w, word) in page.words[line.words.clone()].iter().enumerate() {
+                if w > 0 {
+                    out.push_break();
+                }
+                for i in word.chars.clone() {
+                    let c = page.chars[i].c;
+                    // A shortcut for most of the text, which needs none of the tables.
+                    if c.is_ascii() {
+                        out.push(c.to_ascii_lowercase(), i);
+                    } else if c == SOFT_HYPHEN {
+                        out.push(OPTIONAL_HYPHEN, i);
+                    } else if !is_ignored(c) {
+                        fold(c).for_each(|f| out.push(f, i));
+                    }
+                }
             }
         }
         out
     }
 
-    fn units(&self) -> Vec<Unit> {
-        let mut units = Vec::with_capacity(self.chars.len());
-        for (l, line) in self.lines.iter().enumerate() {
-            if l > 0 {
-                let next = self.chars[self.words[line.words.start].chars.start].c;
-                match units.last() {
-                    Some(&Unit::Char('-', i))
-                        if next.is_alphabetic() && !is_dash(self.chars[i].c) =>
-                    {
-                        units.pop();
-                        units.push(Unit::OptionalHyphen(i));
-                    }
-                    // Numbers are never hyphenated, so this hyphen or dash belongs to the text.
-                    Some(&Unit::Char('-', _)) if next.is_numeric() && ends_attached(&units) => {}
-                    // Chinese and Japanese lines break between any two characters.
-                    Some(&Unit::Char(_, i)) if is_cjk(self.chars[i].c) && is_cjk(next) => {}
-                    _ => push_break(&mut units),
-                }
-            }
-            for (w, word) in self.words[line.words.clone()].iter().enumerate() {
-                if w > 0 {
-                    push_break(&mut units);
-                }
-                for i in word.chars.clone() {
-                    let c = self.chars[i].c;
-                    // A shortcut for most of the text, which needs none of the tables.
-                    if c.is_ascii() {
-                        units.push(Unit::Char(c.to_ascii_lowercase(), i));
-                    } else if c == SOFT_HYPHEN {
-                        units.push(Unit::OptionalHyphen(i));
-                    } else if !is_ignored(c) {
-                        units.extend(fold(c).map(|f| Unit::Char(f, i)));
-                    }
-                }
-            }
+    fn push(&mut self, c: char, i: usize) {
+        self.text.push(c);
+        self.chars.push(i as u32);
+    }
+
+    /// Ends a word, unless nothing visible has come since the last break.
+    fn push_break(&mut self) {
+        if !self.text.ends_with(BREAK) {
+            self.text.push(BREAK);
         }
-        units
     }
-}
 
-/// Returns the matched character range and the unit index after the match.
-fn match_at(units: &[Unit], start: usize, needle: &[char]) -> Option<(Range<usize>, usize)> {
-    let (mut u, mut n) = (start, 0);
-    let mut first = None;
-    let mut last = 0;
-    while n < needle.len() {
-        match *units.get(u)? {
-            Unit::Char(c, i) => {
-                if c != needle[n] {
-                    return None;
-                }
-                first.get_or_insert(i);
-                last = i;
-                n += 1;
+    /// Ends a line before one that begins with `next`.
+    fn end_line(&mut self, page: &PageText, next: char) {
+        let last = self.chars.last().map(|&i| page.chars[i as usize].c);
+        let last = last.filter(|_| !self.text.ends_with([BREAK, OPTIONAL_HYPHEN]));
+        let before_hyphen = self.text.strip_suffix('-');
+        match (last, before_hyphen) {
+            (Some(last), Some(_)) if next.is_alphabetic() && !is_dash(last) => {
+                self.text.pop();
+                self.text.push(OPTIONAL_HYPHEN);
             }
-            Unit::Break => {
-                if needle[n] != ' ' {
-                    return None;
-                }
-                n += 1;
-            }
-            Unit::OptionalHyphen(i) => {
-                if needle[n] == '-' {
-                    first.get_or_insert(i);
-                    last = i;
-                    n += 1;
-                }
-            }
+            // Numbers are never hyphenated, so this hyphen or dash belongs to the text.
+            (_, Some(before)) if next.is_numeric() && before.ends_with(char::is_alphanumeric) => {}
+            // Chinese and Japanese lines break between any two characters.
+            (Some(last), _) if is_cjk(last) && is_cjk(next) => {}
+            _ => self.push_break(),
         }
-        u += 1;
     }
-    Some((first?..last + 1, u))
-}
-
-/// Ends a word, unless nothing visible has come since the last break.
-fn push_break(units: &mut Vec<Unit>) {
-    if units.last() != Some(&Unit::Break) {
-        units.push(Unit::Break);
-    }
-}
-
-/// Returns whether the last character directly follows a letter or number.
-fn ends_attached(units: &[Unit]) -> bool {
-    matches!(units, [.., Unit::Char(c, _), _] if c.is_alphanumeric())
 }
 
 const SOFT_HYPHEN: char = '\u{AD}';

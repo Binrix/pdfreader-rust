@@ -4,6 +4,8 @@
 //! blatt --startup file.pdf   quit as soon as the first page is sharp
 //! blatt --bench file.pdf     scroll and zoom as in docs/spike-gui-3.md
 //! blatt --bench-find file.pdf   search and scroll with matches on screen
+//! blatt --bench-search file.pdf   one search after another
+//! blatt --bench-type file.pdf   the same, but the first text is typed letter by letter
 //! ```
 //!
 //! With the feature `pixel-check`, `--check-pixels` runs a script of its own
@@ -33,6 +35,8 @@ static START: OnceLock<Instant> = OnceLock::new();
 const ZOOMS: [u16; 4] = [113, 141, 176, 220];
 /// Device pixels per second, as in the spike.
 const SPEED: f64 = 3000.0;
+/// Seconds between two letters of someone who types briskly.
+const LETTER: f64 = 0.15;
 const REFRESH: f64 = 1000.0 / 120.0;
 /// Median interval in milliseconds that no display in use explains. Windows
 /// slows down to 30 frames per second while the display is off.
@@ -69,7 +73,9 @@ enum Act {
     Sidebar(Option<SidebarTab>),
     /// Searches for a text; an empty one ends the search.
     Find(&'static str),
-    /// Waits for the end of the search and reports how long it took.
+    /// Types a text, which searches anew with every letter.
+    Type(&'static str),
+    /// Waits for the end of the search and reports how long it took since the last letter.
     Searched,
     /// Moves on by this many matches.
     FindStep(i32),
@@ -91,6 +97,10 @@ struct Phase {
     name: &'static str,
     frames: Vec<FrameCost>,
     incomplete: usize,
+    /// Most messages taken in at once, and the longest time that took in milliseconds.
+    received: (usize, f64),
+    /// Longest time to start a search, which also frees the previous one, in milliseconds.
+    find: f64,
 }
 
 /// What one frame took; times are in milliseconds.
@@ -134,7 +144,7 @@ pub struct Bench {
     first_frame: Option<f64>,
     first_sharp: Option<f64>,
     visible: Option<f64>,
-    /// Notches turned by the current entry.
+    /// Notches turned or letters typed by the current entry.
     notches: u32,
     /// Start of the search and the time until its first match.
     search: Option<(Instant, Option<f64>)>,
@@ -194,6 +204,24 @@ fn find_script() -> VecDeque<Act> {
     ])
 }
 
+/// Searches one text after another; the first one meets a document nobody has read yet.
+fn search_script(first: Act) -> VecDeque<Act> {
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(1.0),
+        Act::Phase("first search"),
+        first,
+        Act::Searched,
+        Act::Wait(0.5),
+        Act::Phase("further searches"),
+    ]);
+    for text in ["pro", "page", "of the", "e", "the", "program"] {
+        script.extend([Act::Find(text), Act::Searched, Act::Wait(0.3)]);
+    }
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -250,6 +278,8 @@ impl Bench {
                 Some("--startup") => script = Some(VecDeque::from([Act::FirstSharp])),
                 Some("--bench") => script = Some(full_script()),
                 Some("--bench-find") => script = Some(find_script()),
+                Some("--bench-search") => script = Some(search_script(Act::Find("program"))),
+                Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
                 Some("--check-pixels") => script = Some(check_script()),
                 _ => path = Some(PathBuf::from(arg)),
@@ -346,6 +376,14 @@ impl Bench {
         self.last_frame = Some(now);
     }
 
+    /// Notes that the UI thread took in `messages` since `start`.
+    pub fn received(&mut self, messages: usize, start: Instant) {
+        if let Some(Phase { received, .. }) = self.phases.last_mut() {
+            received.0 = received.0.max(messages);
+            received.1 = received.1.max(start.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
     /// Notes how far the search has come.
     pub fn searched(&mut self, has_match: bool, finished: bool) {
         self.search_finished = finished;
@@ -379,6 +417,8 @@ impl Bench {
                         name,
                         frames: Vec::new(),
                         incomplete: 0,
+                        received: (0, 0.0),
+                        find: 0.0,
                     });
                     None
                 }
@@ -413,15 +453,27 @@ impl Bench {
                     self.search = Some((Instant::now(), None));
                     Some(Order::Find(text))
                 }
+                Act::Type(text) if (self.notches as usize) < text.len() => {
+                    if elapsed < f64::from(self.notches) * LETTER {
+                        return Order::Nothing;
+                    }
+                    self.notches += 1;
+                    self.search = Some((Instant::now(), None));
+                    return Order::Find(&text[..self.notches as usize]);
+                }
                 Act::Searched if !self.search_finished => return Order::Nothing,
                 Act::Searched => {
                     let (start, first) = self.search.take().unwrap_or((Instant::now(), None));
                     let all = start.elapsed().as_secs_f64() * 1000.0;
-                    println!("SEARCH first match {} | all pages {all:.0} ms", ms(first));
+                    println!(
+                        "SEARCH first match {} | all pages {all:.0} ms | private {} MB",
+                        ms(first),
+                        memory().1
+                    );
                     None
                 }
                 Act::FindStep(by) => Some(Order::FindStep(by)),
-                Act::Wheel { .. } => {
+                Act::Wheel { .. } | Act::Type(_) => {
                     self.notches = 0;
                     None
                 }
@@ -474,6 +526,10 @@ impl Bench {
                 work.mean(),
                 work.at(0.99),
                 work.at(1.0),
+            );
+            println!(
+                "  RECEIVE max {:.2} ms | most messages {} | FIND max {:.2} ms",
+                p.received.1, p.received.0, p.find
             );
             for f in frames.iter().rev().take(missed.min(6)) {
                 println!(
@@ -555,7 +611,14 @@ fn tick(app: &mut App) {
         Order::ScrollTo(to) => app.scroll_by(0.0, to - y, false),
         Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
         Order::Sidebar(tab) => app.open_sidebar(tab),
-        Order::Find(text) => app.find(text),
+        Order::Find(text) => {
+            let start = Instant::now();
+            app.find(text);
+            let took = start.elapsed().as_secs_f64() * 1000.0;
+            if let Some(phase) = app.bench.as_mut().and_then(|b| b.phases.last_mut()) {
+                phase.find = phase.find.max(took);
+            }
+        }
         Order::FindStep(by) => app.find_step(by),
         Order::Quit => {
             app.bench = None;

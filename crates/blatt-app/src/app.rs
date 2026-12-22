@@ -108,6 +108,15 @@ pub fn wake() {
     let _ = slint::invoke_from_event_loop(|| with_app(App::receive));
 }
 
+/// Frees `value` on a thread of its own, because some hundred megabytes of tiles
+/// or matches take longer than a frame.
+fn free<T: Send + 'static>(value: T) {
+    // If there is no thread to be had, the closure and the value in it are freed right here.
+    let _ = std::thread::Builder::new()
+        .name("free".into())
+        .spawn(move || drop(value));
+}
+
 /// Describes a document view of the given size in device pixels.
 pub fn view(width: f64, height: f64, scale: f32) -> View {
     let gap = f64::from(Config::default().page_gap * scale).round();
@@ -324,7 +333,12 @@ impl App {
     ///
     /// Tiles wait for the next frame if there is one to wait for.
     pub fn receive(&mut self) {
-        for message in self.inbox.take() {
+        #[cfg(feature = "bench")]
+        let start = Instant::now();
+        let messages = self.inbox.take();
+        #[cfg(feature = "bench")]
+        let count = messages.len();
+        for message in messages {
             match message {
                 Message::Opened {
                     generation,
@@ -395,6 +409,10 @@ impl App {
                 Message::Opened { .. } | Message::Failed { .. } => {}
             }
         }
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            bench.received(count, start);
+        }
         if !self.frames_announced {
             // The software renderer uploads nothing.
             self.finish_jobs(u64::MAX);
@@ -449,15 +467,11 @@ impl App {
         self.tiles.clear();
         self.backlog.clear();
         self.sidebar.clear();
-        self.search = None;
+        self.set_search(None);
         self.search_from = None;
         self.navigation_asked = false;
         if let Some(old) = self.document.replace((generation, document)) {
-            // Freeing some hundred megabytes of tiles takes longer than a frame. If there is
-            // no thread to be had, the closure and the document in it are freed right here.
-            let _ = std::thread::Builder::new()
-                .name("free".into())
-                .spawn(move || drop(old));
+            free(old);
         }
         self.show_labels();
         // The window may have changed since the document was asked for.
@@ -493,7 +507,7 @@ impl App {
         };
         let id = document.text.search(query, anchor.page);
         let pages = document.viewer.layout().pages().len();
-        self.search = Some(Search::new(id, pages, anchor));
+        self.set_search(Some(Search::new(id, pages, anchor)));
         self.show();
     }
 
@@ -541,8 +555,14 @@ impl App {
         if let Some((_, document)) = &self.document {
             document.text.stop_search();
         }
-        self.search = None;
+        self.set_search(None);
         self.show();
+    }
+
+    fn set_search(&mut self, search: Option<Search>) {
+        if let Some(old) = std::mem::replace(&mut self.search, search) {
+            free(old);
+        }
     }
 
     /// Scrolls to the current match unless it is in view.
