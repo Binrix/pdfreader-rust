@@ -12,6 +12,9 @@ pub(crate) enum Retention {
     Protected,
     /// In the prefetch window; the value is its rank in the plan, 0 first.
     Prefetch(usize),
+    /// Not needed right now, but cheap to keep and useful later, like a
+    /// coarse page image.
+    Spare,
     /// Not needed right now.
     Idle,
 }
@@ -60,6 +63,11 @@ impl TileCache {
         self.entries.contains_key(key)
     }
 
+    /// Returns the bytes of pixels held for `key`, 0 if it is not cached.
+    pub(crate) fn bytes_of(&self, key: &RenderKey) -> usize {
+        self.entries.get(key).map_or(0, |e| e.bytes)
+    }
+
     pub(crate) fn tiles(&self, key: &RenderKey) -> Option<&[Arc<GpuTile>]> {
         self.entries.get(key).map(|e| e.tiles.as_slice())
     }
@@ -92,8 +100,9 @@ impl TileCache {
 
     /// Evicts until the budget holds or only protected tiles are left.
     ///
-    /// Idle tiles go first, least recently used first; then prefetch tiles,
-    /// last in the plan first. Returns the number of evicted render tiles.
+    /// Idle tiles go first, then spare ones, each least recently used first;
+    /// then prefetch tiles, last in the plan first. Returns the number of
+    /// evicted render tiles.
     pub(crate) fn evict(&mut self, retention: impl Fn(&RenderKey) -> Retention) -> usize {
         let mut count = 0;
         while self.bytes > self.budget {
@@ -103,7 +112,8 @@ impl TileCache {
                 .filter_map(|(k, e)| match retention(k) {
                     Retention::Protected => None,
                     Retention::Idle => Some(((0u8, e.last_used, e.seq), *k)),
-                    Retention::Prefetch(rank) => Some(((1u8, u64::MAX - rank as u64, e.seq), *k)),
+                    Retention::Spare => Some(((1u8, e.last_used, e.seq), *k)),
+                    Retention::Prefetch(rank) => Some(((2u8, u64::MAX - rank as u64, e.seq), *k)),
                 })
                 .min_by_key(|(order, _)| *order)
                 .map(|(_, k)| k);
@@ -168,20 +178,21 @@ mod tests {
     }
 
     #[test]
-    fn prefetch_tiles_go_after_idle_ones_farthest_first() {
-        let mut c = filled(4);
+    fn eviction_order_is_idle_spare_prefetch() {
+        let mut c = filled(5);
         c.set_budget(100);
         let retention = |k: &RenderKey| match k.col {
             0 => Retention::Protected,
             1 => Retention::Prefetch(0),
             2 => Retention::Prefetch(1),
+            3 => Retention::Spare,
             _ => Retention::Idle,
         };
-        assert_eq!(c.evict(retention), 3);
-        let mut gone = c.drain_evicted();
-        gone.sort();
-        assert_eq!(gone, [1, 2, 3]);
+        assert_eq!(c.evict(retention), 4);
+        assert_eq!(c.drain_evicted(), [4, 3, 2, 1]);
         assert!(c.contains(&key(0)));
+        assert_eq!(c.bytes_of(&key(0)), 100);
+        assert_eq!(c.bytes_of(&key(1)), 0);
     }
 
     #[test]

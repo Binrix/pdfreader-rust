@@ -42,6 +42,11 @@ impl RenderKey {
         self.scale_bits == scale.to_bits()
     }
 
+    /// Returns `true` if the key belongs to the render grid of `edge` pixels at exactly `scale`.
+    pub fn is_level(&self, scale: f32, edge: u32) -> bool {
+        self.has_scale(scale) && self.edge == edge
+    }
+
     /// Builds the render request for this key.
     pub fn request(&self, priority: Priority) -> TileRequest {
         TileRequest {
