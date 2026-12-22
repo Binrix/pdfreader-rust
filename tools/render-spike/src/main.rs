@@ -54,10 +54,31 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
-            ExitCode::FAILURE
+            if e.is::<BackendUnavailable>() {
+                ExitCode::from(BackendUnavailable::EXIT_CODE)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
+
+/// The backend itself could not be loaded, so nothing can be said about any file.
+#[derive(Debug)]
+struct BackendUnavailable(String);
+
+impl BackendUnavailable {
+    /// Tells the parent of an isolated run that the child did not crash on its file.
+    const EXIT_CODE: u8 = 3;
+}
+
+impl std::fmt::Display for BackendUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot load the backend: {}", self.0)
+    }
+}
+
+impl Error for BackendUnavailable {}
 
 #[derive(Clone, Copy)]
 enum TileEdge {
@@ -137,8 +158,12 @@ impl Options {
                 "--out" => o.out = PathBuf::from(value()?),
                 "--pdfium" => o.pdfium = PathBuf::from(value()?),
                 "--isolate" => o.isolate = true,
-                "--timeout" => o.timeout = Duration::from_secs_f64(value()?.parse()?),
+                "--timeout" => {
+                    o.timeout = Duration::try_from_secs_f64(value()?.parse()?)
+                        .map_err(|e| format!("--timeout: {e}"))?;
+                }
                 "--child" => o.child = true,
+                option if option.starts_with("--") => return Err(unknown_option(option)),
                 _ => o.inputs.push(PathBuf::from(arg)),
             }
         }
@@ -177,6 +202,11 @@ impl Options {
     }
 }
 
+/// Refuses what would otherwise count as the name of a file that does not exist.
+fn unknown_option(option: &str) -> Box<dyn Error> {
+    format!("unknown option {option}\n{USAGE}").into()
+}
+
 fn run(o: &Options) -> Result<()> {
     let files = collect_pdfs(&o.inputs)?;
     if files.is_empty() {
@@ -206,7 +236,8 @@ fn with_backend(
     match o.backend {
         Backend::Pdfium => {
             let t = Instant::now();
-            let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))?;
+            let renderer = PdfiumRenderer::new(PdfiumRenderer::library_in(&o.pdfium))
+                .map_err(|e| BackendUnavailable(e.to_string()))?;
             if verbose {
                 println!("PDFium loaded in {:.1} ms", ms(t));
             }
@@ -560,4 +591,36 @@ fn render_table(rows: &[Row]) -> String {
     }
     s.push_str("\nAll times in ms. First page = backend open + all tiles of page 1.\n");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        Options::parse(&args)
+    }
+
+    #[test]
+    fn misspelled_options_are_not_files() {
+        let error = parse(&["--isolat", "a.pdf"]).err().unwrap().to_string();
+        assert!(error.starts_with("unknown option --isolat"), "{error}");
+        assert_eq!(parse(&["--isolate", "a.pdf"]).unwrap().inputs.len(), 1);
+
+        let args = ["--reprot", "a", "b"].map(String::from);
+        assert!(diff::Options::parse(&args[..2]).is_err());
+        let error = diff::Options::parse(&args).err().unwrap().to_string();
+        assert!(error.starts_with("unknown option --reprot"), "{error}");
+    }
+
+    #[test]
+    fn impossible_timeouts_are_errors() {
+        for timeout in ["-1", "inf", "NaN", "1e300"] {
+            let error = parse(&["--timeout", timeout, "a.pdf"]).err().unwrap();
+            assert!(error.to_string().starts_with("--timeout"), "{error}");
+        }
+        let o = parse(&["--timeout", "0.5", "a.pdf"]).unwrap();
+        assert_eq!(o.timeout, Duration::from_millis(500));
+    }
 }
