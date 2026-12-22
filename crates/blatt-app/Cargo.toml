@@ -43,6 +43,8 @@ slint = { version = "=1.19.1", default-features = false, features = [
 ] }
 # Native file dialogs; needs only system APIs that Slint's windows crates already bind.
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+# FemtoVG reports programs the driver rejects only through this.
+log = "0.4.35"
 memory-stats = { version = "1.2.0", optional = true }
 # Reads the drawn pixels; the version FemtoVG already uses.
 glow = { version = "0.18.0", optional = true }

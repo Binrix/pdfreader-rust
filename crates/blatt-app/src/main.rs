@@ -18,6 +18,7 @@ mod bench;
 #[cfg(feature = "pixel-check")]
 mod check;
 mod document;
+mod driver;
 mod highlights;
 mod keys;
 mod labels;
@@ -69,6 +70,7 @@ fn main() -> ExitCode {
         document::open(path.clone(), 0, expected, outbox.clone());
     }
 
+    driver::watch();
     let ui = match app::create(settings, outbox, inbox, path.as_deref()) {
         Ok(ui) => ui,
         Err(e) => {

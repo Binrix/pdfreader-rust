@@ -520,6 +520,7 @@ dependencies = [
  "blatt-text",
  "blatt-view",
  "glow",
+ "log",
  "memory-stats",
  "png",
  "rfd",
