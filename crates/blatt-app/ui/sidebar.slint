@@ -1,5 +1,8 @@
 import { Theme, Modal } from "theme.slint";
-import { FocusRing, ScrollBar } from "controls.slint";
+import { ButtonBase, FocusRing, ScrollBar } from "controls.slint";
+import { Area } from "document-view.slint";
+
+export enum SidebarTab { outline, thumbnails }
 
 export struct OutlineRow {
     entry: int,
@@ -12,6 +15,36 @@ export struct OutlineRow {
     expanded: bool,
     // Leads somewhere in this document.
     usable: bool,
+}
+
+// Areas in device pixels from the origin of the list.
+export struct ThumbCell {
+    page: int,
+    label: string,
+    cell: Area,
+    image: Area,
+}
+
+component TabButton inherits ButtonBase {
+    in property <string> text;
+    in property <bool> selected;
+
+    height: 34px;
+    border-radius: 8px;
+    background: root.selected ? Theme.card : transparent;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+
+    Text {
+        text: root.text;
+        color: root.selected || root.hovered ? Theme.ink : Theme.mute;
+        font-size: Theme.small;
+        font-weight: 500;
+        overflow: elide;
+        width: min(self.preferred-width, parent.width - 8px);
+        accessible-role: none;
+    }
 }
 
 // A long list of which only the visible rows exist.
@@ -141,10 +174,77 @@ component OutlineItem inherits Rectangle {
     FocusRing { shown: root.focused; }
 }
 
+component Thumbnail inherits Rectangle {
+    in property <ThumbCell> thumb;
+    in property <image> picture;
+    in property <bool> current;
+    in property <bool> focused;
+    callback activated;
+
+    x: self.thumb.cell.x * 1phx;
+    y: self.thumb.cell.y * 1phx;
+    width: self.thumb.cell.width * 1phx;
+    height: self.thumb.cell.height * 1phx;
+
+    accessible-role: list-item;
+    accessible-label: @tr("Page {}", root.thumb.label);
+    accessible-item-index: root.thumb.page;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.activated(); }
+
+    touch := TouchArea {
+        enabled: !Modal.open;
+        clicked => { root.activated(); }
+    }
+    Rectangle {
+        x: 4px;
+        width: parent.width - 8px;
+        border-radius: 10px;
+        background: root.current ? Theme.soft : touch.has-hover ? Theme.soft.with-alpha(0.6) : transparent;
+    }
+    page := Rectangle {
+        property <length> frame: root.current ? 2px : 1px;
+        x: (root.thumb.image.x - root.thumb.cell.x) * 1phx - self.frame;
+        y: (root.thumb.image.y - root.thumb.cell.y) * 1phx - self.frame;
+        width: root.thumb.image.width * 1phx + 2 * self.frame;
+        height: root.thumb.image.height * 1phx + 2 * self.frame;
+        background: root.current ? Theme.accent : Theme.line;
+        Rectangle {
+            x: page.frame;
+            y: page.frame;
+            width: root.thumb.image.width * 1phx;
+            height: root.thumb.image.height * 1phx;
+            background: white;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.picture;
+                accessible-role: none;
+            }
+        }
+    }
+    Text {
+        y: page.y + page.height;
+        width: parent.width - 16px;
+        height: parent.height - self.y - 4px;
+        text: root.thumb.label;
+        color: root.current ? Theme.ink : Theme.mute;
+        font-size: Theme.small;
+        font-weight: root.current ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    FocusRing { shown: root.focused; }
+}
+
 // Takes no space while closed.
 export component Sidebar inherits Rectangle {
     in property <bool> open;
     in property <bool> has-document;
+    in-out property <SidebarTab> tab;
     in-out property <length> wanted-width: 240px;
     in property <length> widest;
 
@@ -158,19 +258,31 @@ export component Sidebar inherits Rectangle {
     in property <int> outline-cursor: -1;
     in property <int> outline-cursor-row: -1;
 
+    in property <[ThumbCell]> thumb-cells;
+    // Apart from the cells, because setting an image uploads it to the GPU again.
+    in property <[image]> thumb-images;
+    in property <int> page-count;
+    // Current page, counted from 0, and which of the existing cells that is.
+    in property <int> page;
+    in property <int> page-cell: -1;
+
     in property <float> list-origin;
     in property <float> list-position;
     in property <float> list-share: 1;
 
-    // Size of the list in device pixels.
-    out property <float> list-width: list.width / 1phx;
-    out property <float> list-height: list.height / 1phx;
+    // Size of the lists in device pixels, and their position in the window.
+    out property <float> list-width: lists.width / 1phx;
+    out property <float> list-height: lists.height / 1phx;
+    out property <float> list-x: lists.absolute-position.x / 1phx;
+    out property <float> list-y: lists.absolute-position.y / 1phx;
 
+    callback tab-changed;
     callback wheel(dy: length);
     callback scroll-to(position: float);
     callback key(text: string) -> bool;
     callback open-entry(entry: int);
     callback toggle-entry(entry: int);
+    callback open-page(page: int);
 
     // Whole device pixels, so that the document beside it stays sharp.
     width: root.open ? round(clamp(root.wanted-width, 160px, root.widest) / 1phx) * 1phx : 0px;
@@ -182,22 +294,40 @@ export component Sidebar inherits Rectangle {
     VerticalLayout {
         padding-right: 1px;
         HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 8px;
-            Text {
+            padding: 8px;
+            Rectangle {
                 height: 40px;
-                text: @tr("Outline");
-                color: Theme.ink;
-                font-size: Theme.text;
-                font-weight: 500;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
+                border-radius: 10px;
+                background: Theme.soft;
+                accessible-role: tab-list;
+                HorizontalLayout {
+                    padding: 3px;
+                    TabButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Outline");
+                        label: self.text;
+                        selected: root.tab == SidebarTab.outline;
+                        clicked => {
+                            root.tab = SidebarTab.outline;
+                            root.tab-changed();
+                        }
+                    }
+                    TabButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Thumbnails");
+                        label: self.text;
+                        selected: root.tab == SidebarTab.thumbnails;
+                        clicked => {
+                            root.tab = SidebarTab.thumbnails;
+                            root.tab-changed();
+                        }
+                    }
+                }
             }
         }
-        list := Rectangle {
+        lists := Rectangle {
             vertical-stretch: 1;
-            if root.open && root.outline-count > 0: LongList {
+            if root.open && root.tab == SidebarTab.outline && root.outline-count > 0: LongList {
                 label: @tr("Outline");
                 count: root.outline-count;
                 origin: root.list-origin;
@@ -219,14 +349,32 @@ export component Sidebar inherits Rectangle {
                     toggled => { root.toggle-entry(row.entry); }
                 }
             }
-            if root.open && root.outline-count == 0 && root.has-document && !root.outline-loading: Text {
+            if root.open && root.tab == SidebarTab.outline && root.outline-count == 0 && root.has-document && !root.outline-loading: Text {
                 x: 16px;
                 y: 12px;
                 width: parent.width - 32px;
-                text: @tr("This document has no outline.");
+                text: @tr("This document has no outline. The thumbnails show all of its pages.");
                 color: Theme.mute;
                 font-size: Theme.small;
                 wrap: word-wrap;
+            }
+            if root.open && root.tab == SidebarTab.thumbnails && root.page-count > 0: LongList {
+                label: @tr("Thumbnails");
+                count: root.page-count;
+                origin: root.list-origin;
+                position: root.list-position;
+                visible-share: root.list-share;
+                focused-row: root.page-cell;
+                wheel(dy) => { root.wheel(dy); }
+                scroll-to(position) => { root.scroll-to(position); }
+                key(text) => { root.key(text) }
+                for picture[i] in root.thumb-images: Thumbnail {
+                    thumb: root.thumb-cells[i];
+                    picture: picture;
+                    current: self.thumb.page == root.page;
+                    focused: parent.has-focus && self.current;
+                    activated => { root.open-page(self.thumb.page); }
+                }
             }
         }
     }

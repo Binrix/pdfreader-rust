@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use blatt_view::{Frame, Rect};
 use slint::{Timer, TimerMode};
 
+use crate::SidebarTab;
 use crate::app::{App, with_app};
 use crate::zoom::ZoomMode;
 
@@ -59,6 +60,8 @@ enum Act {
         every: f64,
         seconds: f64,
     },
+    /// Shows a tab of the sidebar, or hides the sidebar.
+    Sidebar(Option<SidebarTab>),
     /// Searches for a text; an empty one ends the search.
     Find(&'static str),
     /// Waits for the end of the search and reports how long it took.
@@ -73,6 +76,7 @@ enum Order {
     Zoom(u16),
     ScrollTo(f64),
     Wheel(f64),
+    Sidebar(Option<SidebarTab>),
     Find(&'static str),
     FindStep(i32),
     Quit,
@@ -195,6 +199,7 @@ fn check_script() -> VecDeque<Act> {
         script.extend([Act::Zoom("step", zoom), wheel(125.0, 0.04, 1.0)]);
     }
     script.extend([
+        Act::Sidebar(Some(SidebarTab::Thumbnails)),
         wheel(-250.0, 0.03, 1.5),
         Act::Find("the"),
         wheel(250.0, 0.04, 1.0),
@@ -209,8 +214,10 @@ fn check_script() -> VecDeque<Act> {
         wheel(-250.0, 0.04, 1.0),
         Act::Zoom("with matches", 50),
         wheel(-250.0, 0.04, 1.0),
+        Act::Sidebar(Some(SidebarTab::Outline)),
         wheel(125.0, 0.04, 0.5),
         Act::Find(""),
+        Act::Sidebar(None),
         wheel(125.0, 0.04, 0.5),
     ]);
     script
@@ -375,6 +382,7 @@ impl Bench {
                     return Order::Wheel(distance);
                 }
                 Act::Wait(_) | Act::Scroll { .. } => None,
+                Act::Sidebar(tab) => Some(Order::Sidebar(tab)),
                 Act::Find(text) => {
                     self.search = Some((Instant::now(), None));
                     Some(Order::Find(text))
@@ -475,6 +483,7 @@ fn tick(app: &mut App) {
         Order::Zoom(percent) => app.set_zoom(ZoomMode::Percent(percent), None),
         Order::ScrollTo(to) => app.scroll_by(0.0, to - y, false),
         Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
+        Order::Sidebar(tab) => app.open_sidebar(tab),
         Order::Find(text) => app.find(text),
         Order::FindStep(by) => app.find_step(by),
         Order::Quit => {

@@ -1,21 +1,25 @@
-//! Shows the outline in the sidebar.
+//! Shows outline and thumbnails in the sidebar.
 //!
 //! Only the rows in view exist in the window, so that documents with
-//! thousands of headings cost no more than short ones.
+//! thousands of pages or headings cost no more than short ones.
 
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use blatt_view::PagePoint;
-use slint::{Model, VecModel};
+use blatt_render::Tile;
+use blatt_view::{Job, PagePoint, Rect};
+use slint::{Image, Model, VecModel};
 
 use crate::keys::ListKey;
+use crate::labels::Labels;
 use crate::list::{Extent, ListScroll};
 use crate::outline::Outline;
 use crate::rows;
 use crate::scroll::Bar;
-use crate::{MainWindow, OutlineRow};
+use crate::thumbs::Thumbs;
+use crate::tiles;
+use crate::{Area, MainWindow, OutlineRow, SidebarTab, ThumbCell};
 
 /// Height of an outline row in logical pixels.
 const ROW: f64 = 30.0;
@@ -23,28 +27,47 @@ const ROW: f64 = 30.0;
 /// in the 32-bit floats of the GUI.
 const ORIGIN_STEP: f64 = 65_536.0;
 
-/// What the sidebar shows besides its own state.
+/// Where the user wants to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goal {
+    Page(u32),
+    Entry(u32),
+}
+
+/// What the lists show besides their own state.
 pub struct Contents<'a> {
     pub outline: Option<&'a Outline>,
-    /// The place in the document that decides about the current section.
+    pub thumbs: &'a mut Thumbs,
+    pub labels: &'a Labels,
+    /// The current page.
+    pub page: u32,
+    /// The place on the current page that decides about the current section.
     pub place: Option<PagePoint>,
 }
 
 /// State of the sidebar in the window.
 pub struct Sidebar {
     open: bool,
+    tab: SidebarTab,
     /// Size of the list in device pixels, and device pixels per logical pixel.
     width: f64,
     height: f64,
     scale: f64,
-    scroll: ListScroll,
+    outline_scroll: ListScroll,
+    thumb_scroll: ListScroll,
     /// Entry the keyboard is on.
     cursor: Option<u32>,
     /// Entry the user has gone to, until the document is scrolled.
     pinned: Option<u32>,
     section: Option<u32>,
+    page: Option<u32>,
     entries: Vec<u32>,
     row_model: Rc<VecModel<OutlineRow>>,
+    pages: Vec<u32>,
+    /// Which of the thumbnails have their picture.
+    pictured: Vec<bool>,
+    cell_model: Rc<VecModel<ThumbCell>>,
+    image_model: Rc<VecModel<Image>>,
 }
 
 impl Sidebar {
@@ -52,17 +75,26 @@ impl Sidebar {
     pub fn new(ui: &MainWindow) -> Self {
         let out = Self {
             open: ui.get_sidebar_open(),
+            tab: ui.get_sidebar_tab(),
             width: 0.0,
             height: 0.0,
             scale: 1.0,
-            scroll: ListScroll::default(),
+            outline_scroll: ListScroll::default(),
+            thumb_scroll: ListScroll::default(),
             cursor: None,
             pinned: None,
             section: None,
+            page: None,
             entries: Vec::new(),
             row_model: Rc::default(),
+            pages: Vec::new(),
+            pictured: Vec::new(),
+            cell_model: Rc::default(),
+            image_model: Rc::default(),
         };
         ui.set_outline_rows(out.row_model.clone().into());
+        ui.set_thumb_cells(out.cell_model.clone().into());
+        ui.set_thumb_images(out.image_model.clone().into());
         out
     }
 
@@ -72,52 +104,65 @@ impl Sidebar {
     pub fn read_window(&mut self, ui: &MainWindow) -> bool {
         let now = (
             ui.get_sidebar_open(),
+            ui.get_sidebar_tab(),
             f64::from(ui.get_list_width()).round(),
             f64::from(ui.get_list_height()).round(),
             f64::from(ui.get_device_scale()),
         );
-        if now == (self.open, self.width, self.height, self.scale) {
+        if now == (self.open, self.tab, self.width, self.height, self.scale) {
             return false;
         }
-        if now.0 != self.open {
-            // Finds the current section again.
+        if (now.0, now.1) != (self.open, self.tab) {
+            // Finds the current section or page again.
             self.section = None;
+            self.page = None;
         }
-        (self.open, self.width, self.height, self.scale) = now;
+        if now.4 != self.scale {
+            // The pictures belong to another monitor.
+            self.pictured.fill(false);
+        }
+        (self.open, self.tab, self.width, self.height, self.scale) = now;
         true
     }
 
     /// Forgets everything about the previous document.
     pub fn clear(&mut self) {
-        self.scroll = ListScroll::default();
+        self.outline_scroll = ListScroll::default();
+        self.thumb_scroll = ListScroll::default();
         self.cursor = None;
         self.pinned = None;
         self.section = None;
+        self.page = None;
         self.entries.clear();
         self.row_model.clear();
+        self.pages.clear();
+        self.pictured.clear();
+        self.cell_model.clear();
+        self.image_model.clear();
     }
 
-    /// Returns `true` while the outline is scrolling by itself.
+    /// Returns `true` while a list is scrolling by itself.
     pub fn is_active(&self) -> bool {
-        self.scroll.is_active()
+        self.outline_scroll.is_active() || self.thumb_scroll.is_active()
     }
 
     /// Continues the scrolling.
     pub fn advance(&mut self, elapsed: Duration) {
-        self.scroll.advance(elapsed);
+        self.outline_scroll.advance(elapsed);
+        self.thumb_scroll.advance(elapsed);
     }
 
-    /// Scrolls the outline by a distance in device pixels.
+    /// Scrolls the visible list by a distance in device pixels.
     pub fn scroll_by(&mut self, distance: f64, contents: &Contents, smooth: bool) {
         let extent = self.extent(contents);
-        self.scroll.scroll_by(distance, extent, smooth);
+        self.scroll().scroll_by(distance, extent, smooth);
     }
 
-    /// Scrolls the outline as its scroll bar asks for, from 0 to 1.
+    /// Scrolls the visible list as its scroll bar asks for, from 0 to 1.
     pub fn scroll_bar(&mut self, position: f32, contents: &Contents) {
         let extent = self.extent(contents);
         let offset = Bar::offset(position, extent.view, extent.content);
-        self.scroll.scroll_to(offset, extent, false);
+        self.scroll().scroll_to(offset, extent, false);
     }
 
     /// Makes an entry the current section until the document is scrolled.
@@ -133,10 +178,32 @@ impl Sidebar {
         self.cursor = Some(entry);
     }
 
-    /// Carries out a key press in the outline.
+    /// Carries out a key press in the visible list.
     ///
-    /// Returns the entry to go to, if any.
-    pub fn key(&mut self, key: ListKey, outline: &mut Outline) -> Option<u32> {
+    /// Returns where to go in the document, if anywhere.
+    pub fn key(
+        &mut self,
+        key: ListKey,
+        outline: Option<&mut Outline>,
+        thumbs: &Thumbs,
+        page: u32,
+        page_count: u32,
+    ) -> Option<Goal> {
+        if self.tab == SidebarTab::Thumbnails {
+            let last = page_count.checked_sub(1)?;
+            let page = match key {
+                ListKey::Up => page.checked_sub(thumbs.columns())?,
+                ListKey::Down => page + thumbs.columns(),
+                ListKey::Left => page.checked_sub(1)?,
+                ListKey::Right => page + 1,
+                ListKey::First => 0,
+                ListKey::Last => last,
+                ListKey::Activate => page,
+            };
+            return (page <= last).then_some(Goal::Page(page));
+        }
+
+        let outline = outline?;
         let start = self.cursor.or(self.section).unwrap_or(0);
         // A closed branch may hide the entry; its parent stands in for it.
         let row = outline.row_of(start)?;
@@ -155,7 +222,7 @@ impl Sidebar {
                 outline.set_expanded(entry, key == ListKey::Right);
                 Some(entry)
             }
-            ListKey::Activate => return Some(entry),
+            ListKey::Activate => return Some(Goal::Entry(entry)),
         };
         self.cursor = next.or(Some(entry));
         let row = self.cursor.and_then(|c| outline.row_of(c))?;
@@ -163,22 +230,37 @@ impl Sidebar {
         None
     }
 
-    /// Brings the outline in line with the document.
-    pub fn show(&mut self, ui: &MainWindow, contents: Contents) {
+    /// Brings the visible list in line with the document.
+    ///
+    /// Returns the thumbnails to render, most urgent first.
+    pub fn show(&mut self, ui: &MainWindow, mut contents: Contents) -> Vec<Job> {
         if !self.open || self.width < 1.0 || self.height < 1.0 {
-            return;
+            contents.thumbs.cancel_all();
+            return Vec::new();
         }
+        contents.thumbs.set_view(self.width, self.scale);
         let extent = self.extent(&contents);
-        self.scroll.fit(extent);
-        if let Some(outline) = contents.outline {
-            self.show_outline(ui, outline, contents.place);
+        self.scroll().fit(extent);
+        match self.tab {
+            SidebarTab::Outline => {
+                contents.thumbs.cancel_all();
+                if let Some(outline) = contents.outline {
+                    self.show_outline(ui, outline, contents.place);
+                }
+            }
+            SidebarTab::Thumbnails => self.show_thumbs(ui, &mut contents),
         }
 
-        let offset = self.scroll.offset();
+        let offset = self.scroll().offset();
         let bar = Bar::new(offset, extent.view, extent.content);
         ui.set_list_origin((origin(offset) - offset) as f32);
         ui.set_list_position(bar.position);
         ui.set_list_share(bar.size);
+        if self.tab == SidebarTab::Thumbnails {
+            contents.thumbs.plan(offset, offset + self.height)
+        } else {
+            Vec::new()
+        }
     }
 
     fn show_outline(&mut self, ui: &MainWindow, outline: &Outline, place: Option<PagePoint>) {
@@ -196,7 +278,7 @@ impl Sidebar {
         ui.set_outline_row_height(height as f32);
         ui.set_section(row.map_or(-1, |row| outline.rows()[row] as i32));
 
-        let offset = self.scroll.offset();
+        let offset = self.outline_scroll.offset();
         let rows = outline.rows();
         let first = ((offset / height) as usize).min(rows.len());
         let end = (((offset + self.height) / height).ceil() as usize).clamp(first, rows.len());
@@ -230,6 +312,88 @@ impl Sidebar {
         ui.set_outline_cursor_row(position_in(first..end, cursor));
     }
 
+    fn show_thumbs(&mut self, ui: &MainWindow, contents: &mut Contents) {
+        let thumbs = &mut *contents.thumbs;
+        let extent = Extent {
+            content: thumbs.height(),
+            view: self.height,
+        };
+        if self.page != Some(contents.page) {
+            self.page = Some(contents.page);
+            if let Some(cell) = thumbs.cell(contents.page) {
+                let margin = (self.height * 0.1).round();
+                self.thumb_scroll
+                    .reveal(cell.area.y, cell.area.bottom(), margin, extent);
+            }
+        }
+        let offset = self.thumb_scroll.offset();
+        let origin = origin(offset);
+        let pages = thumbs.pages_in(offset, offset + self.height);
+        let keys: Vec<u32> = pages.clone().collect();
+        let make = |page: u32| {
+            let area = |r: Rect| {
+                Area::from(Rect {
+                    y: r.y - origin,
+                    ..r
+                })
+            };
+            let cell = thumbs.cell(page);
+            ThumbCell {
+                page: page as i32,
+                label: contents.labels.of(page).into(),
+                cell: cell.map(|c| area(c.area)).unwrap_or_default(),
+                image: cell.map(|c| area(c.image)).unwrap_or_default(),
+            }
+        };
+        // Both closures change the list of pictures.
+        let pictured = std::cell::RefCell::new(&mut self.pictured);
+        rows::sync(
+            &mut self.pages,
+            &keys,
+            |row| {
+                pictured.borrow_mut().remove(row);
+                self.image_model.remove(row);
+                self.cell_model.remove(row);
+            },
+            |row, page| {
+                let picture = thumbs.picture(page);
+                pictured.borrow_mut().insert(row, picture.is_some());
+                // The cell first: an element reads it as soon as its image exists.
+                self.cell_model.insert(row, make(page));
+                self.image_model
+                    .insert(row, picture.map(image).unwrap_or_default());
+            },
+        );
+        for (row, &page) in keys.iter().enumerate() {
+            update(&*self.cell_model, row, make(page));
+            if !self.pictured[row]
+                && let Some(picture) = thumbs.picture(page)
+            {
+                self.pictured[row] = true;
+                self.image_model.set_row_data(row, image(picture));
+            }
+        }
+        let current = pages.contains(&contents.page).then_some(contents.page);
+        ui.set_page_cell(current.map_or(-1, |page| (page - pages.start) as i32));
+    }
+
+    /// Returns the pages in the window that show their picture.
+    #[cfg(feature = "pixel-check")]
+    pub fn pictured_pages(&self) -> impl Iterator<Item = u32> + '_ {
+        let visible = self.open && self.tab == SidebarTab::Thumbnails;
+        self.pages
+            .iter()
+            .zip(&self.pictured)
+            .filter(move |(_, pictured)| visible && **pictured)
+            .map(|(&page, _)| page)
+    }
+
+    /// Returns how far the thumbnails are scrolled, in device pixels.
+    #[cfg(feature = "pixel-check")]
+    pub fn thumb_offset(&self) -> f64 {
+        self.thumb_scroll.offset()
+    }
+
     fn row_height(&self) -> f64 {
         (ROW * self.scale).round()
     }
@@ -241,13 +405,26 @@ impl Sidebar {
             content: outline.rows().len() as f64 * height,
             view: self.height,
         };
-        self.scroll.reveal(top, top + height, 2.0 * height, extent);
+        self.outline_scroll
+            .reveal(top, top + height, 2.0 * height, extent);
+    }
+
+    fn scroll(&mut self) -> &mut ListScroll {
+        match self.tab {
+            SidebarTab::Outline => &mut self.outline_scroll,
+            SidebarTab::Thumbnails => &mut self.thumb_scroll,
+        }
     }
 
     fn extent(&self, contents: &Contents) -> Extent {
-        let rows = contents.outline.map_or(0, |o| o.rows().len());
         Extent {
-            content: rows as f64 * self.row_height(),
+            content: match self.tab {
+                SidebarTab::Outline => {
+                    let rows = contents.outline.map_or(0, |o| o.rows().len());
+                    rows as f64 * self.row_height()
+                }
+                SidebarTab::Thumbnails => contents.thumbs.height(),
+            },
             view: self.height,
         }
     }
@@ -268,4 +445,8 @@ fn update<T: PartialEq + Clone + 'static>(model: &VecModel<T>, row: usize, value
     if model.row_data(row).as_ref() != Some(&value) {
         model.set_row_data(row, value);
     }
+}
+
+fn image(tile: &Tile) -> Image {
+    tiles::image(&tile.rgba, tile.width, tile.height)
 }

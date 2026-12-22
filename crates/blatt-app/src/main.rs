@@ -29,6 +29,7 @@ mod search;
 mod settings;
 mod sidebar;
 mod text;
+mod thumbs;
 mod tiles;
 mod zoom;
 
@@ -43,7 +44,7 @@ use crate::settings::Settings;
 mod ui {
     slint::include_modules!();
 }
-use ui::{Area, MainWindow, OutlineRow};
+use ui::{Area, MainWindow, OutlineRow, SidebarTab, ThumbCell};
 
 fn main() -> ExitCode {
     #[cfg(feature = "bench")]

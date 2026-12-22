@@ -14,7 +14,7 @@ export component FocusRing inherits Rectangle {
 }
 
 // What all buttons share: click, keyboard, focus and accessibility.
-component ButtonBase inherits Rectangle {
+export component ButtonBase inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     in property <bool> checked: false;

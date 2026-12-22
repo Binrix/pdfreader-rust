@@ -17,6 +17,7 @@ use crate::labels::Labels;
 use crate::outline::Outline;
 use crate::search::PageResult;
 use crate::text::{Navigation, TextReader};
+use crate::thumbs::Thumbs;
 use crate::zoom::{View, ZoomMode};
 
 /// Size used for pages whose own size cannot be read: A4.
@@ -115,6 +116,7 @@ pub struct Opened {
     pub name: String,
     pub viewer: Viewer,
     pub queue: RenderQueue,
+    pub thumbs: Thumbs,
     pub text: TextReader,
     /// `None` until it has been read.
     pub outline: Option<Outline>,
@@ -326,6 +328,7 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
     } = loaded;
     let view = expected.view;
     let zoom = expected.zoom.zoom(sizes[0], view);
+    let thumbs = Thumbs::new(sizes.clone());
     let mut viewer = Viewer::new(sizes, Config::default());
     // The zoom decides the layout, and only the layout tells where the pages start.
     viewer.set_view(zoom, view.scale, Rect::default());
@@ -342,6 +345,7 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
             name,
             viewer,
             queue: RenderQueue(Arc::clone(&queue)),
+            thumbs,
             text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
             outline: None,
             labels: Labels::default(),

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use blatt_render::Priority;
 use blatt_text::SearchQuery;
 use blatt_view::{Config, Point, Rect, Viewer};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
@@ -19,11 +20,11 @@ use crate::highlights::Highlights;
 use crate::keys::{Command, ListKey};
 use crate::scroll::{self, Bar, Scroller};
 use crate::search::{Anchor, Search};
-use crate::settings::Settings;
-use crate::sidebar::{self, Sidebar};
+use crate::settings::{Settings, Tab};
+use crate::sidebar::{self, Goal, Sidebar};
 use crate::tiles::TileList;
 use crate::zoom::{self, View, WheelZoom, ZoomMode};
-use crate::{Area, MainWindow};
+use crate::{Area, MainWindow, SidebarTab};
 
 /// Slint reports 60 pixels per wheel notch; browsers scroll by about 100.
 const WHEEL_FACTOR: f32 = 100.0 / 60.0;
@@ -144,6 +145,10 @@ pub fn create(
     ui.set_pages(ModelRc::from(pages.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sidebar_open(settings.sidebar_open);
+    ui.set_sidebar_tab(match settings.sidebar_tab {
+        Tab::Outline => SidebarTab::Outline,
+        Tab::Thumbnails => SidebarTab::Thumbnails,
+    });
     ui.set_sidebar_width(settings.sidebar_width);
     if let Some(path) = loading {
         ui.set_loading(document::display_name(path).into());
@@ -221,6 +226,7 @@ fn connect(ui: &MainWindow) {
     ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
     ui.on_open_entry(|entry| with_app(|app| app.go_to_entry(entry as u32)));
     ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
+    ui.on_open_page(|page| with_app(|app| app.go_to_page(page as u32)));
     ui.on_list_key(|text| {
         let key = ListKey::from_key(&text);
         if let Some(key) = key {
@@ -341,8 +347,14 @@ impl App {
                     job,
                     outcome,
                 } => {
-                    if self.document_of(generation).is_some() {
-                        self.backlog.push(job, outcome);
+                    if let Some(document) = self.document_of(generation) {
+                        if job.request.priority == Priority::Thumbnail {
+                            document.thumbs.finish(&job, outcome);
+                            document.queue.complete(&job);
+                            self.news = true;
+                        } else {
+                            self.backlog.push(job, outcome);
+                        }
                     }
                 }
                 Message::Navigation {
@@ -400,7 +412,7 @@ impl App {
             .map(|(_, document)| document)
     }
 
-    /// Shows new search results and the outline.
+    /// Shows new search results, thumbnails and the outline.
     fn show_news(&mut self) {
         if !std::mem::take(&mut self.news) {
             return;
@@ -564,7 +576,10 @@ impl App {
         let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
         let contents = sidebar::Contents {
             outline: document.outline.as_ref(),
+            page: self.scroller.current_page(layout, viewport).unwrap_or(0),
             place: self.scroller.current_place(layout, viewport),
+            thumbs: &mut document.thumbs,
+            labels: &document.labels,
         };
         Some(f(&mut self.sidebar, contents))
     }
@@ -573,7 +588,10 @@ impl App {
         if !self.scroller.is_pinned() {
             self.sidebar.pin(None);
         }
-        self.with_sidebar(|sidebar, contents| sidebar.show(ui, contents));
+        let jobs = self.with_sidebar(|sidebar, contents| sidebar.show(ui, contents));
+        if let (Some(jobs), Some((_, document))) = (jobs, &self.document) {
+            document.queue.replace_spare(jobs);
+        }
     }
 
     fn list_wheel(&mut self, dy: f32) {
@@ -590,9 +608,21 @@ impl App {
     }
 
     fn list_key(&mut self, key: ListKey) {
-        let outline = self.document.as_mut().and_then(|(_, d)| d.outline.as_mut());
-        match outline.and_then(|outline| self.sidebar.key(key, outline)) {
-            Some(entry) => self.go_to_entry(entry),
+        let Some((_, document)) = &mut self.document else {
+            return;
+        };
+        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        let goal = self.sidebar.key(
+            key,
+            document.outline.as_mut(),
+            &document.thumbs,
+            page,
+            layout.pages().len() as u32,
+        );
+        match goal {
+            Some(Goal::Page(page)) => self.go_to_page(page),
+            Some(Goal::Entry(entry)) => self.go_to_entry(entry),
             None => self.show(),
         }
     }
@@ -863,6 +893,10 @@ impl App {
         let sidebar_changed = self.sidebar.read_window(&ui);
         self.settings.sidebar_open = ui.get_sidebar_open();
         self.settings.sidebar_width = ui.get_sidebar_width();
+        self.settings.sidebar_tab = match ui.get_sidebar_tab() {
+            SidebarTab::Outline => Tab::Outline,
+            SidebarTab::Thumbnails => Tab::Thumbnails,
+        };
         let (width, height) = (ui.get_view_width(), ui.get_view_height());
         let now = view(
             f64::from(width).round(),
@@ -1028,6 +1062,16 @@ impl App {
         }
     }
 
+    /// Shows a tab of the sidebar, or hides the sidebar.
+    #[cfg(feature = "bench")]
+    pub fn open_sidebar(&mut self, tab: Option<SidebarTab>) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_sidebar_open(tab.is_some());
+            ui.set_sidebar_tab(tab.unwrap_or_default());
+        }
+        self.view_changed();
+    }
+
     /// Draws what the window should show, as far as that is known.
     #[cfg(feature = "pixel-check")]
     fn expected_picture(&mut self) -> Option<crate::check::Expected> {
@@ -1115,7 +1159,28 @@ impl App {
             }
         }
 
+        let list = Rect::new(
+            f64::from(ui.get_list_x()).round(),
+            f64::from(ui.get_list_y()).round(),
+            f64::from(ui.get_list_width()).round(),
+            f64::from(ui.get_list_height()).round(),
+        );
+        let offset = self.sidebar.thumb_offset();
+        for page in self.sidebar.pictured_pages() {
+            if let (Some(cell), Some(picture)) =
+                (document.thumbs.cell(page), document.thumbs.picture(page))
+            {
+                let area = Rect {
+                    x: cell.image.x + list.x,
+                    y: cell.image.y + list.y - offset,
+                    ..cell.image
+                };
+                out.image(area, list, &picture.rgba, picture.width as usize);
+            }
+        }
+
         let bar = (SCROLL_BAR * f64::from(self.view.scale)).ceil();
+        out.ignore(Rect::new(list.right() - bar, list.y, bar, list.height));
         out.ignore(Rect::new(clip.right() - bar, clip.y, bar, clip.height));
         out.ignore(Rect::new(clip.x, clip.bottom() - bar, clip.width, bar));
         Some(out)

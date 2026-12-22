@@ -1,6 +1,6 @@
-//! Scrolling of the outline in the sidebar.
+//! Scrolling of the long lists in the sidebar.
 //!
-//! A list can hold thousands of rows, of which only the visible ones exist in
+//! The lists hold thousands of rows, of which only the visible ones exist in
 //! the window. All positions are device pixels from the top of the list.
 
 use std::time::Duration;

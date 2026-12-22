@@ -3,9 +3,9 @@ import { Toolbar } from "toolbar.slint";
 import { DocumentView, Area } from "document-view.slint";
 import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
 import { FindBar } from "find-bar.slint";
-import { Sidebar, OutlineRow } from "sidebar.slint";
+import { Sidebar, SidebarTab, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Area, OutlineRow, Theme }
+export { Area, OutlineRow, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -51,6 +51,7 @@ export component MainWindow inherits Window {
     out property <string> find-text: find-bar.text;
 
     in-out property <bool> sidebar-open;
+    in-out property <SidebarTab> sidebar-tab <=> sidebar.tab;
     in-out property <length> sidebar-width <=> sidebar.wanted-width;
     in property <[OutlineRow]> outline-rows <=> sidebar.outline-rows;
     in property <int> outline-count <=> sidebar.outline-count;
@@ -59,12 +60,17 @@ export component MainWindow inherits Window {
     in property <int> section <=> sidebar.section;
     in property <int> outline-cursor <=> sidebar.outline-cursor;
     in property <int> outline-cursor-row <=> sidebar.outline-cursor-row;
+    in property <[ThumbCell]> thumb-cells <=> sidebar.thumb-cells;
+    in property <[image]> thumb-images <=> sidebar.thumb-images;
+    in property <int> page-cell <=> sidebar.page-cell;
     in property <float> list-origin <=> sidebar.list-origin;
     in property <float> list-position <=> sidebar.list-position;
     in property <float> list-share <=> sidebar.list-share;
-    // Size of the list in the sidebar in device pixels.
+    // Size of the list in the sidebar in device pixels, and its position in the window.
     out property <float> list-width: sidebar.list-width;
     out property <float> list-height: sidebar.list-height;
+    out property <float> list-x: sidebar.list-x;
+    out property <float> list-y: sidebar.list-y;
 
     // Size of the document view in device pixels.
     out property <float> view-width: view.width / 1phx;
@@ -93,6 +99,7 @@ export component MainWindow inherits Window {
     callback list-key <=> sidebar.key;
     callback open-entry <=> sidebar.open-entry;
     callback toggle-entry <=> sidebar.toggle-entry;
+    callback open-page <=> sidebar.open-page;
     callback wheel <=> view.wheel;
     callback scroll-to-x <=> view.scroll-to-x;
     callback scroll-to-y <=> view.scroll-to-y;
@@ -199,6 +206,9 @@ export component MainWindow inherits Window {
                     open: root.sidebar-open;
                     widest: min(480px, root.width - 320px);
                     has-document: root.has-document;
+                    page: root.page - 1;
+                    page-count: root.page-count;
+                    tab-changed => { root.sidebar-changed(); }
                 }
                 Rectangle {
                     horizontal-stretch: 1;

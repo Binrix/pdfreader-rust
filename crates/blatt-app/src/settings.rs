@@ -10,6 +10,15 @@ use std::{fs, io};
 
 use crate::zoom::ZoomMode;
 
+/// What the sidebar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    Outline,
+    /// The default, because every document has pages.
+    #[default]
+    Thumbnails,
+}
+
 /// Remembered window geometry, sidebar and zoom.
 ///
 /// Besides restoring the window, these values let the first page render
@@ -25,6 +34,7 @@ pub struct Settings {
     pub view: (f64, f64),
     pub zoom: ZoomMode,
     pub sidebar_open: bool,
+    pub sidebar_tab: Tab,
     /// Width of the sidebar in logical pixels.
     pub sidebar_width: f32,
 }
@@ -38,6 +48,7 @@ impl Default for Settings {
             view: (1000.0, 845.0),
             zoom: ZoomMode::default(),
             sidebar_open: false,
+            sidebar_tab: Tab::default(),
             sidebar_width: 240.0,
         }
     }
@@ -96,6 +107,13 @@ impl Settings {
                     }
                 }
                 "sidebar" => s.sidebar_open = value == "open",
+                "sidebar-tab" => {
+                    s.sidebar_tab = match value {
+                        "outline" => Tab::Outline,
+                        "thumbnails" => Tab::Thumbnails,
+                        _ => s.sidebar_tab,
+                    }
+                }
                 "sidebar-width" => {
                     if let Some(v) = number(value, 100.0, 2000.0) {
                         s.sidebar_width = v as f32;
@@ -122,6 +140,11 @@ impl Settings {
         let _ = writeln!(out, "zoom = {zoom}");
         let sidebar = if self.sidebar_open { "open" } else { "closed" };
         let _ = writeln!(out, "sidebar = {sidebar}");
+        let tab = match self.sidebar_tab {
+            Tab::Outline => "outline",
+            Tab::Thumbnails => "thumbnails",
+        };
+        let _ = writeln!(out, "sidebar-tab = {tab}");
         let _ = writeln!(out, "sidebar-width = {}", self.sidebar_width);
         out
     }
@@ -180,6 +203,7 @@ mod tests {
                 view: (2560.0, 1289.0),
                 zoom,
                 sidebar_open: true,
+                sidebar_tab: Tab::Outline,
                 sidebar_width: 312.8,
             };
             assert_eq!(Settings::parse(&s.to_text()), s);
@@ -193,7 +217,7 @@ mod tests {
             "\u{0}\u{1}\u{fffd}",
             "=\n==\nzoom",
             "{\"zoom\": 3}",
-            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-width = 0",
+            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0",
         ] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
         }
