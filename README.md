@@ -39,6 +39,12 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+Ein Git-Hook prüft vor jedem Commit die Formatierung (`cargo fmt --all --check`). Einmalig einschalten, gilt dann für alle Worktrees:
+
+```powershell
+git config core.hooksPath .githooks
+```
+
 ```powershell
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
