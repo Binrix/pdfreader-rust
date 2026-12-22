@@ -3,6 +3,7 @@
 //! ```text
 //! blatt --startup file.pdf   quit as soon as the first page is sharp
 //! blatt --bench file.pdf     scroll and zoom as in docs/spike-gui-3.md
+//! blatt --bench-zoom file.pdf   zoom again and again, each time to a new zoom
 //! blatt --bench-find file.pdf   search and scroll with matches on screen
 //! blatt --bench-search file.pdf   one search after another
 //! blatt --bench-type file.pdf   the same, but the first text is typed letter by letter
@@ -37,6 +38,10 @@ const ZOOMS: [u16; 4] = [113, 141, 176, 220];
 const SPEED: f64 = 3000.0;
 /// Seconds between two letters of someone who types briskly.
 const LETTER: f64 = 0.15;
+/// Zoom steps of `--bench-zoom`, and after how many of them it reports.
+const ZOOM_STEPS: (u16, u16) = (48, 12);
+/// Seconds to look at the page between two of these steps.
+const LOOK: f64 = 0.1;
 const REFRESH: f64 = 1000.0 / 120.0;
 /// Median interval in milliseconds that no display in use explains. Windows
 /// slows down to 30 frames per second while the display is off.
@@ -58,6 +63,10 @@ enum Act {
     /// Forgets the zooms so far and starts a new phase.
     Phase(&'static str),
     Zoom(&'static str, u16),
+    /// Waits until everything in view is sharp.
+    Sharp,
+    /// Reports how long the zooms since the last report took, and the memory.
+    ZoomReport,
     Wait(f64),
     Scroll {
         speed: f64,
@@ -181,6 +190,21 @@ fn full_script() -> VecDeque<Act> {
     script
 }
 
+/// Zooms like someone who cannot find the right size: no zoom comes twice, so
+/// whatever is kept for each of them piles up.
+fn zoom_script() -> VecDeque<Act> {
+    let mut script = VecDeque::from([Act::FirstSharp, Act::Phase("many zoom steps")]);
+    for step in 1..=ZOOM_STEPS.0 {
+        // 37 and 100 have no common factor.
+        let zoom = 98 + step * 37 % 100;
+        script.extend([Act::Zoom("many", zoom), Act::Sharp, Act::Wait(LOOK)]);
+        if step % ZOOM_STEPS.1 == 0 {
+            script.push_back(Act::ZoomReport);
+        }
+    }
+    script
+}
+
 /// Searches for a rare and for a very common text, and scrolls with the matches on screen.
 fn find_script() -> VecDeque<Act> {
     let scroll = |speed, seconds| Act::Scroll { speed, seconds };
@@ -277,6 +301,7 @@ impl Bench {
             match arg.to_str() {
                 Some("--startup") => script = Some(VecDeque::from([Act::FirstSharp])),
                 Some("--bench") => script = Some(full_script()),
+                Some("--bench-zoom") => script = Some(zoom_script()),
                 Some("--bench-find") => script = Some(find_script()),
                 Some("--bench-search") => script = Some(search_script(Act::Find("program"))),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
@@ -432,6 +457,14 @@ impl Bench {
                     });
                     Some(Order::Zoom(zoom))
                 }
+                Act::Sharp if self.zooms.last().is_some_and(|z| z.sharp.is_none()) => {
+                    return Order::Nothing;
+                }
+                Act::Sharp => None,
+                Act::ZoomReport => {
+                    self.report_zooms();
+                    None
+                }
                 Act::Wait(seconds) if elapsed < seconds => return Order::Nothing,
                 Act::Scroll { speed, seconds } if elapsed < seconds => {
                     return Order::ScrollTo(from + speed * elapsed);
@@ -496,6 +529,18 @@ impl Bench {
             ms(self.visible),
             ms(self.first_sharp),
         );
+    }
+
+    fn report_zooms(&mut self) {
+        let sharp = Spread::of(self.zooms.iter().filter_map(|z| z.sharp));
+        let white = self.zooms.iter().filter(|z| z.white_frames > 0).count();
+        let (working_set, private) = memory();
+        println!(
+            "ZOOMS sharp p50 {:.0} | max {:.0} ms | with white {white} | working set {working_set} MB | private {private} MB",
+            sharp.at(0.5),
+            sharp.at(1.0),
+        );
+        self.zooms.clear();
     }
 
     fn report(&self) {
