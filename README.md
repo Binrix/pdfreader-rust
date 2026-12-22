@@ -13,6 +13,8 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-render` | `Renderer`-Trait, Kachelraster, Abbruch und Prioritäten. Das Backend (PDFium oder hayro) ist austauschbar. |
 | `blatt-render-pdfium` | PDFium-Backend: ein Worker-Thread besitzt Bibliothek und Dokumente, Aufrufe laufen als Nachrichten. |
 | `blatt-render-hayro` | hayro-Backend (reines Rust): ein Worker-Thread pro Dokument, optional mehrere Raster-Threads pro Seite. |
+| `blatt-view` | Viewer-Kern ohne Oberfläche: Seitenlayout, Kachel-Cache mit Speicherbudget, Planer und Ersatzkacheln beim Zoom. |
+| `blatt-text` | Text mit Positionen, Suche, Gliederung, Seitenbeschriftungen und Links. |
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
@@ -21,9 +23,9 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
 Heute nutzt `blatt-app` nur `blatt-pdf`; die übrigen Crates kommen mit der Oberfläche dazu.
 
-Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md).
+Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md). Sie werden nicht eingecheckt; `.\tools\fetch-corpus.ps1` lädt 100 frei lizenzierte Dateien (114 MB) und prüft ihre Prüfsummen.
 
-Unter [spikes/](spikes) liegen Wegwerf-Prototypen außerhalb des Workspace: `gui-slint` ist der Slint-Prototyp aus dem Toolkit-Vergleich ([docs/spike-gui.md](docs/spike-gui.md); der iced-Gegenpart ist nach der Entscheidung entfernt und liegt in der Git-Historie), das Programm `tiles` darin prüft Kacheln, Nachrendern und Zoom unter Last ([docs/spike-gui-2.md](docs/spike-gui-2.md)). Sie bauen getrennt, damit `cargo test --workspace` schnell bleibt.
+Unter [spikes/](spikes) liegen Wegwerf-Prototypen außerhalb des Workspace: `gui-slint` ist der Slint-Prototyp aus dem Toolkit-Vergleich ([docs/spike-gui.md](docs/spike-gui.md); der iced-Gegenpart ist nach der Entscheidung entfernt und liegt in der Git-Historie), das Programm `tiles` darin prüft Kacheln, Nachrendern und Zoom unter Last ([docs/spike-gui-2.md](docs/spike-gui-2.md)) sowie Startzeit und Nachschärfen ([docs/spike-gui-3.md](docs/spike-gui-3.md)). Sie bauen getrennt, damit `cargo test --workspace` schnell bleibt.
 
 ## Entwickeln
 
@@ -67,11 +69,11 @@ cargo run --release -p render-spike -- run target/spike/synthetic corpus
 
 Das Ergebnis landet als Tabelle in `target/spike/results.md`, dazu je Datei ein Bild der ersten Seite zur Sichtprüfung.
 
-Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro statt PDFium; `--tile 1024` ändert die Größe der Render-Aufrufe. `render-spike diff <ordner-a> <ordner-b>` vergleicht die Seitenbilder zweier Läufe. Ergebnisse: [docs/spike-pdfium.md](docs/spike-pdfium.md), [docs/spike-hayro.md](docs/spike-hayro.md).
+Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro statt PDFium; `--tile 1024` ändert die Größe der Render-Aufrufe. `render-spike diff <ordner-a> <ordner-b>` vergleicht die Seitenbilder zweier Läufe. Ergebnisse: [docs/spike-pdfium.md](docs/spike-pdfium.md), [docs/spike-hayro.md](docs/spike-hayro.md), Darstellungstreue auf dem Corpus: [docs/spike-treue.md](docs/spike-treue.md).
 
 ## Nächste Schritte
 
-Gewählt sind vorläufig hayro als Renderer und Slint als Oberfläche. Die Schritte bis zum Viewer 0.1 und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
+Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Die Schritte bis zum Viewer 0.1 und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
 
 ## Lizenz
 

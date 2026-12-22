@@ -431,6 +431,8 @@ footer{color:var(--mute);font-size:14px}
 │  ├─ blatt-render/         Renderer-Trait, Kachelraster
 │  ├─ blatt-render-hayro/   Backend hayro (reines Rust)
 │  ├─ blatt-render-pdfium/  Backend PDFium
+│  ├─ blatt-view/           Layout, Kachel-Cache, Planer
+│  ├─ blatt-text/           Text, Suche, Gliederung
 │  ├─ blatt-doc/            Zustand, Befehle, Undo/Redo, Verlauf
 │  ├─ blatt-api/            Erweiterungspunkte
 │  ├─ blatt-plugin-host/    Registry; wasmtime folgt
@@ -445,12 +447,12 @@ footer{color:var(--mute);font-size:14px}
 
 <section class="band" id="performance">
 <div class="wrap">
-  <h2>Messungen: 120 Hz gehalten, der Start dauert länger als geplant</h2>
-  <p class="note">Drei Spikes im Dezember 2026: PDFium gegen hayro als Renderer, iced gegen Slint als Oberfläche. Release-Build, Median aus drei Läufen, Ryzen 5 2600X mit Radeon RX 580 und 120-Hz-Monitor. Gemessen auf synthetischen Dateien (bis 5.000 Seiten, 10.000 Vektorobjekte) und drei echten PDFs. Die Zielwerte bleiben CI-Schranke, sobald es die App gibt.</p>
+  <h2>Messungen: 120 Hz gehalten, erste Seite nach 0,3–0,4 s</h2>
+  <p class="note">Mehrere Spikes im Dezember 2026: PDFium gegen hayro als Renderer, iced gegen Slint als Oberfläche, dazu Start und Zoom. Release-Build, Werte aus mehreren Läufen, Ryzen 5 2600X mit Radeon RX 580 und 120-Hz-Monitor. Tempo gemessen auf synthetischen Dateien (bis 5.000 Seiten, 10.000 Vektorobjekte) und drei echten PDFs, Darstellungstreue auf 100 frei lizenzierten PDFs. Die Zielwerte bleiben CI-Schranke, sobald es die App gibt.</p>
   <div class="figs">
     <div class="fig"><b>120 Hz</b><span>beim Scrollen gehalten, mit iced und Slint; 0–1 % verpasste Frames · Ziel erreicht</span></div>
     <div class="fig"><b>15–20 ms</b><span>um eine typische Seite zu rendern; echte Folien und Textsatz 6–22 ms · Ziel erreicht</span></div>
-    <div class="fig"><b>≈ 0,5 s</b><span>vom Start bis zur ersten sichtbaren Seite (Slint 531 ms). Ziel 200 ms verfehlt: die GPU-Initialisierung allein kostet ~0,4 s</span></div>
+    <div class="fig"><b>0,27 / 0,40 s</b><span>vom Start bis zur scharfen ersten Seite mit Skia / FemtoVG, weil sie schon während der GPU-Initialisierung gerendert wird. Ursprüngliches Ziel 200 ms verfehlt, angepasstes Ziel 600 ms erreicht</span></div>
     <div class="fig"><b>4 / 12 ms</b><span>Öffnen von 5.000 Seiten mit PDFium / hayro. Lazy bei PDFium, bei hayro wächst es mit der Seitenzahl</span></div>
     <div class="fig"><b>44 ms</b><span>für eine extrem komplexe Vektorseite mit hayro und 4 Raster-Threads; PDFium braucht 173 ms</span></div>
     <div class="fig"><b>1024 px</b><span>pro Render-Aufruf. 256-px-Aufrufe kosten bei PDFium 20–30 %, bei hayro das 3- bis 5-Fache</span></div>
@@ -480,7 +482,7 @@ footer{color:var(--mute);font-size:14px}
   </div>
   <h3>Noch nicht gemessen</h3>
   <div class="open">
-    <span>Grundspeicher ohne Dokument, Ziel &lt; 60 MB</span><span>erste Suchtreffer, Ziel &lt; 50 ms</span><span>Speichern ohne Kopie</span><span>Darstellungstreue auf echten PDFs</span><span>Scrollen mit Nachrendern und Zoom</span>
+    <span>Grundspeicher ohne Dokument, Ziel &lt; 60 MB</span><span>erste Suchtreffer, Ziel &lt; 50 ms</span><span>Speichern ohne Kopie</span>
   </div>
 </div>
 </section>
@@ -560,10 +562,10 @@ world plugin {
   <table class="stack">
     <thead><tr><th>Bereich</th><th>Empfehlung</th><th>Alternative</th><th>Begründung</th></tr></thead>
     <tbody>
-      <tr><td>Rendering</td><td>hayro (reines Rust), vorläufig</td><td>PDFium über pdfium-render</td><td>doppelt so schnell auf komplexen Seiten, parallel ohne Prozess-Pool, keine DLL, speichersicher; Darstellungstreue auf echten PDFs noch offen, PDFium bleibt als Rückfall hinter dem Trait</td></tr>
+      <tr><td>Rendering</td><td>hayro (reines Rust)</td><td>PDFium über pdfium-render</td><td>doppelt so schnell auf komplexen Seiten, parallel ohne Prozess-Pool, keine DLL, speichersicher; echte Dokumente unterscheiden sich nur in der Kantenglättung. PDFium bleibt nur zum Vergleich</td></tr>
       <tr><td>PDF lesen und schreiben</td><td>eigener Lazy-Parser, lopdf für den Start</td><td>pdf-rs</td><td>Bearbeiten braucht ein beschreibbares Objektmodell; inkrementelles Schreiben selbst umsetzen</td></tr>
-      <tr><td>Oberfläche</td><td>Slint, vorbehaltlich Lizenzprüfung</td><td>iced</td><td>120 Hz wie iced, aber schnellerer Start (0,43 statt 0,70 s), weniger Speicher und als einziges barrierefrei</td></tr>
-      <tr><td>GPU</td><td>OpenGL über Slints FemtoVG, Skia als Option</td><td>wgpu</td><td>kommt mit dem Toolkit; wgpu brauchte in iced 0,5–0,8 s bis zum ersten Frame</td></tr>
+      <tr><td>Oberfläche</td><td>Slint unter der gebührenfreien Lizenz</td><td>iced</td><td>120 Hz wie iced, aber schnellerer Start (0,43 statt 0,70 s), weniger Speicher und als einziges barrierefrei</td></tr>
+      <tr><td>GPU</td><td>OpenGL über Slint, Skia oder FemtoVG noch offen</td><td>wgpu</td><td>Skia zeigt die erste Seite 0,13 s früher, macht das Programm aber 11 MB größer und lädt beim Build fertige Bibliotheken; wgpu startet langsamer</td></tr>
       <tr><td>Plugins</td><td>wasmtime mit Component Model</td><td>mlua</td><td>Sandbox, Plugins in beliebigen Sprachen</td></tr>
       <tr><td>Parallelität</td><td>ein Thread pro Dokument, Raster-Threads von vello_cpu</td><td>Prozess-Pool (bei PDFium nötig)</td><td>hayro hat keinen globalen Zustand; PDFium serialisiert jeden Aufruf pro Prozess</td></tr>
       <tr><td>Barrierefreiheit</td><td>AccessKit, in Slint eingebaut</td><td>–</td><td>im Spike über UI Automation geprüft: Buttons, Text, Eingabefeld und Seiten sind sichtbar</td></tr>
@@ -571,7 +573,7 @@ world plugin {
     </tbody>
   </table>
   </div>
-  <p class="note" style="margin-top:14px">Texteingabe mit IME unterstützen laut Quelltext beide Toolkits. Slint ist unter GPLv3, einer gebührenfreien Lizenz mit Hinweispflicht in der App oder kommerziell erhältlich – vor der Festlegung gegen den aktuellen Lizenztext prüfen. Messmethoden und alle Zahlen: <code>docs/spike-pdfium.md</code>, <code>docs/spike-hayro.md</code>, <code>docs/spike-gui.md</code> im Repository.</p>
+  <p class="note" style="margin-top:14px">Texteingabe mit IME unterstützen laut Quelltext beide Toolkits. Slint wird unter der gebührenfreien Lizenz 2.0 genutzt; dafür zeigt die App <code>AboutSlint</code> im Über-Dialog, der eigene Quelltext bleibt MIT/Apache (<code>docs/lizenz-slint.md</code>, keine Rechtsberatung). Messmethoden und alle Zahlen: die Berichte <code>docs/spike-*.md</code> im Repository.</p>
   <div class="two" style="margin-top:18px">
     <div>
       <h3>Der Renderer bleibt hinter einem Trait</h3>
@@ -599,9 +601,9 @@ world plugin {
 <div class="wrap">
   <h2>Fahrplan: erst messen, dann bauen</h2>
   <div class="steps">
-    <div class="step"><small>erledigt, Dezember 2026</small><b>Spike</b><p>PDFium gegen hayro, iced gegen Slint – gemessen auf synthetischen und drei echten PDFs.</p><em>Vorläufig: hayro und Slint</em></div>
-    <div class="step"><small>läuft</small><b>Spike, Teil 2</b><p>Slint mit Kacheln, Nachrendern und Zoom: erledigt. Offen: Darstellungstreue auf 50–100 echten PDFs, Lizenz, Startzeit.</p><em>Technikentscheidung endgültig</em></div>
-    <div class="step"><small>Version 0.1</small><b>Viewer</b><p>Lesen komplett: Kacheln, Cache, Suche, Gliederung, Miniaturen.</p><em>Alle Zielwerte erreicht</em></div>
+    <div class="step"><small>erledigt, Dezember 2026</small><b>Spike</b><p>PDFium gegen hayro, iced gegen Slint – gemessen auf synthetischen und drei echten PDFs.</p><em>Vorauswahl: hayro und Slint</em></div>
+    <div class="step"><small>erledigt, Dezember 2026</small><b>Spike, Teil 2</b><p>Kacheln, Nachrendern und Zoom, Startzeit, Darstellungstreue auf 100 PDFs, Lizenz.</p><em>Entschieden: hayro und Slint</em></div>
+    <div class="step"><small>Version 0.1 · läuft</small><b>Viewer</b><p>Lesen komplett: Kacheln, Cache, Suche, Gliederung, Miniaturen.</p><em>Alle Zielwerte erreicht</em></div>
     <div class="step"><small>Version 0.2</small><b>Bearbeiten</b><p>Befehle, Undo, Anmerkungen, Seiten, Formulare, inkrementelles Speichern.</p><em>Alltagstauglich</em></div>
     <div class="step"><small>Version 0.3</small><b>Interne API</b><p>Eigene Funktionen als eingebaute Erweiterungen umbauen, API als 0.x veröffentlichen.</p><em>API von innen erprobt</em></div>
     <div class="step"><small>Version 1.0</small><b>Plugin-Host</b><p>wasmtime, Rechte, SDK mit Vorlage, erste Plugins.</p><em>Fremde Plugins installierbar</em></div>
@@ -613,8 +615,8 @@ world plugin {
 <div class="wrap">
   <h2>Risiken und Gegenmaßnahmen</h2>
   <div>
-    <div class="risk"><b>Darstellungsfehler bei exotischen PDFs</b><span>hayro kann isolierte und Knockout-Transparenzgruppen noch nicht. Pixelvergleich gegen PDFium über den Korpus (<code>render-spike diff</code>); PDFium bleibt als Rückfall hinter dem Trait.</span></div>
-    <div class="risk"><b>Start dauert länger als geplant</b><span>Die GPU-Initialisierung kostet ~0,4 s. Fenster sofort zeigen, Renderer und Schriften vorwärmen, Slints Skia-Renderer beim Start messen; Ziel auf unter 600 ms bis zur ersten Seite anpassen.</span></div>
+    <div class="risk"><b>Darstellungsfehler bei exotischen PDFs</b><span>hayro kann nicht isolierte und Knockout-Transparenzgruppen noch nicht, und nicht eingebettete CJK-Schriften fehlen, bis Systemschriften angebunden sind. Pixelvergleich gegen PDFium über den Corpus (<code>render-spike diff</code>) mit jeder hayro-Version wiederholen.</span></div>
+    <div class="risk"><b>Start dauert auf anderen Rechnern länger</b><span>Im Spike ist die erste Seite nach 0,27–0,40 s scharf, gemessen auf einem Rechner. Erste Seite während der GPU-Initialisierung rendern; Ziel unter 600 ms auch auf schwächerer Hardware prüfen.</span></div>
     <div class="risk"><b>Speicher läuft beim Scrollen voll</b><span>30 ganze Seiten belegten im Spike 240–310 MB. Seiten-Cache mit festem Budget, Kacheln außerhalb der Sicht verwerfen.</span></div>
     <div class="risk"><b>Zwei Objektmodelle laufen auseinander</b><span>Das Render-Backend parst selbst, der eigene Kern bearbeitet. Nach dem Speichern neu laden; langfristig ein gemeinsamer Parser.</span></div>
     <div class="risk"><b>Geteilte Dateien verraten alte Inhalte</b><span>Inkrementelles Speichern lässt frühere Fassungen in der Datei. Verlauf nur auf Wunsch, „Bereinigt speichern“ schreibt neu und hinterlässt nur eine Markierung.</span></div>
@@ -622,16 +624,15 @@ world plugin {
     <div class="risk"><b>Plugin-API zu früh eingefroren</b><span>Erst intern nutzen, lange 0.x-Phase, versionierte WIT-Pakete.</span></div>
     <div class="risk"><b>Langsame Plugins bremsen die App</b><span>Zeitbudget pro Aufruf, Plugins nie im UI-Thread.</span></div>
     <div class="risk"><b>Funktionswünsche verwässern den Kern</b><span>Feste Regel: Was nicht fast alle brauchen, wird Plugin.</span></div>
-    <div class="risk"><b>Lizenzfallen</b><span>MuPDF (AGPL) und Poppler (GPL) meiden, wenn der Kern frei lizenzierbar bleiben soll. Slints gebührenfreie Lizenz verlangt einen Hinweis in der App – vor der Festlegung prüfen.</span></div>
+    <div class="risk"><b>Lizenzfallen</b><span>MuPDF (AGPL) und Poppler (GPL) meiden, wenn der Kern frei lizenzierbar bleiben soll. Slints gebührenfreie Lizenz verlangt einen Hinweis in der App und verbietet, Slints API nach außen zu reichen: keine Slint-Typen in der Plugin-API. Lizenztext bei jedem Slint-Update neu prüfen.</span></div>
   </div>
   <h3 style="margin-top:36px">Nächste Schritte</h3>
   <ol class="next">
-    <li>Corpus mit 50–100 frei lizenzierten PDFs füllen: Scans, Formulare, Transparenz, eingebettete und fehlende Schriften, absichtlich kaputte Dateien.</li>
-    <li>Darstellungstreue von hayro gegen PDFium per <code>render-spike diff</code> auf dem Corpus prüfen – danach den Renderer festlegen.</li>
-    <li>Slints Lizenz gegen den aktuellen Text prüfen und die Oberfläche festlegen.</li>
-    <li>Viewer-Kern als eigene Crate: Seitenlayout, Kachel-Cache mit Speicherbudget, Planer mit festem Vorausladefenster.</li>
-    <li>Text mit Positionen und Gliederung lesen – Grundlage für Suche, Markieren und die Gliederungsleiste.</li>
-    <li>Startzeit verkürzen (Fenster sofort, Slint-Renderer messen) und das Nachschärfen nach dem Zoom beschleunigen.</li>
+    <li>Slint-Renderer für die App festlegen: Skia oder FemtoVG.</li>
+    <li>Systemschriften an hayro anbinden, damit nicht eingebettete Schriften (vor allem CJK) erscheinen.</li>
+    <li>Viewer-Kern um die Erkenntnisse aus dem Start- und Zoom-Spike erweitern.</li>
+    <li>Fenster in <code>blatt-app</code>: Öffnen, Scrollen, Zoom, Seitenanzeige, Über-Dialog.</li>
+    <li>Suche, Miniaturen und Gliederungsleiste – damit ist der Viewer 0.1 vollständig.</li>
   </ol>
 </div>
 </section>
