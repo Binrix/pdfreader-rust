@@ -100,6 +100,25 @@ fn fill_and_stroke_text_is_not_duplicated() {
 }
 
 #[test]
+fn text_of_equal_length_over_other_text_is_kept() {
+    let mut b = PdfBuilder::default();
+    let pages = b.reserve();
+    let font = helvetica(&mut b);
+    // The second line is filled and stroked, so all of its texts arrive twice.
+    let content = b.add_stream(
+        "BT /F1 12 Tf 72 700 Td (Total 000) Tj ET BT /F1 12 Tf 72 700 Td (Total 512) Tj ET\n\
+         BT /F1 12 Tf 2 Tr 72 600 Td (_____) Tj ET BT /F1 12 Tf 2 Tr 72 600 Td (12345) Tj ET",
+    );
+    let first = b.add(page(pages, font, content, ""));
+    let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
+    let page = doc.page_text(0).unwrap();
+    for text in ["Total 000", "Total 512", "_____", "12345"] {
+        let count = page.find(&SearchQuery::new(text).unwrap()).len();
+        assert_eq!(count, 1, "{text}");
+    }
+}
+
+#[test]
 fn search_finds_hyphenated_words_across_lines_with_two_rects() {
     let doc = TextDocument::open(sample()).unwrap();
     let matches = doc.find_all(&SearchQuery::new("SILBENTRENNUNG").unwrap());
