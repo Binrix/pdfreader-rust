@@ -151,7 +151,8 @@ impl Thumbs {
 
     /// Plans for a view of `top..bottom` and returns the jobs, most urgent first.
     ///
-    /// Besides the visible thumbnails, one view above and below is prepared.
+    /// Besides the visible thumbnails, one view above and below is prepared,
+    /// as far as the budget allows.
     pub fn plan(&mut self, top: f64, bottom: f64) -> Vec<Job> {
         self.visible = self.pages_in(top, bottom);
         let margin = bottom - top;
@@ -170,6 +171,14 @@ impl Thumbs {
                 break;
             }
         }
+        // More than fits would be evicted, wanted again and rendered without end.
+        let mut bytes = 0;
+        let fitting = wanted.iter().take_while(|&&page| {
+            let (width, height) = self.pixels(page);
+            bytes += width as usize * height as usize * 4;
+            bytes <= self.budget
+        });
+        wanted.truncate(fitting.count().max(self.visible.len()));
         for page in &wanted {
             if let Some(thumb) = self.cache.get_mut(page) {
                 thumb.used = self.clock;
@@ -443,6 +452,20 @@ mod tests {
         }
         assert!(t.picture(0).is_some() && t.picture(1).is_some());
         assert_eq!(t.cache.len(), 2);
+    }
+
+    #[test]
+    fn rendering_ends_when_the_neighbors_exceed_the_budget() {
+        let one = 119 * 168 * 4;
+        let mut t = Thumbs::with_budget(vec![A4; 100], 4 * one);
+        t.set_view(150.0, 1.0);
+        let plan = |t: &mut Thumbs| t.plan(10.0 * ROW, 12.0 * ROW);
+        assert_eq!(pages(&plan(&mut t)), [10, 11, 12, 9]);
+        for _ in 0..4 {
+            let job = plan(&mut t).remove(0);
+            t.finish(&job, render(&job));
+        }
+        assert!(plan(&mut t).is_empty());
     }
 
     #[test]
