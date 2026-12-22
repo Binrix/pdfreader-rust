@@ -15,6 +15,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 5 | Text und Gliederung | Crate `blatt-text`. [spike-text.md](spike-text.md) |
 | 9 | Viewer-Kern angepasst | Planen vor dem Fenster, grobe Seitenstufe, Raster-Threads pro Aufruf. [viewer-kern.md](viewer-kern.md) |
 | 6 | Oberfläche | `blatt-app` öffnet, scrollt und zoomt PDFs in einem Slint-Fenster. Erste Seite scharf nach 0,42 s, Scrollen mit 120 Hz. [oberflaeche.md](oberflaeche.md) |
+| 7 | Suche, Miniaturen, Gliederungsleiste | Suche mit erstem Treffer nach etwa 10 ms, Seitenleiste mit Gliederung und Miniaturen, Pixeltest für jedes gezeichnete Bild. Start und Bildrate unverändert. [suche-seitenleiste.md](suche-seitenleiste.md) |
 
 ## Entschieden: FemtoVG als Slint-Renderer
 
@@ -24,9 +25,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 
 Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
-| # | Schritt | Ergebnis | wartet auf |
-|---|---|---|---|
-| 7 | **Suche, Miniaturen, Gliederungsleiste** | Viewer 0.1 | – |
+Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Text markieren und kopieren, anklickbare Links, Trefferliste, Einzel- und Doppelseite, zuletzt geöffnete Dateien mit Leseposition und Drucken. Als Nächstes steht die Bewertung des tempokritischen Codes an, siehe „Später und nebenbei“.
 
 ## Bearbeiten 0.2
 
@@ -38,6 +37,7 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 
 ## Später und nebenbei
 
+- **Code-Bewertung mit höherem Denkaufwand** (als Nächstes): Den Code prüfen, der über das Tempo entscheidet: Planer und Kachel-Cache in `blatt-view`, `blatt-render-hayro`, das Zeichnen in `blatt-app` (`app`, `tiles`, `backlog`) sowie Miniaturen und Suche. Bekannt ist, dass tausende Treffer bei 33 % Zoom die Bildrate auf 112 drücken, mit einzelnen Bildern von 35 ms. Gefragt sind Vorschläge zu Optimierungen, Lesbarkeit und Best Practices. Tempo-Vorschläge werden mit Messungen belegt, umgesetzt wird erst nach Auswahl. Danach nach jedem Schritt wiederholen, der solchen Code ändert.
 - **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Die Lizenzliste der Abhängigkeiten ist Pflicht vor einer Veröffentlichung. Siehe [oberflaeche.md](oberflaeche.md).
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften.
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
