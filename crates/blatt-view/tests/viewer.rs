@@ -322,29 +322,143 @@ fn zoom_keeps_the_point_under_the_anchor() {
     assert!((after.y - before.y).abs() <= 0.5 / 1.5);
 }
 
-#[test]
-fn finer_stand_ins_are_drawn_on_top() {
-    let mut e = Env::new(2, config());
-    for (zoom, vp) in [
-        (0.5, Rect::new(0.0, 0.0, 200.0, 400.0)),
-        (2.0, Rect::new(0.0, 0.0, 300.0, 400.0)),
-    ] {
+/// Returns an environment showing `vp` at zoom 1, with the tiles of other zooms in the cache.
+///
+/// Each of `levels` is a zoom and the viewport its tiles were rendered for, without prefetch.
+fn zoomed_from(doc: Vec<Size>, levels: &[(f32, Rect)], vp: Rect) -> Env {
+    let config = Config {
+        prefetch: 0.0,
+        ..config()
+    };
+    let mut e = Env::with_pages(doc, config);
+    for &(zoom, vp) in levels {
         e.viewer.set_zoom(zoom, Point::default());
         let plan = e.viewer.set_viewport(vp);
         e.run(&plan);
     }
     e.viewer.set_zoom(1.0, Point::default());
-    let vp = Rect::new(0.0, 0.0, 120.0, 160.0);
     let plan = e.viewer.set_viewport(vp);
     assert!(!plan.jobs.is_empty());
+    e
+}
 
+/// Zoom levels of the tiles of a frame, in drawing order.
+fn levels(frame: &Frame<Vec<u8>>) -> Vec<f32> {
+    let mut scales: Vec<f32> = frame.tiles.iter().map(|d| d.tile.scale).collect();
+    scales.dedup();
+    scales
+}
+
+/// Asserts that the center of every pixel that shows a page is inside a tile.
+fn assert_no_holes(frame: &Frame<Vec<u8>>, vp: Rect) {
+    for y in 0..vp.height as u32 {
+        for x in 0..vp.width as u32 {
+            let (x, y) = (vp.x + f64::from(x) + 0.5, vp.y + f64::from(y) + 0.5);
+            let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+            // Stand-ins are meant to be rounded outwards.
+            let outwards = |r: Rect| {
+                let (left, top) = (r.x.floor(), r.y.floor());
+                Rect::new(left, top, r.right().ceil() - left, r.bottom().ceil() - top)
+            };
+            assert!(
+                !frame.pages.iter().any(|p| inside(p.rect))
+                    || frame.tiles.iter().any(|d| inside(outwards(d.dst))),
+                "hole at ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_best_level_is_drawn_if_it_fills_the_gap() {
+    let vp = Rect::new(0.0, 0.0, 120.0, 160.0);
+    let mut e = zoomed_from(
+        vec![PAGE; 2],
+        &[
+            (0.5, Rect::new(0.0, 0.0, 200.0, 400.0)),
+            (3.0, Rect::new(0.0, 0.0, 400.0, 500.0)),
+            (2.0, Rect::new(0.0, 0.0, 300.0, 400.0)),
+        ],
+        vp,
+    );
     let frame = e.viewer.frame();
-    let scales: Vec<f32> = frame.tiles.iter().map(|d| d.tile.scale).collect();
-    let coarse = scales.iter().filter(|&&s| s == 0.5).count();
-    assert!(coarse > 0 && coarse < scales.len());
-    assert!(scales[..coarse].iter().all(|&s| s == 0.5));
-    assert!(scales[coarse..].iter().all(|&s| s == 2.0));
-    assert_eq!(tile_area(&frame, vp, Some(2.0)), page_area(&frame, vp));
+    assert_eq!(levels(&frame), [2.0]);
+    assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+
+    // What is hidden does not have to stay.
+    e.viewer.set_budget(1);
+    let frame = e.viewer.frame();
+    assert_eq!(levels(&frame), [2.0]);
+    assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+    e.viewer.set_zoom(0.5, Point::default());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 160.0));
+    assert!(
+        !plan.jobs.is_empty(),
+        "the old tiles of this level are gone"
+    );
+}
+
+#[test]
+fn worse_levels_fill_what_the_best_one_leaves_open() {
+    let vp = Rect::new(0.0, 0.0, 120.0, 160.0);
+    let mut e = zoomed_from(
+        vec![PAGE; 2],
+        &[
+            (0.25, Rect::new(0.0, 0.0, 200.0, 400.0)),
+            (0.5, Rect::new(0.0, 0.0, 200.0, 400.0)),
+            // The first 96 of 100 x 140 points.
+            (2.0, Rect::new(0.0, 0.0, 150.0, 150.0)),
+        ],
+        vp,
+    );
+    let frame = e.viewer.frame();
+    // Better levels on top, and nothing below the first one that fills the rest.
+    assert_eq!(levels(&frame), [0.5, 2.0]);
+    assert_eq!(tile_area(&frame, vp, Some(2.0)), 96.0 * 96.0);
+    // Every gap decides for itself: the first tile needs no second level.
+    assert_eq!(
+        tile_area(&frame, vp, Some(0.5)),
+        page_area(&frame, vp) - 64.0 * 64.0
+    );
+    assert_no_holes(&frame, vp);
+}
+
+#[test]
+fn a_small_hole_in_the_best_level_is_noticed() {
+    let everything = Rect::new(0.0, 0.0, 300.0, 400.0);
+    // Two columns of pixels of the missing tile below are in view, less area than the
+    // rounding at page edges may cost.
+    let vp = Rect::new(10.0, 10.0, 34.0, 64.0);
+    let mut e = zoomed_from(vec![PAGE], &[(0.5, everything)], vp);
+    e.viewer.set_zoom(2.0, Point::default());
+    let plan = e.viewer.set_viewport(everything);
+    let hole = |job: &&Job| (job.request.col, job.request.row) == (1, 0);
+    assert_eq!(plan.jobs.iter().filter(hole).count(), 1);
+    for job in plan.jobs.iter().filter(|job| !hole(job)) {
+        let outcome = e.render(job);
+        e.viewer.finish(job, outcome);
+    }
+    e.viewer.set_zoom(1.0, Point::default());
+    e.viewer.set_viewport(vp);
+    let frame = e.viewer.frame();
+    assert_eq!(levels(&frame), [0.5, 2.0]);
+    assert_no_holes(&frame, vp);
+}
+
+#[test]
+fn stand_ins_reach_the_edge_of_pages_whose_size_was_rounded_up() {
+    // 100.3 x 140.7 pixels become 101 x 141 at zoom 1, and at zoom 2 the page ends at 100.5.
+    let page = Size {
+        width: 100.3,
+        height: 140.7,
+    };
+    let vp = Rect::new(0.0, 0.0, 121.0, 161.0);
+    let everything = Rect::new(0.0, 0.0, 400.0, 500.0);
+    let mut e = zoomed_from(vec![page], &[(0.5, everything), (2.0, everything)], vp);
+    let frame = e.viewer.frame();
+    assert_eq!(levels(&frame), [2.0], "the missing half pixel is no gap");
+    assert!(tile_area(&frame, vp, None) < page_area(&frame, vp));
+    assert_no_holes(&frame, vp);
 }
 
 #[test]

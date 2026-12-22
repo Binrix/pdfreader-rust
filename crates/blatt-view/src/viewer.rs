@@ -123,6 +123,9 @@ pub struct Drawable<P> {
     /// Source area in the tile's pixels.
     pub src: Rect,
     /// Target area in document device pixels.
+    ///
+    /// A stand-in can end less than a pixel before the right or lower edge of
+    /// its page; round it outwards.
     pub dst: Rect,
     /// `false` for a stand-in from another scale, which the GUI may filter smoothly.
     pub sharp: bool,
@@ -431,11 +434,8 @@ impl<P> Viewer<P> {
         }
         let mut fallback = cover.drawables;
         // Worst first, so better stand-ins end up on top where they overlap.
-        fallback.sort_by(|(a, da), (b, db)| {
-            b.0.cmp(&a.0)
-                .then(b.1.total_cmp(&a.1))
-                .then(da.tile.id.cmp(&db.tile.id))
-        });
+        fallback
+            .sort_by(|(a, da), (b, db)| cover::compare(*b, *a).then(da.tile.id.cmp(&db.tile.id)));
         let tiles = fallback.into_iter().map(|(_, d)| d).chain(sharp).collect();
         Frame {
             pages,
