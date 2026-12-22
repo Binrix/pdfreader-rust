@@ -15,13 +15,19 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Öffnen | Kommandozeile, Strg+O, Schaltfläche, Menü, Datei ins Fenster ziehen |
 | Scrollen | Mausrad, Scrollbalken, Pfeiltasten, Bild auf/ab, Leertaste (Umschalt: zurück), Pos1/Ende |
 | Seite wechseln | Pfeil links/rechts, solange die Seite in die Breite passt |
-| Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl, Enter; Esc bricht ab |
+| Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl oder Seitenname („iv“), Enter; Esc bricht ab |
+| Suchen | Strg+F, Schaltfläche, Menü; Esc schließt |
+| Nächster, vorheriger Treffer | F3 oder Enter im Suchfeld; mit Umschalt rückwärts |
+| Seitenleiste ein- und ausblenden | F4, Schaltfläche, Menü |
+| In der Gliederung | Pfeil hoch/runter, Pos1/Ende wählen; Pfeil rechts/links klappt auf und zu; Enter oder Leertaste springt |
+| In den Miniaturen | Pfeiltasten, Pos1/Ende |
+| Breite der Seitenleiste | am Rand ziehen; dort angewählt Pfeil links/rechts |
 | Zoomen | Strg+Rad am Mauszeiger, Strg+Plus/Minus, Schaltflächen; feste Stufen von 10 bis 1600 % |
 | Tatsächliche Größe | Strg+0 oder Klick auf die Prozentzahl |
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise.
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
@@ -44,7 +50,7 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 - **Threads**: Der UI-Thread liest und rendert nichts. Es laufen ein Viertel so viele Render-Threads wie logische Kerne, mindestens 2 und höchstens 4, hier 3. Jeder hat ein eigenes geöffnetes Dokument auf denselben Daten und `with_raster_threads_by_priority(4, 2)`.
 - **Bilder und Positionen** liegen in getrennten Modellen. Slint lädt eine Textur neu hoch, sobald das Bild eines Elements gesetzt wird. So kostet Verschieben nichts.
 - **Absturz in hayro**: Ein Render-Thread öffnet sein Dokument neu, die übrigen Seiten bleiben benutzbar.
-- **Platz für später**: `main.slint` nennt die Stellen für Suchleiste und Seitenleiste. Attrappen gibt es nicht.
+- **Suche und Seitenleiste** kamen in Schritt 7 dazu, siehe [suche-seitenleiste.md](suche-seitenleiste.md).
 
 `blatt-view` blieb unverändert. `blatt-render-hayro` unterscheidet neu `PasswordRequired` und `UnsupportedEncryption` von defekten Dateien.
 
@@ -128,7 +134,7 @@ Geprüft mit einem Wegwerfprogramm, das jedes gezeichnete Bild aus der GPU liest
 | Falsche Bilder beim Scrollen | 181 von 1830 | 0 von 5207 |
 | Falsche Bilder beim Scrollen und Zoomen | nicht gemessen | 0 von 918 |
 
-Die Messungen mit `--bench` zeigen solche Fehler nicht: Sie prüfen, was der Viewer-Kern liefert, nicht die Pixel auf dem Bildschirm. Einen automatischen Test dafür gibt es noch nicht.
+Die Messungen mit `--bench` zeigen solche Fehler nicht: Sie prüfen, was der Viewer-Kern liefert, nicht die Pixel auf dem Bildschirm. Das übernimmt inzwischen ein eigener Test, siehe [suche-seitenleiste.md](suche-seitenleiste.md#pixeltest).
 
 ## Geprüft
 
