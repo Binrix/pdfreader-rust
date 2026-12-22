@@ -1,0 +1,196 @@
+import { AboutSlint } from "std-widgets.slint";
+import { Theme, Modal } from "theme.slint";
+import { IconButton, TextButton } from "controls.slint";
+
+// Shown while no document is open.
+export component StartView inherits Rectangle {
+    // Name of the document being opened, if any.
+    in property <string> loading;
+    callback open;
+
+    background: Theme.desk;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 18px;
+        if root.loading == "": Text {
+            text: @tr("Open a PDF or drop one here");
+            color: Theme.ink;
+            font-size: 20px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        if root.loading == "": HorizontalLayout {
+            alignment: center;
+            TextButton {
+                primary: true;
+                text: @tr("Open…");
+                label: @tr("Open a PDF");
+                clicked => { root.open(); }
+            }
+        }
+        if root.loading != "": Text {
+            text: @tr("Opening {} …", root.loading);
+            color: Theme.mute;
+            font-size: Theme.text;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// A message above the document that stays until it is dismissed.
+export component Banner inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    callback dismiss;
+
+    height: layout.preferred-height;
+    background: Theme.card;
+
+    layout := HorizontalLayout {
+        padding: 8px;
+        padding-left: 18px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.title + " " + root.text;
+            accessible-live-region: assertive;
+            Text {
+                text: root.title;
+                color: Theme.ink;
+                font-size: Theme.text;
+                font-weight: 600;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: root.text;
+                color: Theme.mute;
+                font-size: Theme.small;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Dismiss message");
+                icon: "M6 6l12 12M18 6L6 18";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+    Rectangle {
+        x: 0px;
+        width: 4px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+// Covers the view while a file is dragged over the window.
+export component DropHint inherits Rectangle {
+    background: Theme.desk.with-alpha(0.85);
+    Rectangle {
+        x: 16px;
+        y: 16px;
+        width: parent.width - 32px;
+        height: parent.height - 32px;
+        border-radius: 14px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    Text {
+        text: @tr("Drop to open");
+        color: Theme.ink;
+        font-size: 20px;
+        font-weight: 600;
+    }
+}
+
+export component AboutDialog inherits Rectangle {
+    in property <string> version;
+    callback close;
+
+    // Everything else is switched off by `Modal`, so Tab stays on this button.
+    init => { close-scope.focus(); }
+
+    background: #00000073;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(400px, parent.width - 32px);
+        height: content.preferred-height;
+        border-radius: 14px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.line;
+        accessible-role: region;
+        accessible-label: @tr("About Blatt");
+
+        // Clicks on the card must not close the dialog.
+        TouchArea { }
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text {
+                text: @tr("Blatt {}", root.version);
+                color: Theme.ink;
+                font-size: 20px;
+                font-weight: 600;
+            }
+            Text {
+                text: @tr("A fast, simple PDF reader. Free software under the MIT or Apache 2.0 license.");
+                color: Theme.ink;
+                font-size: Theme.text;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("The user interface is made with Slint, used under the Slint Royalty-free License 2.0.");
+                color: Theme.mute;
+                font-size: Theme.small;
+                wrap: word-wrap;
+            }
+            AboutSlint {
+                preferred-height: self.min-height;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Rectangle {
+                    width: 92px;
+                    height: 40px;
+                    border-radius: 9px;
+                    background: Theme.ink;
+                    accessible-role: button;
+                    accessible-label: @tr("Close");
+                    accessible-action-default => { root.close(); }
+                    close-scope := FocusScope {
+                        key-pressed(event) => {
+                            if event.text == " " || event.text == Key.Return || event.text == Key.Escape {
+                                root.close();
+                            }
+                            // Shortcuts of the window behind must not get through.
+                            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+                        }
+                    }
+                    TouchArea { clicked => { root.close(); } }
+                    Text {
+                        text: @tr("Close");
+                        color: Theme.card;
+                        font-size: Theme.text;
+                        font-weight: 500;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}

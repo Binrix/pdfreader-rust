@@ -17,6 +17,7 @@ blatt-render = { path = "crates/blatt-render" }
 blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
 blatt-render-hayro = { path = "crates/blatt-render-hayro" }
 blatt-api = { path = "crates/blatt-api" }
+blatt-view = { path = "crates/blatt-view" }
 hayro = "0.10.0"
 # Same version hayro uses; text extraction needs the interpreter, not the rasterizer.
 hayro-interpret = "0.10.0"

@@ -1,0 +1,21 @@
+import { Palette } from "std-widgets.slint";
+
+// Colors of the prototype in docs/konzept.html.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> ink: dark ? #ececee : #0c0c0d;
+    out property <color> mute: dark ? #9da0a8 : #575a62;
+    out property <color> card: dark ? #1c1d21 : #ffffff;
+    out property <color> chrome: dark ? #18191c : #f7f7f8;
+    out property <color> line: dark ? #2d2f35 : #d3d5d9;
+    out property <color> soft: dark ? #26282d : #ecedef;
+    out property <color> desk: dark ? #0e0f11 : #d9dade;
+    out property <color> accent: #ff4f00;
+    out property <length> text: 14px;
+    out property <length> small: 13px;
+}
+
+// Turns off everything behind a dialog, for the mouse as well as for Tab.
+export global Modal {
+    in-out property <bool> open: false;
+}

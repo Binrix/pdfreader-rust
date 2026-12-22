@@ -1,0 +1,246 @@
+import { Theme, Modal } from "theme.slint";
+
+component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    Rectangle {
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-radius: 11px;
+        border-width: root.shown ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+}
+
+// What all buttons share: click, keyboard, focus and accessibility.
+component ButtonBase inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    in property <bool> checkable: false;
+    out property <bool> usable: root.enabled && !Modal.open;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+
+    border-radius: 9px;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.usable;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if root.usable { root.clicked(); }
+    }
+
+    forward-focus: scope;
+    // Not on click: the document keeps the focus, so its keys go on working.
+    scope := FocusScope {
+        enabled: root.usable;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) && !event.modifiers.control {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.usable;
+        clicked => { root.clicked(); }
+    }
+    @children
+    FocusRing { shown: scope.has-focus; }
+}
+
+export component IconButton inherits ButtonBase {
+    // SVG path data in a 24 by 24 box.
+    in property <string> icon;
+    // Shown on hover next to the label.
+    in property <string> shortcut;
+
+    width: 40px;
+    height: 40px;
+    background: root.checked ? Theme.ink : root.hovered ? Theme.soft : transparent;
+    opacity: root.enabled ? 1 : 0.35;
+
+    Path {
+        width: 20px;
+        height: 20px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        stroke: root.checked ? Theme.card : Theme.ink;
+        stroke-width: 1.4px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        accessible-role: none;
+    }
+    Tooltip {
+        text: @markdown("\{root.shortcut == "" ? root.label : root.label + " (" + root.shortcut + ")"}");
+    }
+}
+
+export component TextButton inherits ButtonBase {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> flat: false;
+
+    height: root.flat ? 34px : 40px;
+    min-width: layout.min-width;
+    background: root.primary ? Theme.ink : root.hovered ? Theme.soft : root.flat ? transparent : Theme.card;
+    border-width: root.primary || root.flat ? 0px : 1px;
+    border-color: Theme.line;
+    opacity: root.enabled ? 1 : 0.35;
+
+    layout := HorizontalLayout {
+        padding-left: root.flat ? 8px : 16px;
+        padding-right: root.flat ? 8px : 16px;
+        Text {
+            text: root.text;
+            color: root.primary ? Theme.card : Theme.ink;
+            font-size: Theme.text;
+            font-weight: root.flat ? 400 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// The page number; typing one and pressing Enter goes there.
+export component PageField inherits Rectangle {
+    in property <int> page;
+    in property <int> count;
+    in property <bool> enabled: true;
+    property <bool> usable: root.enabled && !Modal.open;
+    callback go-to(text: string);
+    // The user is done with the field, with or without a new page.
+    callback left;
+
+    width: 52px;
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card;
+    opacity: root.enabled ? 1 : 0.35;
+
+    accessible-role: text-input;
+    accessible-label: @tr("Page number");
+    accessible-description: @tr("of {}", root.count);
+    accessible-value: input.text;
+    accessible-enabled: root.usable;
+    accessible-action-set-value(value) => {
+        input.text = value;
+        root.go-to(value);
+    }
+
+    // Typing breaks a binding on the text, so the field is filled by hand.
+    function refill() { input.text = root.enabled ? root.page : ""; }
+    changed page => { if !input.has-focus { root.refill(); } }
+    changed enabled => { root.refill(); }
+    init => { root.refill(); }
+
+    public function edit() {
+        input.focus();
+        input.select-all();
+    }
+
+    forward-focus: input;
+    input := TextInput {
+        x: 4px;
+        width: parent.width - 8px;
+        height: parent.height;
+        enabled: root.usable;
+        single-line: true;
+        input-type: number;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: Theme.text;
+        color: Theme.ink;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: white;
+        accessible-role: none;
+        accepted => {
+            root.go-to(self.text);
+            root.left();
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.left();
+                return accept;
+            }
+            reject
+        }
+        changed has-focus => {
+            if self.has-focus { self.select-all(); } else { root.refill(); }
+        }
+    }
+    FocusRing { shown: input.has-focus; }
+}
+
+export component ScrollBar inherits Rectangle {
+    in property <bool> vertical: true;
+    // Where the visible part starts, 0 to 1.
+    in property <float> position;
+    // Share of the document that is visible; 1 hides the bar.
+    in property <float> visible-share: 1;
+    in property <string> label;
+    callback scroll-to(position: float);
+
+    property <length> track: root.vertical ? root.height : root.width;
+    property <length> thumb: max(36px, root.track * root.visible-share);
+    property <length> room: max(1px, root.track - root.thumb);
+    // Distance from the thumb's start to where it was grabbed.
+    property <length> grip;
+    property <bool> active: touch.has-hover || touch.pressed;
+
+    visible: root.visible-share < 1;
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-enabled: !Modal.open;
+    accessible-orientation: root.vertical ? Orientation.vertical : Orientation.horizontal;
+    accessible-value: round(root.position * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.scroll-to(root.position + 0.01); }
+    accessible-action-decrement => { root.scroll-to(root.position - 0.01); }
+    accessible-action-set-value(value) => {
+        if value.is-float() { root.scroll-to(value.to-float() / 100); }
+    }
+
+    Rectangle {
+        property <length> thickness: root.active ? 8px : 5px;
+        property <length> start: root.position * root.room;
+        x: root.vertical ? parent.width - self.width - 3px : self.start;
+        y: root.vertical ? self.start : parent.height - self.height - 3px;
+        width: root.vertical ? self.thickness : root.thumb;
+        height: root.vertical ? root.thumb : self.thickness;
+        border-radius: self.thickness / 2;
+        // Has to stand out from the desk as well as from white pages, in both themes.
+        background: root.active ? #6b6f78 : #8b8f98;
+        animate thickness { duration: 120ms; }
+    }
+    touch := TouchArea {
+        enabled: !Modal.open;
+        property <length> pointer: root.vertical ? self.mouse-y : self.mouse-x;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.grip = self.pointer - root.position * root.room;
+                // Beside the thumb: bring its middle here, then go on as if it had been grabbed.
+                if root.grip < 0px || root.grip > root.thumb {
+                    root.grip = root.thumb / 2;
+                    root.scroll-to((self.pointer - root.grip) / root.room);
+                }
+            }
+        }
+        moved => {
+            if self.pressed { root.scroll-to((self.pointer - root.grip) / root.room); }
+        }
+    }
+}

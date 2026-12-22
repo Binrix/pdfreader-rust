@@ -1,0 +1,714 @@
+//! The application on the UI thread: connects window, viewer core and render threads.
+//!
+//! Nothing here waits. Files are read, opened and rendered by the threads in
+//! [`document`](crate::document); their results arrive through an inbox.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use blatt_view::{Config, Point, Rect, Viewer};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+use slint::{ComponentHandle, Model, ModelRc, RenderingState, Timer, TimerMode, VecModel};
+
+use crate::backlog::{Backlog, PIXELS_PER_FRAME};
+use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
+use crate::keys::Command;
+use crate::scroll::{self, Bar, Scroller};
+use crate::settings::Settings;
+use crate::tiles::TileList;
+use crate::zoom::{self, View, WheelZoom, ZoomMode};
+use crate::{Area, MainWindow};
+
+/// Slint reports 60 pixels per wheel notch; browsers scroll by about 100.
+const WHEEL_FACTOR: f32 = 100.0 / 60.0;
+/// Wheel movements from this size on are notches and get eased. Smaller ones
+/// come from touchpads, which move smoothly by themselves.
+const NOTCH: f32 = 30.0;
+/// Distance per arrow key in logical pixels.
+const LINE: f64 = 60.0;
+/// Share of the view that a page key moves by; the rest helps to find the line again.
+const SCREEN: f64 = 0.9;
+/// Farthest the view may move from the origin of the tile positions, in
+/// pixels, so that positions stay exact in the 32-bit floats of the GUI.
+const MAX_DISTANCE: f64 = 100_000.0;
+/// Interval of the animation timer, twice per frame at 120 Hz.
+const TICK: Duration = Duration::from_millis(4);
+
+/// Everything the UI thread knows.
+pub struct App {
+    ui: slint::Weak<MainWindow>,
+    outbox: Outbox,
+    inbox: Inbox,
+    /// Number of the latest opening; results of earlier ones are outdated.
+    latest: u64,
+    /// The open document and the number of its opening.
+    document: Option<(u64, Opened)>,
+    /// Finished jobs of the open document.
+    backlog: Backlog,
+    zoom: ZoomMode,
+    view: View,
+    scroller: Scroller,
+    wheel_zoom: WheelZoom,
+    tiles: TileList,
+    pages: Rc<VecModel<Area>>,
+    /// Document position that tile and page positions in the GUI refer to.
+    origin: Point,
+    settings: Settings,
+    animation: Timer,
+    last_step: Instant,
+    /// Whether the renderer announces its frames; without OpenGL it does not.
+    frames_announced: bool,
+    choosing_file: bool,
+    #[cfg(feature = "bench")]
+    pub bench: Option<crate::bench::Bench>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the application, if there is one and it is not busy.
+///
+/// Slint may draw, and thereby call back, from inside a call that already
+/// holds the application.
+pub fn with_app(f: impl FnOnce(&mut App)) {
+    APP.with(|app| {
+        if let Ok(mut app) = app.try_borrow_mut()
+            && let Some(app) = app.as_mut()
+        {
+            f(app);
+        }
+    });
+}
+
+/// Asks the UI thread to look into its inbox; callable from any thread.
+pub fn wake() {
+    // Fails only when the event loop has ended, and then nobody needs the results.
+    let _ = slint::invoke_from_event_loop(|| with_app(App::receive));
+}
+
+/// Describes a document view of the given size in device pixels.
+pub fn view(width: f64, height: f64, scale: f32) -> View {
+    let gap = f64::from(Config::default().page_gap * scale).round();
+    View {
+        width,
+        height,
+        scale,
+        gap,
+    }
+}
+
+/// Creates the window, connects it and stores the application for [`with_app`].
+///
+/// `loading` names a document that is already being opened, with number 0.
+///
+/// # Errors
+///
+/// Returns an error if there is no way to show a window.
+pub fn create(
+    settings: Settings,
+    outbox: Outbox,
+    inbox: Inbox,
+    loading: Option<&Path>,
+) -> Result<MainWindow, slint::PlatformError> {
+    let ui = MainWindow::new()?;
+    let window = ui.window();
+    let (width, height) = settings.window;
+    window.set_size(slint::LogicalSize::new(width, height));
+    window.set_maximized(settings.maximized);
+
+    let tiles = TileList::new();
+    let pages = Rc::new(VecModel::default());
+    ui.set_tiles(tiles.images());
+    ui.set_tile_areas(tiles.areas());
+    ui.set_pages(ModelRc::from(pages.clone()));
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    if let Some(path) = loading {
+        ui.set_loading(document::display_name(path).into());
+    }
+
+    connect(&ui);
+    let frames_announced = window
+        .set_rendering_notifier(|state, _| match state {
+            RenderingState::BeforeRendering => with_app(App::before_frame),
+            #[cfg(feature = "bench")]
+            RenderingState::AfterRendering => with_app(App::after_frame),
+            _ => {}
+        })
+        .is_ok();
+
+    let app = App {
+        ui: ui.as_weak(),
+        outbox,
+        inbox,
+        latest: 0,
+        document: None,
+        backlog: Backlog::default(),
+        zoom: settings.zoom,
+        view: view(settings.view.0, settings.view.1, settings.device_scale),
+        scroller: Scroller::default(),
+        wheel_zoom: WheelZoom::default(),
+        tiles,
+        pages,
+        origin: Point::default(),
+        settings,
+        animation: Timer::default(),
+        last_step: Instant::now(),
+        frames_announced,
+        choosing_file: false,
+        #[cfg(feature = "bench")]
+        bench: None,
+    };
+    app.inbox.start();
+    APP.with(|slot| *slot.borrow_mut() = Some(app));
+    Ok(ui)
+}
+
+fn connect(ui: &MainWindow) {
+    ui.on_open(|| with_app(App::choose_file));
+    ui.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+    ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
+    ui.on_go_to(|text| with_app(|app| app.go_to(&text)));
+    ui.on_zoom_in(|| with_app(|app| app.run(Command::ZoomIn)));
+    ui.on_zoom_out(|| with_app(|app| app.run(Command::ZoomOut)));
+    ui.on_actual_size(|| with_app(|app| app.run(Command::ActualSize)));
+    ui.on_fit_width(|| with_app(|app| app.run(Command::FitWidth)));
+    ui.on_fit_page(|| with_app(|app| app.run(Command::FitPage)));
+    ui.on_view_changed(|| with_app(App::view_changed));
+    ui.on_wheel(|dx, dy, x, y, ctrl, shift| {
+        with_app(|app| app.wheel((dx, dy), (x, y), ctrl, shift));
+    });
+    ui.on_scroll_to_x(|position| with_app(|app| app.scroll_bar(Some(position), None)));
+    ui.on_scroll_to_y(|position| with_app(|app| app.scroll_bar(None, Some(position))));
+    let weak = ui.as_weak();
+    ui.on_key(move |text, ctrl, shift, alt| {
+        let Some(command) = Command::from_key(&text, ctrl, shift, alt) else {
+            return false;
+        };
+        match (command, weak.upgrade()) {
+            // Moves the focus, which calls back into Slint and has no use for the application.
+            (Command::EnterPage, Some(ui)) => ui.invoke_edit_page(),
+            _ => with_app(|app| app.run(command)),
+        }
+        true
+    });
+
+    // Slint 1.19 offers no file drop on Windows, but the window library below it does.
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        let hovering = match event {
+            WindowEvent::HoveredFile(_) => true,
+            WindowEvent::HoveredFileCancelled => false,
+            WindowEvent::DroppedFile(path) => {
+                with_app(|app| app.open(path.clone()));
+                false
+            }
+            _ => return EventResult::Propagate,
+        };
+        if let Some(ui) = weak.upgrade() {
+            ui.set_dragging_file(hovering);
+        }
+        EventResult::Propagate
+    });
+}
+
+impl App {
+    /// Starts opening a file; the current document stays until the new one is there.
+    pub fn open(&mut self, path: PathBuf) {
+        self.latest += 1;
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_loading(document::display_name(&path).into());
+        }
+        self.show_error("", "");
+        let expected = ExpectedView {
+            view: self.view,
+            zoom: self.zoom,
+        };
+        document::open(path, self.latest, expected, self.outbox.clone());
+    }
+
+    fn choose_file(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.choosing_file {
+            return;
+        }
+        self.choosing_file = true;
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_parent(&ui.window().window_handle())
+            .set_title("Open PDF")
+            .add_filter("PDF documents", &["pdf"])
+            .add_filter("All files", &["*"])
+            .pick_file();
+        // The dialog runs on a thread of its own, so the window behind it stays alive.
+        let waiting = slint::spawn_local(async {
+            let file = dialog.await;
+            with_app(|app| {
+                app.choosing_file = false;
+                if let Some(file) = file {
+                    app.open(file.path().to_owned());
+                }
+            });
+        });
+        if waiting.is_err() {
+            self.choosing_file = false;
+        }
+    }
+
+    /// Takes in what the background threads have finished.
+    ///
+    /// Tiles wait for the next frame if there is one to wait for.
+    pub fn receive(&mut self) {
+        for message in self.inbox.take() {
+            match message {
+                Message::Opened {
+                    generation,
+                    document,
+                } if generation == self.latest => {
+                    self.opened(generation, *document);
+                }
+                Message::Failed {
+                    generation,
+                    name,
+                    error,
+                } if generation == self.latest => {
+                    if let Some(ui) = self.ui.upgrade() {
+                        ui.set_loading("".into());
+                    }
+                    self.show_error(&format!("Cannot open “{name}”"), &error.to_string());
+                }
+                Message::Rendered {
+                    generation,
+                    job,
+                    outcome,
+                } => {
+                    if self
+                        .document
+                        .as_ref()
+                        .is_some_and(|(g, _)| *g == generation)
+                    {
+                        self.backlog.push(job, outcome);
+                    }
+                }
+                Message::Opened { .. } | Message::Failed { .. } => {}
+            }
+        }
+        if !self.frames_announced {
+            // The software renderer uploads nothing.
+            self.finish_jobs(u64::MAX);
+        } else if !self.backlog.is_empty() {
+            self.redraw();
+        }
+    }
+
+    /// Hands finished jobs to the viewer core, up to `budget` pixels of visible tiles.
+    fn finish_jobs(&mut self, mut budget: u64) {
+        let Some((_, document)) = &mut self.document else {
+            return;
+        };
+        let mut changed = false;
+        while let Some((job, outcome)) = self.backlog.pop(&mut budget) {
+            changed |= document.viewer.finish(&job, outcome);
+            document.queue.complete(&job);
+        }
+        if changed {
+            self.show();
+        }
+    }
+
+    fn opened(&mut self, generation: u64, document: Opened) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_document_name(document.name.as_str().into());
+        ui.set_page_count(document.viewer.layout().pages().len() as i32);
+        ui.set_has_document(true);
+        ui.set_loading("".into());
+        self.scroller = Scroller::default();
+        self.tiles.clear();
+        self.backlog.clear();
+        if let Some(old) = self.document.replace((generation, document)) {
+            // Freeing some hundred megabytes of tiles takes longer than a frame.
+            std::thread::spawn(move || drop(old));
+        }
+        // The window may have changed since the document was asked for.
+        self.fit_view();
+        self.show();
+    }
+
+    fn show_error(&self, title: &str, text: &str) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_error_title(title.into());
+            ui.set_error_text(text.into());
+        }
+    }
+
+    /// Carries out a command from keyboard, menu or toolbar.
+    pub fn run(&mut self, command: Command) {
+        if command == Command::Open {
+            return self.choose_file();
+        }
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let viewer = &document.viewer;
+        let (layout, viewport) = (viewer.layout(), viewer.viewport());
+        let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        let paged = self.zoom == ZoomMode::FitPage && scroll::page_fits(layout, viewport, page);
+        let line = LINE * f64::from(self.view.scale);
+        let screen = viewport.height * SCREEN;
+        let sideways = layout.width() > viewport.width;
+        match command {
+            Command::Open | Command::EnterPage => {}
+            Command::ZoomIn => self.set_zoom(zoom::step(viewer.zoom(), 1), None),
+            Command::ZoomOut => self.set_zoom(zoom::step(viewer.zoom(), -1), None),
+            Command::ActualSize => self.set_zoom(ZoomMode::Percent(100), None),
+            Command::FitWidth => self.set_zoom(ZoomMode::FitWidth, None),
+            Command::FitPage => self.set_zoom(ZoomMode::FitPage, None),
+            Command::LineUp => self.scroll_by(0.0, -line, true),
+            Command::LineDown => self.scroll_by(0.0, line, true),
+            Command::LineLeft if sideways => self.scroll_by(-line, 0.0, true),
+            Command::LineRight if sideways => self.scroll_by(line, 0.0, true),
+            Command::LineLeft => self.go_to_page(page.saturating_sub(1)),
+            Command::LineRight => self.go_to_page(page + 1),
+            Command::ScreenUp if paged => self.go_to_page(page.saturating_sub(1)),
+            Command::ScreenDown if paged => self.go_to_page(page + 1),
+            Command::ScreenUp => self.scroll_by(0.0, -screen, true),
+            Command::ScreenDown => self.scroll_by(0.0, screen, true),
+            Command::Start => self.scroll_by(0.0, f64::MIN / 2.0, false),
+            Command::End => self.scroll_by(0.0, f64::MAX / 2.0, false),
+        }
+    }
+
+    /// Goes to the page the user typed; anything but a number changes nothing.
+    pub fn go_to(&mut self, text: &str) {
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let count = document.viewer.layout().pages().len() as u32;
+        // A number too large for the type is still a page past the end.
+        let digits = text.trim();
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return;
+        }
+        let number = digits.parse::<u32>().unwrap_or(u32::MAX);
+        self.go_to_page(number.clamp(1, count) - 1);
+    }
+
+    fn go_to_page(&mut self, page: u32) {
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let viewer = &document.viewer;
+        if page as usize >= viewer.layout().pages().len() {
+            return;
+        }
+        let moved = self
+            .scroller
+            .go_to_page(viewer.layout(), viewer.viewport(), page);
+        self.move_to(moved);
+    }
+
+    fn wheel(&mut self, delta: (f32, f32), at: (f32, f32), ctrl: bool, shift: bool) {
+        let scale = self.view.scale;
+        if ctrl {
+            let steps = self.wheel_zoom.add(delta.1);
+            if steps != 0
+                && let Some((_, document)) = &self.document
+            {
+                let mode = zoom::step(document.viewer.zoom(), steps);
+                let anchor = Point::new(f64::from(at.0 * scale), f64::from(at.1 * scale));
+                self.set_zoom(mode, Some(anchor));
+            }
+            return;
+        }
+        let (dx, dy) = if shift && delta.0 == 0.0 {
+            (delta.1, 0.0)
+        } else {
+            delta
+        };
+        let distance = |d: f32| -f64::from(d * WHEEL_FACTOR * scale);
+        let notch = dx.abs().max(dy.abs()) >= NOTCH;
+        self.scroll_by(distance(dx), distance(dy), notch);
+    }
+
+    /// Scrolls by a distance in device pixels.
+    pub fn scroll_by(&mut self, dx: f64, dy: f64, smooth: bool) {
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let viewer = &document.viewer;
+        let moved = self
+            .scroller
+            .scroll_by(viewer.layout(), viewer.viewport(), dx, dy, smooth);
+        self.move_to(moved);
+    }
+
+    fn scroll_bar(&mut self, x: Option<f32>, y: Option<f32>) {
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let to = Point::new(
+            x.map_or(viewport.x, |p| {
+                Bar::offset(p, viewport.width, layout.width())
+            }),
+            y.map_or(viewport.y, |p| {
+                Bar::offset(p, viewport.height, layout.height())
+            }),
+        );
+        let moved = self.scroller.scroll_to(layout, viewport, to, false);
+        self.move_to(moved);
+    }
+
+    /// Follows up on a call to the scroller: shows the new viewport or starts the animation.
+    fn move_to(&mut self, viewport: Option<Rect>) {
+        if let Some(viewport) = viewport
+            && let Some((_, document)) = &mut self.document
+        {
+            let plan = document.viewer.set_viewport(viewport);
+            document.queue.replace(plan.jobs);
+        }
+        self.animate();
+        // Even without a movement the current page can change, see `Scroller::current_page`.
+        self.show();
+    }
+
+    fn animate(&mut self) {
+        if !self.scroller.is_active() {
+            self.animation.stop();
+        } else if !self.animation.running() {
+            self.last_step = Instant::now();
+            self.animation.start(TimerMode::Repeated, TICK, || {
+                with_app(|app| {
+                    if app.frames_announced {
+                        // The step itself waits for the frame, so its position fits the frame's time.
+                        app.redraw();
+                    } else {
+                        app.step();
+                    }
+                });
+            });
+        }
+    }
+
+    fn step(&mut self) {
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_step);
+        self.last_step = now;
+        if let Some(viewport) = self.scroller.advance(document.viewer.viewport(), elapsed) {
+            self.move_to(Some(viewport));
+        }
+    }
+
+    fn before_frame(&mut self) {
+        // The first frame is drawn before the window appears and before any event arrives.
+        // What has been rendered while the GPU was set up belongs into it.
+        self.view_changed();
+        self.receive();
+        // Nothing can stand in for the first page of a document, so it comes at once.
+        let budget = if self.tiles.is_empty() {
+            u64::MAX
+        } else {
+            PIXELS_PER_FRAME
+        };
+        self.finish_jobs(budget);
+        if !self.backlog.is_empty() {
+            self.redraw();
+        }
+        if self.scroller.is_active() {
+            self.step();
+        }
+    }
+
+    /// Changes the zoom; `anchor` is the point of the view that stays in place.
+    pub fn set_zoom(&mut self, mode: ZoomMode, anchor: Option<Point>) {
+        self.zoom = mode;
+        self.settings.zoom = mode;
+        self.scroller.stop();
+        let Some((_, document)) = &mut self.document else {
+            return;
+        };
+        let viewer = &mut document.viewer;
+        let viewport = viewer.viewport();
+        let page = self
+            .scroller
+            .current_page(viewer.layout(), viewport)
+            .unwrap_or(0);
+        let Some(slot) = viewer.layout().page(page) else {
+            return;
+        };
+        let zoom = mode.zoom(slot.size, self.view);
+        let anchor =
+            anchor.unwrap_or_else(|| Point::new(viewport.width / 2.0, viewport.height / 2.0));
+        let mut plan = viewer.set_zoom(zoom, anchor);
+        if let Some(fitted) = fitted_viewport(viewer, mode, page) {
+            plan = viewer.set_viewport(fitted);
+        }
+        document.queue.replace(plan.jobs);
+        // Everything moves anyway: the best moment for exact positions.
+        let viewport = viewer.viewport();
+        self.origin = Point::new(viewport.x, viewport.y);
+        self.show();
+    }
+
+    /// Reads the size of the document view and adapts to it.
+    fn view_changed(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (width, height) = (ui.get_view_width(), ui.get_view_height());
+        let now = view(
+            f64::from(width).round(),
+            f64::from(height).round(),
+            ui.get_device_scale(),
+        );
+        // A minimized window has no size worth adapting to.
+        if now == self.view || width < 1.0 || height < 1.0 {
+            return;
+        }
+        self.view = now;
+        self.settings.view = (now.width, now.height);
+        self.settings.device_scale = now.scale;
+        self.remember_window(&ui);
+        self.fit_view();
+        self.show();
+    }
+
+    /// Gives the document the current size of the view.
+    fn fit_view(&mut self) {
+        let Some((_, document)) = &mut self.document else {
+            return;
+        };
+        let viewer = &mut document.viewer;
+        if viewer.device_scale() != self.view.scale {
+            viewer.set_device_scale(self.view.scale);
+        }
+        let old = viewer.viewport();
+        let plan = viewer.set_viewport(viewer.layout().clamp_viewport(Rect::new(
+            old.x + (old.width - self.view.width) / 2.0,
+            old.y,
+            self.view.width,
+            self.view.height,
+        )));
+        document.queue.replace(plan.jobs);
+        // Fitted pages follow the view, and the user may have zoomed while the
+        // document was opening.
+        let page = self
+            .scroller
+            .current_page(viewer.layout(), viewer.viewport());
+        let size = page.and_then(|p| viewer.layout().page(p)).map(|p| p.size);
+        if size.is_some_and(|size| self.zoom.zoom(size, self.view) != viewer.zoom()) {
+            let top = Point::new(self.view.width / 2.0, 0.0);
+            self.set_zoom(self.zoom, Some(top));
+        }
+    }
+
+    /// Brings the window in line with the viewer core.
+    fn show(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let Some((_, document)) = &mut self.document else {
+            return;
+        };
+        let viewer = &mut document.viewer;
+        let viewport = viewer.viewport();
+        let far = |a: f64, b: f64| (a - b).abs() > MAX_DISTANCE;
+        if far(viewport.x, self.origin.x) || far(viewport.y, self.origin.y) {
+            self.origin = Point::new(viewport.x, viewport.y);
+        }
+        let origin = self.origin;
+
+        let frame = viewer.frame();
+        let _uploads = self.tiles.show(&frame.tiles, origin);
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            bench.shown(&frame, viewport, _uploads);
+        }
+        // Images leave the window as soon as they are out of view, so there is nothing to free.
+        viewer.drain_evicted();
+
+        let pages = frame.pages.iter().map(|p| {
+            Area::from(Rect::new(
+                p.rect.x - origin.x,
+                p.rect.y - origin.y,
+                p.rect.width,
+                p.rect.height,
+            ))
+        });
+        if !self.pages.iter().eq(pages.clone()) {
+            self.pages.set_vec(pages.collect::<Vec<_>>());
+        }
+        ui.set_origin_x((origin.x - viewport.x) as f32);
+        ui.set_origin_y((origin.y - viewport.y) as f32);
+
+        let layout = viewer.layout();
+        let (x, y) = (
+            Bar::new(viewport.x, viewport.width, layout.width()),
+            Bar::new(viewport.y, viewport.height, layout.height()),
+        );
+        ui.set_scroll_x(x.position);
+        ui.set_scroll_y(y.position);
+        ui.set_share_x(x.size);
+        ui.set_share_y(y.size);
+        let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        ui.set_page(page as i32 + 1);
+        ui.set_zoom_percent(zoom::percent(viewer.zoom()) as i32);
+        ui.set_fits_width(self.zoom == ZoomMode::FitWidth);
+        ui.set_fits_page(self.zoom == ZoomMode::FitPage);
+    }
+
+    fn remember_window(&mut self, ui: &MainWindow) {
+        let window = ui.window();
+        if window.is_minimized() {
+            return;
+        }
+        self.settings.maximized = window.is_maximized();
+        if !self.settings.maximized {
+            let size = window.size().to_logical(window.scale_factor());
+            self.settings.window = (size.width, size.height);
+        }
+    }
+
+    /// Returns the settings to save when the program ends.
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
+    /// Returns the viewer core of the open document.
+    #[cfg(feature = "bench")]
+    pub fn viewer(&self) -> Option<&Viewer> {
+        self.document.as_ref().map(|(_, d)| &d.viewer)
+    }
+
+    /// Asks for a frame even if nothing has changed.
+    pub fn redraw(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.window().request_redraw();
+        }
+    }
+
+    #[cfg(feature = "bench")]
+    fn after_frame(&mut self) {
+        if let Some(bench) = &mut self.bench {
+            bench.after_frame();
+        }
+    }
+}
+
+/// Returns where the view belongs after fitting a page, or `None` for fixed zooms.
+fn fitted_viewport(viewer: &Viewer, mode: ZoomMode, page: u32) -> Option<Rect> {
+    let (layout, viewport) = (viewer.layout(), viewer.viewport());
+    let origin = scroll::page_origin(layout, viewport, page)?;
+    let y = match mode {
+        ZoomMode::Percent(_) => return None,
+        ZoomMode::FitWidth => viewport.y,
+        ZoomMode::FitPage => origin.y,
+    };
+    Some(layout.clamp_viewport(Rect {
+        x: origin.x,
+        y,
+        ..viewport
+    }))
+}

@@ -1,44 +1,84 @@
-//! Blatt entry point.
-//!
-//! The UI follows after the GUI spike (iced or Slint). Until then `blatt` is a
-//! small command-line tool on top of the PDF core:
+//! Blatt, a fast and simple PDF reader.
 //!
 //! ```text
-//! blatt file.pdf
+//! blatt [file.pdf]
 //! ```
+//!
+//! Start is a race the first page is supposed to win: it renders in the
+//! background for the window size of the last run while the window and its GPU
+//! context are still being created, and is part of the very first frame.
+
+// Without this, Windows opens a console next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod backlog;
+#[cfg(feature = "bench")]
+mod bench;
+mod document;
+mod keys;
+mod scroll;
+mod settings;
+mod tiles;
+mod zoom;
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let Some(path) = std::env::args_os().nth(1) else {
-        eprintln!("usage: blatt <file.pdf>");
-        // Exit code 2 signals a usage error, as is common for CLI tools.
-        return ExitCode::from(2);
-    };
-    let name = path.to_string_lossy().into_owned();
+use slint::ComponentHandle;
 
-    let data = match std::fs::read(&path) {
-        Ok(data) => data,
+use crate::document::ExpectedView;
+use crate::settings::Settings;
+
+#[allow(clippy::all)]
+mod ui {
+    slint::include_modules!();
+}
+use ui::{Area, MainWindow};
+
+fn main() -> ExitCode {
+    #[cfg(feature = "bench")]
+    let (bench, path) = bench::Bench::from_args();
+    #[cfg(not(feature = "bench"))]
+    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+
+    let settings_path = settings::default_path();
+    let settings = settings_path
+        .as_deref()
+        .map(Settings::load)
+        .unwrap_or_default();
+
+    let (outbox, inbox) = document::channel(app::wake);
+    if let Some(path) = &path {
+        let (width, height) = settings.view;
+        let expected = ExpectedView {
+            view: app::view(width, height, settings.device_scale),
+            zoom: settings.zoom,
+        };
+        document::open(path.clone(), 0, expected, outbox.clone());
+    }
+
+    let ui = match app::create(settings, outbox, inbox, path.as_deref()) {
+        Ok(ui) => ui,
         Err(e) => {
-            eprintln!("{name}: {e}");
+            eprintln!("blatt: cannot create a window: {e}");
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "bench")]
+    let _timer = bench.map(bench::Bench::start);
+    // What was ready before the inbox could wake anyone.
+    app::with_app(app::App::receive);
 
-    match blatt_pdf::Document::open(data) {
-        Ok(doc) => {
-            println!("{name}");
-            println!("  PDF version  {}", doc.version());
-            println!("  startxref    {}", doc.startxref());
-            println!("  size         {} bytes", doc.bytes().len());
-            if doc.header_offset() > 0 {
-                println!("  note         {} bytes before header", doc.header_offset());
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("{name}: {e}");
-            ExitCode::FAILURE
-        }
+    if let Err(e) = ui.run() {
+        eprintln!("blatt: the window failed: {e}");
+        return ExitCode::FAILURE;
     }
+    if let Some(path) = settings_path {
+        app::with_app(|app| {
+            if let Err(e) = app.settings().save(&path) {
+                eprintln!("blatt: cannot save the settings: {e}");
+            }
+        });
+    }
+    ExitCode::SUCCESS
 }

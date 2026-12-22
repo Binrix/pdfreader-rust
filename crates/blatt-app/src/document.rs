@@ -1,0 +1,543 @@
+//! Opening documents and rendering their pages, away from the UI thread.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+use blatt_render::{Renderer, Size};
+use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
+use blatt_view::{Config, Job, JobQueue, Outcome, Rect, Viewer};
+
+use crate::zoom::{View, ZoomMode};
+
+/// Size used for pages whose own size cannot be read: A4.
+const FALLBACK_PAGE: Size = Size {
+    width: 595.0,
+    height: 842.0,
+};
+
+/// Raster threads for visible and for other tiles, the best split in the GUI spike.
+const RASTER_THREADS: (u16, u16) = (4, 2);
+
+/// Why a document could not be opened, worded for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenError {
+    NotFound,
+    Folder,
+    AccessDenied,
+    /// Any other error, in the words of the operating system.
+    Unreadable(String),
+    NotAPdf,
+    Damaged,
+    PasswordRequired,
+    UnsupportedEncryption,
+    NoPages,
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("The file does not exist."),
+            Self::Folder => f.write_str("This is a folder, not a PDF file."),
+            Self::AccessDenied => f.write_str("You have no permission to read the file."),
+            Self::Unreadable(reason) => write!(f, "The file cannot be read: {reason}"),
+            Self::NotAPdf => f.write_str("This is not a PDF file."),
+            Self::Damaged => f.write_str("The file is damaged and cannot be displayed."),
+            Self::PasswordRequired => f.write_str(
+                "The document is protected by a password. Blatt cannot open such files yet.",
+            ),
+            Self::UnsupportedEncryption => {
+                f.write_str("The document uses a kind of encryption that Blatt does not support.")
+            }
+            Self::NoPages => f.write_str("The document has no pages."),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<io::Error> for OpenError {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::NotFound => Self::NotFound,
+            io::ErrorKind::IsADirectory => Self::Folder,
+            io::ErrorKind::PermissionDenied => Self::AccessDenied,
+            _ => Self::Unreadable(e.to_string()),
+        }
+    }
+}
+
+/// News from the background threads for the UI thread.
+///
+/// `generation` tells which opening it belongs to; everything from an older
+/// one is outdated.
+pub enum Message {
+    Opened {
+        generation: u64,
+        document: Box<Opened>,
+    },
+    Failed {
+        generation: u64,
+        name: String,
+        error: OpenError,
+    },
+    Rendered {
+        generation: u64,
+        job: Job,
+        outcome: Outcome,
+    },
+}
+
+/// A document that is open and already rendering its first page.
+pub struct Opened {
+    pub name: String,
+    pub viewer: Viewer,
+    pub queue: RenderQueue,
+}
+
+/// The job queue of one document; dropping it ends the document's render threads.
+pub struct RenderQueue(Arc<JobQueue>);
+
+impl std::ops::Deref for RenderQueue {
+    type Target = JobQueue;
+
+    fn deref(&self) -> &JobQueue {
+        &self.0
+    }
+}
+
+impl Drop for RenderQueue {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Sends messages to the UI thread and wakes it up.
+#[derive(Clone)]
+pub struct Outbox {
+    messages: Sender<Message>,
+    /// Set while a wake-up is on its way, so a burst of tiles causes only one.
+    waking: Arc<AtomicBool>,
+    /// Set once there is an event loop that can be woken.
+    running: Arc<AtomicBool>,
+    wake: fn(),
+}
+
+/// The UI thread's end of an [`Outbox`].
+pub struct Inbox {
+    messages: Receiver<Message>,
+    waking: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+}
+
+/// Creates a channel to the UI thread; `wake` asks it to look into its [`Inbox`].
+pub fn channel(wake: fn()) -> (Outbox, Inbox) {
+    let (tx, rx) = mpsc::channel();
+    let waking = Arc::new(AtomicBool::new(false));
+    let running = Arc::new(AtomicBool::new(false));
+    let outbox = Outbox {
+        messages: tx,
+        waking: Arc::clone(&waking),
+        running: Arc::clone(&running),
+        wake,
+    };
+    let inbox = Inbox {
+        messages: rx,
+        waking,
+        running,
+    };
+    (outbox, inbox)
+}
+
+impl Outbox {
+    /// Returns `false` once the UI is gone.
+    fn send(&self, message: Message) -> bool {
+        if self.messages.send(message).is_err() {
+            return false;
+        }
+        if self.running.load(Ordering::Acquire) && !self.waking.swap(true, Ordering::AcqRel) {
+            (self.wake)();
+        }
+        true
+    }
+}
+
+impl Inbox {
+    /// Lets senders wake the UI thread from now on.
+    ///
+    /// Look into the inbox afterwards: what arrived before did not wake anyone.
+    pub fn start(&self) {
+        self.running.store(true, Ordering::Release);
+    }
+
+    /// Takes everything that has arrived.
+    pub fn take(&self) -> Vec<Message> {
+        // Cleared first, so a message arriving meanwhile wakes the UI again.
+        self.waking.store(false, Ordering::Release);
+        self.messages.try_iter().collect()
+    }
+}
+
+/// The view a document is going to have, as far as known when opening it.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedView {
+    pub view: View,
+    pub zoom: ZoomMode,
+}
+
+/// Opens a document on a background thread and starts rendering its first page.
+///
+/// The first page renders for the expected view, before the UI has even
+/// heard of the document; at start this happens while the window is created.
+pub fn open(path: PathBuf, generation: u64, expected: ExpectedView, outbox: Outbox) {
+    let name = display_name(&path);
+    let opening = {
+        let outbox = outbox.clone();
+        let name = name.clone();
+        thread::Builder::new()
+            .name("open".into())
+            .spawn(move || match load(&path) {
+                Ok(loaded) => start(loaded, name, generation, expected, outbox),
+                Err(error) => {
+                    outbox.send(Message::Failed {
+                        generation,
+                        name,
+                        error,
+                    });
+                }
+            })
+    };
+    if let Err(e) = opening {
+        outbox.send(Message::Failed {
+            generation,
+            name,
+            error: e.into(),
+        });
+    }
+}
+
+/// Returns the name of a file as shown to the user.
+pub fn display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or(OsStr::new("Untitled"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+struct Loaded {
+    renderer: HayroRenderer,
+    doc: HayroDoc,
+    data: Arc<[u8]>,
+    sizes: Vec<Size>,
+}
+
+fn load(path: &std::path::Path) -> Result<Loaded, OpenError> {
+    let data: Arc<[u8]> = match std::fs::read(path) {
+        Ok(data) => data.into(),
+        // Windows calls this a missing permission.
+        Err(_) if path.is_dir() => return Err(OpenError::Folder),
+        Err(e) => return Err(e.into()),
+    };
+    let renderer =
+        HayroRenderer::with_raster_threads_by_priority(RASTER_THREADS.0, RASTER_THREADS.1);
+    let doc = renderer.open(Arc::clone(&data)).map_err(|e| match e {
+        Error::PasswordRequired => OpenError::PasswordRequired,
+        Error::UnsupportedEncryption => OpenError::UnsupportedEncryption,
+        _ if has_pdf_header(&data) => OpenError::Damaged,
+        _ => OpenError::NotAPdf,
+    })?;
+    let sizes: Vec<Size> = (0..renderer.page_count(&doc))
+        .map(|page| {
+            renderer
+                .page_size(&doc, page)
+                .ok()
+                .filter(is_usable)
+                .unwrap_or(FALLBACK_PAGE)
+        })
+        .collect();
+    if sizes.is_empty() {
+        return Err(OpenError::NoPages);
+    }
+    Ok(Loaded {
+        renderer,
+        doc,
+        data,
+        sizes,
+    })
+}
+
+/// ISO 32000 allows the header anywhere in the first 1024 bytes.
+fn has_pdf_header(data: &[u8]) -> bool {
+    data[..data.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+}
+
+fn is_usable(size: &Size) -> bool {
+    let ok = |v: f32| v.is_finite() && v > 0.0;
+    ok(size.width) && ok(size.height)
+}
+
+/// Hands the document to the UI and turns the calling thread into its first render thread.
+fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, outbox: Outbox) {
+    let Loaded {
+        renderer,
+        doc,
+        data,
+        sizes,
+    } = loaded;
+    let view = expected.view;
+    let zoom = expected.zoom.zoom(sizes[0], view);
+    let mut viewer = Viewer::new(sizes, Config::default());
+    // The zoom decides the layout, and only the layout tells where the pages start.
+    viewer.set_view(zoom, view.scale, Rect::default());
+    let top = viewer
+        .layout()
+        .clamp_viewport(Rect::new(0.0, 0.0, view.width, view.height));
+    let plan = viewer.set_viewport(top);
+
+    let queue = Arc::new(JobQueue::new());
+    queue.replace(plan.jobs);
+    let opened = Message::Opened {
+        generation,
+        document: Box::new(Opened {
+            name,
+            viewer,
+            queue: RenderQueue(Arc::clone(&queue)),
+        }),
+    };
+    // Sent before any tile, so the UI knows the document when the first one arrives.
+    if !outbox.send(opened) {
+        return;
+    }
+    for _ in 1..render_threads() {
+        let (data, queue, outbox) = (Arc::clone(&data), Arc::clone(&queue), outbox.clone());
+        // Fewer render threads are slower but still work.
+        let _ = thread::Builder::new().name("render".into()).spawn(move || {
+            // A hayro document renders on one thread; parallel tiles need one document each.
+            if let Ok(doc) = renderer.open(Arc::clone(&data)) {
+                render(renderer, doc, &data, &queue, generation, &outbox);
+            }
+        });
+    }
+    render(renderer, doc, &data, &queue, generation, &outbox);
+}
+
+/// About half the cores, so that raster threads and the UI find room next to them.
+fn render_threads() -> usize {
+    // Counts hardware threads, of which common processors have two per core.
+    let threads = thread::available_parallelism().map_or(4, usize::from);
+    threads.div_ceil(4).clamp(2, 4)
+}
+
+fn render(
+    renderer: HayroRenderer,
+    mut doc: HayroDoc,
+    data: &Arc<[u8]>,
+    queue: &JobQueue,
+    generation: u64,
+    outbox: &Outbox,
+) {
+    while let Some(job) = queue.pop() {
+        let outcome = match renderer.render_tile(&doc, &job.request, &job.cancel) {
+            Ok(Some(tile)) => Outcome::Rendered(tile),
+            Ok(None) => Outcome::Cancelled,
+            Err(e) => {
+                // A page that makes hayro panic takes its document down; the other pages
+                // still render in a new one.
+                if e == Error::WorkerGone
+                    && let Ok(fresh) = renderer.open(Arc::clone(data))
+                {
+                    doc = fresh;
+                }
+                Outcome::Failed(e.to_string())
+            }
+        };
+        if !outbox.send(Message::Rendered {
+            generation,
+            job,
+            outcome,
+        }) {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use super::*;
+
+    const VIEW: ExpectedView = ExpectedView {
+        view: View {
+            width: 400.0,
+            height: 300.0,
+            scale: 1.0,
+            gap: 16.0,
+        },
+        zoom: ZoomMode::Percent(100),
+    };
+
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, bytes: &[u8]) -> Self {
+            let path = std::env::temp_dir().join(format!("blatt-{}-{name}", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn pdf(kids: usize) -> Vec<u8> {
+        let refs: String = (0..kids).map(|i| format!("{} 0 R ", i + 3)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{refs}] /Count {kids} >>"),
+        ];
+        for _ in 0..kids {
+            objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".into());
+        }
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
+        for o in offsets {
+            out.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        out.into_bytes()
+    }
+
+    fn load_error(path: &Path) -> OpenError {
+        load(path).err().expect("loading should fail")
+    }
+
+    #[test]
+    fn broken_files_are_told_apart() {
+        let missing = std::env::temp_dir().join("blatt-no-such-file.pdf");
+        assert_eq!(load_error(&missing), OpenError::NotFound);
+
+        for (name, bytes) in [("empty.pdf", &b""[..]), ("text.pdf", b"just some text")] {
+            let file = TempFile::new(name, bytes);
+            assert_eq!(load_error(&file.0), OpenError::NotAPdf, "{name}");
+        }
+        let file = TempFile::new("cut.pdf", b"%PDF-1.7\n1 0 obj\n<< /Type");
+        assert_eq!(load_error(&file.0), OpenError::Damaged);
+    }
+
+    #[test]
+    fn a_folder_is_not_a_document() {
+        assert_eq!(load_error(&std::env::temp_dir()), OpenError::Folder);
+    }
+
+    #[test]
+    fn opening_delivers_the_document_and_then_its_first_page() {
+        let file = TempFile::new("two.pdf", &pdf(2));
+        let (outbox, inbox) = channel(|| {});
+        open(file.0.clone(), 7, VIEW, outbox);
+
+        let wait = || {
+            inbox
+                .messages
+                .recv_timeout(Duration::from_secs(20))
+                .expect("no message")
+        };
+        let Message::Opened {
+            generation: 7,
+            document,
+        } = wait()
+        else {
+            panic!("the document comes first");
+        };
+        let Opened {
+            mut viewer, queue, ..
+        } = *document;
+        assert_eq!(viewer.layout().pages().len(), 2);
+        while !viewer.frame().complete {
+            let Message::Rendered {
+                generation: 7,
+                job,
+                outcome,
+            } = wait()
+            else {
+                panic!("only tiles follow");
+            };
+            viewer.finish(&job, outcome);
+            queue.complete(&job);
+        }
+    }
+
+    #[test]
+    fn closing_a_document_ends_its_threads() {
+        let file = TempFile::new("close.pdf", &pdf(1));
+        let (outbox, inbox) = channel(|| {});
+        open(file.0.clone(), 1, VIEW, outbox);
+        // Dropping the messages drops the document; the channel then loses its last sender.
+        while inbox
+            .messages
+            .recv_timeout(Duration::from_secs(20))
+            .map(drop)
+            != Err(mpsc::RecvTimeoutError::Disconnected)
+        {}
+    }
+
+    #[test]
+    fn failures_name_the_file() {
+        let (outbox, inbox) = channel(|| {});
+        open(PathBuf::from("no/such/report.pdf"), 3, VIEW, outbox);
+        let message = inbox.messages.recv_timeout(Duration::from_secs(20));
+        let Ok(Message::Failed {
+            generation: 3,
+            name,
+            error,
+        }) = message
+        else {
+            panic!("expected a failure");
+        };
+        assert_eq!((name.as_str(), error), ("report.pdf", OpenError::NotFound));
+    }
+
+    #[test]
+    fn a_burst_wakes_the_ui_once() {
+        static WAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let (outbox, inbox) = channel(|| {
+            WAKES.fetch_add(1, Ordering::Relaxed);
+        });
+        let send = || {
+            outbox.send(Message::Failed {
+                generation: 0,
+                name: String::new(),
+                error: OpenError::NoPages,
+            })
+        };
+        send();
+        assert_eq!(WAKES.load(Ordering::Relaxed), 0, "no event loop yet");
+        inbox.start();
+        send();
+        send();
+        assert_eq!(WAKES.load(Ordering::Relaxed), 1);
+        assert_eq!(inbox.take().len(), 3);
+        send();
+        assert_eq!(WAKES.load(Ordering::Relaxed), 2);
+    }
+}

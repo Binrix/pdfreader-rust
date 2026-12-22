@@ -1,0 +1,215 @@
+//! What Blatt remembers between starts.
+//!
+//! The file holds one `key = value` per line. Every value is optional and
+//! checked on its own: a missing, damaged or foreign file only means
+//! defaults, never an error.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use crate::zoom::ZoomMode;
+
+/// Remembered window geometry and zoom.
+///
+/// Besides restoring the window, these values let the first page render
+/// before the window exists, at the size it is going to have.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Settings {
+    /// Window size in logical pixels while not maximized.
+    pub window: (f32, f32),
+    pub maximized: bool,
+    /// Device pixels per logical pixel of the last monitor.
+    pub device_scale: f32,
+    /// Size of the document view in device pixels.
+    pub view: (f64, f64),
+    pub zoom: ZoomMode,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            window: (1000.0, 900.0),
+            maximized: false,
+            device_scale: 1.0,
+            view: (1000.0, 845.0),
+            zoom: ZoomMode::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the settings file, using defaults for everything unreadable.
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .map(|bytes| Self::parse(&String::from_utf8_lossy(&bytes)))
+            .unwrap_or_default()
+    }
+
+    /// Writes the settings file, creating its folder if needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the folder or file cannot be written.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        // Renaming replaces the file in one step, so a crash cannot leave half of it.
+        let partial = path.with_extension("tmp");
+        fs::write(&partial, self.to_text())?;
+        fs::rename(&partial, path)
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                // Any monitor is larger than the lower and smaller than the upper bounds.
+                "window" => {
+                    if let Some((w, h)) = size(value, 200.0, 16384.0) {
+                        s.window = (w as f32, h as f32);
+                    }
+                }
+                "view" => s.view = size(value, 50.0, 65536.0).unwrap_or(s.view),
+                "maximized" => s.maximized = value == "true",
+                "device-scale" => {
+                    if let Some(v) = number(value, 0.5, 8.0) {
+                        s.device_scale = v as f32;
+                    }
+                }
+                "zoom" => {
+                    s.zoom = match value {
+                        "fit-width" => ZoomMode::FitWidth,
+                        "fit-page" => ZoomMode::FitPage,
+                        _ => number(value, 1.0, 10000.0)
+                            .map_or(s.zoom, |v| ZoomMode::nearest(v as f32)),
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn to_text(self) -> String {
+        let mut out = String::new();
+        let zoom = match self.zoom {
+            ZoomMode::Percent(p) => p.to_string(),
+            ZoomMode::FitWidth => "fit-width".into(),
+            ZoomMode::FitPage => "fit-page".into(),
+        };
+        // Writing to a string cannot fail.
+        let _ = writeln!(out, "window = {} x {}", self.window.0, self.window.1);
+        let _ = writeln!(out, "maximized = {}", self.maximized);
+        let _ = writeln!(out, "device-scale = {}", self.device_scale);
+        let _ = writeln!(out, "view = {} x {}", self.view.0, self.view.1);
+        let _ = writeln!(out, "zoom = {zoom}");
+        out
+    }
+}
+
+fn number(text: &str, min: f64, max: f64) -> Option<f64> {
+    let value: f64 = text.parse().ok()?;
+    (min..=max).contains(&value).then_some(value)
+}
+
+fn size(text: &str, min: f64, max: f64) -> Option<(f64, f64)> {
+    let (width, height) = text.split_once('x')?;
+    Some((
+        number(width.trim(), min, max)?,
+        number(height.trim(), min, max)?,
+    ))
+}
+
+/// Returns where the settings file belongs on this platform.
+///
+/// Returns `None` if the environment names no home for it; Blatt then runs
+/// with defaults.
+pub fn default_path() -> Option<PathBuf> {
+    let var = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let folder = if cfg!(windows) {
+        var("APPDATA")?.join("Blatt")
+    } else if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support/Blatt")
+    } else {
+        var("XDG_CONFIG_HOME")
+            .or_else(|| Some(var("HOME")?.join(".config")))?
+            .join("blatt")
+    };
+    Some(folder.join("settings.txt"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip() {
+        for zoom in [
+            ZoomMode::Percent(150),
+            ZoomMode::FitWidth,
+            ZoomMode::FitPage,
+        ] {
+            let s = Settings {
+                window: (1234.4, 777.0),
+                maximized: true,
+                device_scale: 1.25,
+                view: (2560.0, 1289.0),
+                zoom,
+            };
+            assert_eq!(Settings::parse(&s.to_text()), s);
+        }
+    }
+
+    #[test]
+    fn garbage_means_defaults() {
+        for text in [
+            "",
+            "\u{0}\u{1}\u{fffd}",
+            "=\n==\nzoom",
+            "{\"zoom\": 3}",
+            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN",
+        ] {
+            assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn impossible_values_are_ignored_one_by_one() {
+        let text = "window = 0 x 900\nview = 1e99 x 5\ndevice-scale = -1\nzoom = 125";
+        let expected = Settings {
+            zoom: ZoomMode::Percent(125),
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(text), expected);
+    }
+
+    #[test]
+    fn missing_and_unreadable_files_mean_defaults() {
+        let folder = std::env::temp_dir().join(format!("blatt-settings-{}", std::process::id()));
+        let path = folder.join("settings.txt");
+        assert_eq!(Settings::load(&path), Settings::default());
+
+        let s = Settings {
+            maximized: true,
+            ..Settings::default()
+        };
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+
+        fs::write(&path, [0xff, 0xfe, 0x00, 0x9f]).unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        // A folder in place of the file cannot be read either.
+        assert_eq!(Settings::load(&folder), Settings::default());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

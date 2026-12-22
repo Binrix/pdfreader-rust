@@ -1,0 +1,133 @@
+import { Theme, Modal } from "theme.slint";
+import { Toolbar } from "toolbar.slint";
+import { DocumentView, Area } from "document-view.slint";
+import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
+
+export { Area }
+
+export component MainWindow inherits Window {
+    in property <string> version;
+    in property <string> document-name;
+    in property <bool> has-document;
+    in property <string> loading;
+    in property <string> error-title;
+    in property <string> error-text;
+    in property <bool> dragging-file;
+
+    in property <[Area]> pages <=> view.pages;
+    in property <[image]> tiles <=> view.tiles;
+    in property <[Area]> tile-areas <=> view.tile-areas;
+    in property <float> origin-x <=> view.origin-x;
+    in property <float> origin-y <=> view.origin-y;
+    in property <float> scroll-x <=> view.scroll-x;
+    in property <float> scroll-y <=> view.scroll-y;
+    in property <float> share-x <=> view.share-x;
+    in property <float> share-y <=> view.share-y;
+
+    in property <int> page;
+    in property <int> page-count;
+    in property <int> zoom-percent: 100;
+    in property <bool> fits-width;
+    in property <bool> fits-page;
+
+    // Size of the document view in device pixels.
+    out property <float> view-width: view.width / 1phx;
+    out property <float> view-height: view.height / 1phx;
+    out property <float> device-scale: 1px / 1phx;
+
+    callback open;
+    callback quit;
+    callback dismiss-error;
+    callback go-to(text: string);
+    callback zoom-in;
+    callback zoom-out;
+    callback actual-size;
+    callback fit-width;
+    callback fit-page;
+    callback view-changed;
+    callback wheel <=> view.wheel;
+    callback scroll-to-x <=> view.scroll-to-x;
+    callback scroll-to-y <=> view.scroll-to-y;
+    // Returns whether the key meant something.
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
+
+    public function edit-page() { toolbar.edit-page(); }
+    public function focus-document() { view.focus(); }
+
+    title: root.document-name == "" ? "Blatt" : root.document-name + " – Blatt";
+    min-width: 500px;
+    min-height: 320px;
+    preferred-width: 1000px;
+    preferred-height: 900px;
+    background: Theme.desk;
+    forward-focus: view;
+
+    changed view-width => { root.view-changed(); }
+    changed view-height => { root.view-changed(); }
+    changed device-scale => { root.view-changed(); }
+
+    // Around everything, so shortcuts work wherever the focus is.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if Modal.open {
+                return reject;
+            }
+            root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
+        }
+
+        VerticalLayout {
+            toolbar := Toolbar {
+                document-name: root.document-name;
+                has-document: root.has-document;
+                page: root.page;
+                page-count: root.page-count;
+                zoom-percent: root.zoom-percent;
+                fits-width: root.fits-width;
+                fits-page: root.fits-page;
+                open => { root.open(); }
+                about => { Modal.open = true; }
+                quit => { root.quit(); }
+                go-to(text) => { root.go-to(text); }
+                zoom-in => { root.zoom-in(); }
+                zoom-out => { root.zoom-out(); }
+                actual-size => { root.actual-size(); }
+                fit-width => { root.fit-width(); }
+                fit-page => { root.fit-page(); }
+                leave-page-field => { view.focus(); }
+            }
+            if root.error-title != "": Banner {
+                title: root.error-title;
+                text: root.error-text;
+                dismiss => {
+                    root.dismiss-error();
+                    view.focus();
+                }
+            }
+            // The search bar goes above this row, the sidebar to the left of the document.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                Rectangle {
+                    view := DocumentView {
+                        page: root.page;
+                        page-count: root.page-count;
+                    }
+                    if !root.has-document: StartView {
+                        loading: root.loading;
+                        open => { root.open(); }
+                    }
+                    if root.dragging-file: DropHint { }
+                }
+            }
+        }
+    }
+
+    if Modal.open: AboutDialog {
+        version: root.version;
+        close => {
+            Modal.open = false;
+            view.focus();
+        }
+    }
+}
