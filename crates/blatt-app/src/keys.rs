@@ -2,6 +2,41 @@
 
 use slint::platform::Key;
 
+/// What a key press in one of the lists in the sidebar asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    First,
+    Last,
+    /// Go to the selected row.
+    Activate,
+}
+
+impl ListKey {
+    /// Returns the meaning of a key without modifiers, or `None` if it has none.
+    pub fn from_key(text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        let (key, None) = (chars.next()?, chars.next()) else {
+            return None;
+        };
+        let is = |k: Key| key == char::from(k);
+        Some(match key {
+            ' ' => Self::Activate,
+            _ if is(Key::Return) => Self::Activate,
+            _ if is(Key::UpArrow) => Self::Up,
+            _ if is(Key::DownArrow) => Self::Down,
+            _ if is(Key::LeftArrow) => Self::Left,
+            _ if is(Key::RightArrow) => Self::Right,
+            _ if is(Key::Home) => Self::First,
+            _ if is(Key::End) => Self::Last,
+            _ => return None,
+        })
+    }
+}
+
 /// What a key press asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -14,6 +49,7 @@ pub enum Command {
     FindPrevious,
     /// Close the search bar and return to the document.
     Leave,
+    ToggleSidebar,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -65,6 +101,7 @@ impl Command {
             _ if is(Key::Escape) => Self::Leave,
             _ if is(Key::F3) && shift => Self::FindPrevious,
             _ if is(Key::F3) => Self::FindNext,
+            _ if is(Key::F4) => Self::ToggleSidebar,
             _ if is(Key::UpArrow) => Self::LineUp,
             _ if is(Key::DownArrow) => Self::LineDown,
             _ if is(Key::LeftArrow) => Self::LineLeft,
@@ -116,6 +153,16 @@ mod tests {
         assert_eq!(back, Some(Command::FindPrevious));
         assert_eq!(plain(Key::Escape), Some(Command::Leave));
         assert_eq!(plain('f'), None);
+    }
+
+    #[test]
+    fn lists_leave_other_keys_to_the_document() {
+        let key = |k: Key| ListKey::from_key(&char::from(k).to_string());
+        assert_eq!(key(Key::DownArrow), Some(ListKey::Down));
+        assert_eq!(key(Key::Return), Some(ListKey::Activate));
+        assert_eq!(key(Key::PageDown), None);
+        assert_eq!(key(Key::F3), None);
+        assert_eq!(ListKey::from_key(""), None);
     }
 
     #[test]

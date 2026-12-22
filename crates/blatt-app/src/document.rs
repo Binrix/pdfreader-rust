@@ -13,8 +13,10 @@ use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
 use blatt_view::{Config, Job, JobQueue, Outcome, Rect, Viewer};
 
+use crate::labels::Labels;
+use crate::outline::Outline;
 use crate::search::PageResult;
-use crate::text::TextReader;
+use crate::text::{Navigation, TextReader};
 use crate::zoom::{View, ZoomMode};
 
 /// Size used for pages whose own size cannot be read: A4.
@@ -93,6 +95,10 @@ pub enum Message {
         job: Job,
         outcome: Outcome,
     },
+    Navigation {
+        generation: u64,
+        navigation: Box<Navigation>,
+    },
     /// One page has been searched by the search of this number.
     Searched {
         generation: u64,
@@ -110,6 +116,9 @@ pub struct Opened {
     pub viewer: Viewer,
     pub queue: RenderQueue,
     pub text: TextReader,
+    /// `None` until it has been read.
+    pub outline: Option<Outline>,
+    pub labels: Labels,
 }
 
 /// The job queue of one document; dropping it ends the document's render threads.
@@ -334,6 +343,8 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
             viewer,
             queue: RenderQueue(Arc::clone(&queue)),
             text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
+            outline: None,
+            labels: Labels::default(),
         }),
     };
     // Sent before any tile, so the UI knows the document when the first one arrives.

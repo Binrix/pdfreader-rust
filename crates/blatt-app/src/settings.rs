@@ -10,7 +10,7 @@ use std::{fs, io};
 
 use crate::zoom::ZoomMode;
 
-/// Remembered window geometry and zoom.
+/// Remembered window geometry, sidebar and zoom.
 ///
 /// Besides restoring the window, these values let the first page render
 /// before the window exists, at the size it is going to have.
@@ -24,6 +24,9 @@ pub struct Settings {
     /// Size of the document view in device pixels.
     pub view: (f64, f64),
     pub zoom: ZoomMode,
+    pub sidebar_open: bool,
+    /// Width of the sidebar in logical pixels.
+    pub sidebar_width: f32,
 }
 
 impl Default for Settings {
@@ -34,6 +37,8 @@ impl Default for Settings {
             device_scale: 1.0,
             view: (1000.0, 845.0),
             zoom: ZoomMode::default(),
+            sidebar_open: false,
+            sidebar_width: 240.0,
         }
     }
 }
@@ -90,6 +95,12 @@ impl Settings {
                             .map_or(s.zoom, |v| ZoomMode::nearest(v as f32)),
                     }
                 }
+                "sidebar" => s.sidebar_open = value == "open",
+                "sidebar-width" => {
+                    if let Some(v) = number(value, 100.0, 2000.0) {
+                        s.sidebar_width = v as f32;
+                    }
+                }
                 _ => {}
             }
         }
@@ -109,6 +120,9 @@ impl Settings {
         let _ = writeln!(out, "device-scale = {}", self.device_scale);
         let _ = writeln!(out, "view = {} x {}", self.view.0, self.view.1);
         let _ = writeln!(out, "zoom = {zoom}");
+        let sidebar = if self.sidebar_open { "open" } else { "closed" };
+        let _ = writeln!(out, "sidebar = {sidebar}");
+        let _ = writeln!(out, "sidebar-width = {}", self.sidebar_width);
         out
     }
 }
@@ -165,6 +179,8 @@ mod tests {
                 device_scale: 1.25,
                 view: (2560.0, 1289.0),
                 zoom,
+                sidebar_open: true,
+                sidebar_width: 312.8,
             };
             assert_eq!(Settings::parse(&s.to_text()), s);
         }
@@ -177,7 +193,7 @@ mod tests {
             "\u{0}\u{1}\u{fffd}",
             "=\n==\nzoom",
             "{\"zoom\": 3}",
-            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN",
+            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-width = 0",
         ] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
         }

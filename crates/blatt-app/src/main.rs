@@ -20,10 +20,14 @@ mod check;
 mod document;
 mod highlights;
 mod keys;
+mod labels;
+mod list;
+mod outline;
 mod rows;
 mod scroll;
 mod search;
 mod settings;
+mod sidebar;
 mod text;
 mod tiles;
 mod zoom;
@@ -39,7 +43,7 @@ use crate::settings::Settings;
 mod ui {
     slint::include_modules!();
 }
-use ui::{Area, MainWindow};
+use ui::{Area, MainWindow, OutlineRow};
 
 fn main() -> ExitCode {
     #[cfg(feature = "bench")]

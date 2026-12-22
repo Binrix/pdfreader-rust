@@ -210,6 +210,20 @@ impl Scroller {
         let index = pages.partition_point(|p| p.rect.bottom() <= probe);
         Some(index.min(last) as u32)
     }
+
+    /// Returns the place in the document the user is at, on the current page.
+    pub fn current_place(&self, layout: &Layout, viewport: Rect) -> Option<PagePoint> {
+        let page = self.current_page(layout, viewport)?;
+        if let Some(place) = self.pinned.filter(|p| p.page == page) {
+            return Some(place);
+        }
+        let top = layout.page(page)?.rect.y;
+        Some(PagePoint {
+            page,
+            x: 0.0,
+            y: (probe(layout, viewport) - top) / f64::from(layout.scale()),
+        })
+    }
 }
 
 /// Returns the height in the document that decides where the user is.
@@ -396,7 +410,7 @@ mod tests {
         let v = s.go_to_place(&l, at(0.0), 1, Some((50.0, 80.0))).unwrap();
         // Page 1 starts at 220; the gap of 10 stays above the place.
         assert_eq!((v.x, v.y), (-40.0, 290.0));
-        assert_eq!(s.current_page(&l, v), Some(1));
+        assert_eq!(s.current_place(&l, v).unwrap().page, 1);
         let far = s.go_to_place(&l, v, 1, Some((0.0, 1e9))).unwrap();
         assert_eq!(far.y, 410.0, "not past the page");
     }
@@ -448,6 +462,7 @@ mod tests {
             .reveal(&l, at(0.0), 3, Rect::new(0.0, 5.0, 10.0, 10.0))
             .unwrap();
         assert_eq!(s.current_page(&l, v), Some(3));
+        assert_eq!(s.current_place(&l, v).unwrap().y, 15.0);
         s.scroll_by(&l, v, 0.0, 1.0, false);
         assert!(!s.is_pinned());
     }

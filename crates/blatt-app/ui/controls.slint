@@ -110,17 +110,19 @@ export component TextButton inherits ButtonBase {
     }
 }
 
-// The page number; typing one and pressing Enter goes there.
+// The page number or label; typing one and pressing Enter goes there.
 export component PageField inherits Rectangle {
-    in property <int> page;
+    in property <string> page;
     in property <int> count;
+    // Whether pages have labels such as “iv” instead of plain numbers.
+    in property <bool> labelled;
     in property <bool> enabled: true;
     property <bool> usable: root.enabled && !Modal.open;
     callback go-to(text: string);
     // The user is done with the field, with or without a new page.
     callback left;
 
-    width: 52px;
+    width: root.labelled ? 76px : 52px;
     height: 34px;
     border-radius: 8px;
     border-width: 1px;
@@ -129,7 +131,7 @@ export component PageField inherits Rectangle {
     opacity: root.enabled ? 1 : 0.35;
 
     accessible-role: text-input;
-    accessible-label: @tr("Page number");
+    accessible-label: root.labelled ? @tr("Page") : @tr("Page number");
     accessible-description: @tr("of {}", root.count);
     accessible-value: input.text;
     accessible-enabled: root.usable;
@@ -156,7 +158,7 @@ export component PageField inherits Rectangle {
         height: parent.height;
         enabled: root.usable;
         single-line: true;
-        input-type: number;
+        input-type: root.labelled ? InputType.text : InputType.number;
         horizontal-alignment: center;
         vertical-alignment: center;
         font-size: Theme.text;

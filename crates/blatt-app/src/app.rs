@@ -16,10 +16,11 @@ use slint::{ComponentHandle, Model, ModelRc, RenderingState, Timer, TimerMode, V
 use crate::backlog::{Backlog, PIXELS_PER_FRAME};
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
 use crate::highlights::Highlights;
-use crate::keys::Command;
+use crate::keys::{Command, ListKey};
 use crate::scroll::{self, Bar, Scroller};
 use crate::search::{Anchor, Search};
 use crate::settings::Settings;
+use crate::sidebar::{self, Sidebar};
 use crate::tiles::TileList;
 use crate::zoom::{self, View, WheelZoom, ZoomMode};
 use crate::{Area, MainWindow};
@@ -38,9 +39,9 @@ const SCREEN: f64 = 0.9;
 const MAX_DISTANCE: f64 = 100_000.0;
 /// Interval of the animation timer, twice per frame at 120 Hz.
 const TICK: Duration = Duration::from_millis(4);
-/// Pause between the first complete page and repeating the search, in which the
-/// page appears.
-const SEARCH_DELAY: Duration = Duration::from_millis(50);
+/// Pause between the first complete page and reading outline and labels, in
+/// which the window appears.
+const NAVIGATION_DELAY: Duration = Duration::from_millis(50);
 
 /// Everything the UI thread knows.
 pub struct App {
@@ -63,10 +64,11 @@ pub struct App {
     search: Option<Search>,
     /// Where the next search starts, unless the user has scrolled since.
     search_from: Option<Anchor>,
+    sidebar: Sidebar,
     /// Whether results have arrived that the window does not show yet.
     news: bool,
-    /// Whether the document has been shown completely before.
-    was_complete: bool,
+    /// Whether outline and labels of the document have been asked for.
+    navigation_asked: bool,
     /// Document position that tile and page positions in the GUI refer to.
     origin: Point,
     settings: Settings,
@@ -141,6 +143,8 @@ pub fn create(
     ui.set_tile_areas(tiles.areas());
     ui.set_pages(ModelRc::from(pages.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_sidebar_open(settings.sidebar_open);
+    ui.set_sidebar_width(settings.sidebar_width);
     if let Some(path) = loading {
         ui.set_loading(document::display_name(path).into());
     }
@@ -172,8 +176,9 @@ pub fn create(
         highlights: Highlights::new(&ui),
         search: None,
         search_from: None,
+        sidebar: Sidebar::new(&ui),
         news: false,
-        was_complete: false,
+        navigation_asked: false,
         origin: Point::default(),
         settings,
         animation: Timer::default(),
@@ -211,16 +216,29 @@ fn connect(ui: &MainWindow) {
     ui.on_find_edited(|text| with_app(|app| app.find(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));
     ui.on_find_closed(|| with_app(App::end_search));
+    ui.on_sidebar_changed(|| with_app(App::view_changed));
+    ui.on_list_wheel(|dy| with_app(|app| app.list_wheel(dy)));
+    ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
+    ui.on_open_entry(|entry| with_app(|app| app.go_to_entry(entry as u32)));
+    ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
+    ui.on_list_key(|text| {
+        let key = ListKey::from_key(&text);
+        if let Some(key) = key {
+            with_app(|app| app.list_key(key));
+        }
+        key.is_some()
+    });
     let weak = ui.as_weak();
     ui.on_key(move |text, ctrl, shift, alt| {
         let Some(command) = Command::from_key(&text, ctrl, shift, alt) else {
             return false;
         };
-        // The first three move the focus or call back, which the busy application would miss.
+        // The first four move the focus or call back, which the busy application would miss.
         match (command, weak.upgrade()) {
             (Command::EnterPage, Some(ui)) => ui.invoke_edit_page(),
             (Command::Find, Some(ui)) if ui.get_has_document() => ui.invoke_open_find(),
             (Command::Leave, Some(ui)) => ui.invoke_close_find(),
+            (Command::ToggleSidebar, Some(ui)) => ui.invoke_toggle_sidebar(),
             (Command::FindNext | Command::FindPrevious, Some(ui))
                 if ui.get_has_document() && !ui.get_find_open() =>
             {
@@ -327,6 +345,17 @@ impl App {
                         self.backlog.push(job, outcome);
                     }
                 }
+                Message::Navigation {
+                    generation,
+                    navigation,
+                } => {
+                    if let Some(document) = self.document_of(generation) {
+                        document.outline = Some(navigation.outline);
+                        document.labels = navigation.labels;
+                        self.show_labels();
+                        self.news = true;
+                    }
+                }
                 Message::Searched {
                     generation,
                     search: id,
@@ -371,7 +400,7 @@ impl App {
             .map(|(_, document)| document)
     }
 
-    /// Shows new search results.
+    /// Shows new search results and the outline.
     fn show_news(&mut self) {
         if !std::mem::take(&mut self.news) {
             return;
@@ -407,21 +436,32 @@ impl App {
         self.scroller = Scroller::default();
         self.tiles.clear();
         self.backlog.clear();
+        self.sidebar.clear();
         self.search = None;
         self.search_from = None;
-        self.was_complete = false;
+        self.navigation_asked = false;
         if let Some(old) = self.document.replace((generation, document)) {
             // Freeing some hundred megabytes of tiles takes longer than a frame.
             std::thread::spawn(move || drop(old));
         }
+        self.show_labels();
         // The window may have changed since the document was asked for.
         self.fit_view();
         self.show();
     }
 
-    /// Searches a new document for what the open search bar says.
-    fn repeat_search(&mut self) {
+    fn show_labels(&self) {
+        if let (Some(ui), Some((_, document))) = (self.ui.upgrade(), &self.document) {
+            ui.set_labelled(!document.labels.is_plain());
+        }
+    }
+
+    /// Reads outline and labels, and repeats the search if the search bar is still open.
+    fn read_navigation(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        if let Some((_, document)) = &self.document {
+            document.text.read_navigation();
+        }
         if ui.get_find_open() && self.search.is_none() {
             self.find(&ui.get_find_text());
         }
@@ -515,6 +555,79 @@ impl App {
         }
     }
 
+    /// Calls `f` with the sidebar and what it shows.
+    fn with_sidebar<T>(
+        &mut self,
+        f: impl FnOnce(&mut Sidebar, sidebar::Contents) -> T,
+    ) -> Option<T> {
+        let (_, document) = self.document.as_mut()?;
+        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let contents = sidebar::Contents {
+            outline: document.outline.as_ref(),
+            place: self.scroller.current_place(layout, viewport),
+        };
+        Some(f(&mut self.sidebar, contents))
+    }
+
+    fn show_sidebar(&mut self, ui: &MainWindow) {
+        if !self.scroller.is_pinned() {
+            self.sidebar.pin(None);
+        }
+        self.with_sidebar(|sidebar, contents| sidebar.show(ui, contents));
+    }
+
+    fn list_wheel(&mut self, dy: f32) {
+        let distance = -f64::from(dy * WHEEL_FACTOR * self.view.scale);
+        let notch = dy.abs() >= NOTCH;
+        self.with_sidebar(|sidebar, contents| sidebar.scroll_by(distance, &contents, notch));
+        self.animate();
+        self.show();
+    }
+
+    fn list_scroll_bar(&mut self, position: f32) {
+        self.with_sidebar(|sidebar, contents| sidebar.scroll_bar(position, &contents));
+        self.show();
+    }
+
+    fn list_key(&mut self, key: ListKey) {
+        let outline = self.document.as_mut().and_then(|(_, d)| d.outline.as_mut());
+        match outline.and_then(|outline| self.sidebar.key(key, outline)) {
+            Some(entry) => self.go_to_entry(entry),
+            None => self.show(),
+        }
+    }
+
+    fn toggle_entry(&mut self, entry: u32) {
+        if let Some((_, document)) = &mut self.document
+            && let Some(outline) = &mut document.outline
+        {
+            self.sidebar.toggle(entry, outline);
+        }
+        self.show();
+    }
+
+    /// Goes where an entry of the outline leads; one that leads nowhere opens or closes.
+    fn go_to_entry(&mut self, entry: u32) {
+        let Some((_, document)) = &self.document else {
+            return;
+        };
+        let place = document
+            .outline
+            .as_ref()
+            .and_then(|o| o.entry(entry))
+            .and_then(|e| e.place);
+        let Some(place) = place else {
+            return self.toggle_entry(entry);
+        };
+        let viewer = &document.viewer;
+        let moved =
+            self.scroller
+                .go_to_place(viewer.layout(), viewer.viewport(), place.page, place.at);
+        self.sidebar.pin(Some(entry));
+        self.search_from = None;
+        self.move_to(moved);
+    }
+
     fn show_error(&self, title: &str, text: &str) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_error_title(title.into());
@@ -538,7 +651,11 @@ impl App {
         let screen = viewport.height * SCREEN;
         let sideways = layout.width() > viewport.width;
         match command {
-            Command::Open | Command::EnterPage | Command::Find | Command::Leave => {}
+            Command::Open
+            | Command::EnterPage
+            | Command::Find
+            | Command::Leave
+            | Command::ToggleSidebar => {}
             Command::FindNext => self.find_step(1),
             Command::FindPrevious => self.find_step(-1),
             Command::ZoomIn => self.set_zoom(zoom::step(viewer.zoom(), 1), None),
@@ -561,19 +678,15 @@ impl App {
         }
     }
 
-    /// Goes to the page whose number the user typed; anything else changes nothing.
+    /// Goes to the page whose label or number the user typed; anything else changes nothing.
     pub fn go_to(&mut self, text: &str) {
         let Some((_, document)) = &self.document else {
             return;
         };
         let count = document.viewer.layout().pages().len() as u32;
-        // A number too large for the type is still a page past the end.
-        let digits = text.trim();
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return;
+        if let Some(page) = document.labels.find(text, count) {
+            self.go_to_page(page);
         }
-        let number = digits.parse::<u32>().unwrap_or(u32::MAX);
-        self.go_to_page(number.clamp(1, count) - 1);
     }
 
     fn go_to_page(&mut self, page: u32) {
@@ -587,6 +700,7 @@ impl App {
         let moved = self
             .scroller
             .go_to_page(viewer.layout(), viewer.viewport(), page);
+        self.sidebar.pin(None);
         self.search_from = None;
         self.move_to(moved);
     }
@@ -657,7 +771,7 @@ impl App {
     }
 
     fn animate(&mut self) {
-        if !self.scroller.is_active() {
+        if !self.scroller.is_active() && !self.sidebar.is_active() {
             self.animation.stop();
         } else if !self.animation.running() {
             self.last_step = Instant::now();
@@ -681,6 +795,7 @@ impl App {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_step);
         self.last_step = now;
+        self.sidebar.advance(elapsed);
         let viewport = self.scroller.advance(document.viewer.viewport(), elapsed);
         self.move_to(viewport);
     }
@@ -706,7 +821,7 @@ impl App {
             self.redraw();
         }
         self.show_news();
-        if self.scroller.is_active() {
+        if self.scroller.is_active() || self.sidebar.is_active() {
             self.step();
         }
     }
@@ -745,6 +860,9 @@ impl App {
     /// Reads the size of the document view and adapts to it.
     fn view_changed(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        let sidebar_changed = self.sidebar.read_window(&ui);
+        self.settings.sidebar_open = ui.get_sidebar_open();
+        self.settings.sidebar_width = ui.get_sidebar_width();
         let (width, height) = (ui.get_view_width(), ui.get_view_height());
         let now = view(
             f64::from(width).round(),
@@ -753,6 +871,9 @@ impl App {
         );
         // A minimized window has no size worth adapting to.
         if now == self.view || width < 1.0 || height < 1.0 {
+            if sidebar_changed {
+                self.show();
+            }
             return;
         }
         self.view = now;
@@ -843,18 +964,23 @@ impl App {
         ui.set_share_y(y.size);
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
         ui.set_page(page as i32 + 1);
+        ui.set_page_label(document.labels.of(page).into());
         ui.set_page_scale(layout.scale());
         self.highlights
             .show(&ui, self.search.as_ref(), &frame.pages, origin);
         let status = self.search.as_ref().map(Search::status);
         ui.set_find_status(status.unwrap_or_default().into());
         ui.set_has_match(self.search.as_ref().is_some_and(|s| s.current().is_some()));
+        ui.set_outline_loading(document.outline.is_none());
+        let entries = document.outline.as_ref().map_or(0, |o| o.len());
+        ui.set_outline_count(entries as i32);
         ui.set_zoom_percent(zoom::percent(viewer.zoom()) as i32);
         ui.set_fits_width(self.zoom == ZoomMode::FitWidth);
         ui.set_fits_page(self.zoom == ZoomMode::FitPage);
+        self.show_sidebar(&ui);
 
-        if frame.complete && !std::mem::replace(&mut self.was_complete, true) {
-            Timer::single_shot(SEARCH_DELAY, || with_app(App::repeat_search));
+        if frame.complete && !std::mem::replace(&mut self.navigation_asked, true) {
+            Timer::single_shot(NAVIGATION_DELAY, || with_app(App::read_navigation));
         }
     }
 

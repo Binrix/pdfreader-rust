@@ -1,4 +1,4 @@
-//! Searching the text of the open document, away from the UI thread.
+//! Reading text and navigation of the open document, away from the UI thread.
 //!
 //! The renderer keeps its text to itself, so the document is parsed a second
 //! time from the same bytes. That waits for the first request, because the
@@ -13,12 +13,24 @@ use std::thread;
 use blatt_text::{SearchQuery, TextDocument};
 
 use crate::document::{Message, Outbox};
+use crate::labels::Labels;
+use crate::outline::Outline;
 use crate::search::PageResult;
 
-struct Request {
-    id: u64,
-    query: SearchQuery,
-    start: u32,
+/// Everything for finding one's way around a document.
+#[derive(Debug, Default)]
+pub struct Navigation {
+    pub outline: Outline,
+    pub labels: Labels,
+}
+
+enum Request {
+    Navigation,
+    Search {
+        id: u64,
+        query: SearchQuery,
+        start: u32,
+    },
 }
 
 /// The thread that reads the text of one document; dropping this ends it.
@@ -40,7 +52,7 @@ impl TextReader {
             outbox,
             latest: Arc::clone(&latest),
         };
-        // Without the thread there is no search, but still a document to read.
+        // Without the thread there is no outline and no search, but still a document to read.
         let _ = thread::Builder::new()
             .name("text".into())
             .spawn(move || reader.run(&rx));
@@ -51,6 +63,11 @@ impl TextReader {
         }
     }
 
+    /// Asks for outline and page labels; they arrive as [`Message::Navigation`].
+    pub fn read_navigation(&self) {
+        let _ = self.requests.send(Request::Navigation);
+    }
+
     /// Starts a search from page `start` on and ends the previous one.
     ///
     /// Returns its number. Every page is reported as [`Message::Searched`],
@@ -59,7 +76,7 @@ impl TextReader {
         self.next += 1;
         let id = self.next;
         self.latest.store(id, Ordering::Relaxed);
-        let _ = self.requests.send(Request { id, query, start });
+        let _ = self.requests.send(Request::Search { id, query, start });
         id
     }
 
@@ -94,7 +111,18 @@ impl Reader {
             return;
         };
         loop {
-            self.search(&doc, request.id, &request.query, request.start);
+            match request {
+                Request::Navigation => {
+                    self.outbox.send(Message::Navigation {
+                        generation: self.generation,
+                        navigation: Box::new(Navigation {
+                            outline: Outline::new(doc.outline(), doc.page_count()),
+                            labels: Labels::new(doc.page_labels()),
+                        }),
+                    });
+                }
+                Request::Search { id, query, start } => self.search(&doc, id, &query, start),
+            }
             let Ok(next) = requests.recv() else { return };
             request = next;
         }
@@ -102,9 +130,15 @@ impl Reader {
 
     fn report_nothing(&self, first: Request, requests: &Receiver<Request>) {
         for request in std::iter::once(first).chain(requests) {
-            self.outbox.send(Message::Unsearchable {
-                generation: self.generation,
-                search: request.id,
+            self.outbox.send(match request {
+                Request::Navigation => Message::Navigation {
+                    generation: self.generation,
+                    navigation: Box::default(),
+                },
+                Request::Search { id, .. } => Message::Unsearchable {
+                    generation: self.generation,
+                    search: id,
+                },
             });
         }
     }
@@ -263,6 +297,20 @@ mod tests {
         // The channel ends once the last thread has dropped its sender.
         while inbox.wait(Duration::from_secs(20)).is_some() {}
         assert!(inbox.is_closed());
+    }
+
+    #[test]
+    fn a_document_without_navigation_says_so() {
+        let (reader, inbox) = reader(pdf(&["x"]));
+        reader.read_navigation();
+        let Some(Message::Navigation {
+            generation: 7,
+            navigation,
+        }) = inbox.wait(Duration::from_secs(20))
+        else {
+            panic!("expected the navigation");
+        };
+        assert!(navigation.outline.len() == 0 && navigation.labels.is_plain());
     }
 
     #[test]

@@ -26,7 +26,8 @@ export component DocumentView inherits Rectangle {
     // Position of the origin in the view.
     in property <float> origin-x;
     in property <float> origin-y;
-    in property <int> page;
+    // Number or label of the current page.
+    in property <string> page;
     in property <int> page-count;
     // Matches of a search in points, for each page that has any. Apart from the
     // positions of these pages, which change more often.

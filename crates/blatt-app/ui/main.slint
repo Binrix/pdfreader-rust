@@ -3,8 +3,9 @@ import { Toolbar } from "toolbar.slint";
 import { DocumentView, Area } from "document-view.slint";
 import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
 import { FindBar } from "find-bar.slint";
+import { Sidebar, OutlineRow } from "sidebar.slint";
 
-export { Area, Theme }
+export { Area, OutlineRow, Theme }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -36,6 +37,9 @@ export component MainWindow inherits Window {
 
     // Counted from 1.
     in property <int> page;
+    // What the document calls it, such as “iv”; the number if it has no name.
+    in property <string> page-label;
+    in property <bool> labelled;
     in property <int> page-count;
     in property <int> zoom-percent: 100;
     in property <bool> fits-width;
@@ -45,6 +49,22 @@ export component MainWindow inherits Window {
     in property <string> find-status;
     in property <bool> has-match;
     out property <string> find-text: find-bar.text;
+
+    in-out property <bool> sidebar-open;
+    in-out property <length> sidebar-width <=> sidebar.wanted-width;
+    in property <[OutlineRow]> outline-rows <=> sidebar.outline-rows;
+    in property <int> outline-count <=> sidebar.outline-count;
+    in property <bool> outline-loading <=> sidebar.outline-loading;
+    in property <float> outline-row-height <=> sidebar.outline-row-height;
+    in property <int> section <=> sidebar.section;
+    in property <int> outline-cursor <=> sidebar.outline-cursor;
+    in property <int> outline-cursor-row <=> sidebar.outline-cursor-row;
+    in property <float> list-origin <=> sidebar.list-origin;
+    in property <float> list-position <=> sidebar.list-position;
+    in property <float> list-share <=> sidebar.list-share;
+    // Size of the list in the sidebar in device pixels.
+    out property <float> list-width: sidebar.list-width;
+    out property <float> list-height: sidebar.list-height;
 
     // Size of the document view in device pixels.
     out property <float> view-width: view.width / 1phx;
@@ -67,6 +87,12 @@ export component MainWindow inherits Window {
     callback find-edited(text: string);
     callback find-step(by: int);
     callback find-closed;
+    callback sidebar-changed;
+    callback list-wheel <=> sidebar.wheel;
+    callback list-scroll-to <=> sidebar.scroll-to;
+    callback list-key <=> sidebar.key;
+    callback open-entry <=> sidebar.open-entry;
+    callback toggle-entry <=> sidebar.toggle-entry;
     callback wheel <=> view.wheel;
     callback scroll-to-x <=> view.scroll-to-x;
     callback scroll-to-y <=> view.scroll-to-y;
@@ -89,8 +115,14 @@ export component MainWindow inherits Window {
         }
         view.focus();
     }
+    public function toggle-sidebar() {
+        root.sidebar-open = !root.sidebar-open;
+        root.sidebar-changed();
+        if !root.sidebar-open { view.focus(); }
+    }
+
     title: root.document-name == "" ? "Blatt" : root.document-name + " – Blatt";
-    min-width: 560px;
+    min-width: 620px;
     min-height: 320px;
     preferred-width: 1000px;
     preferred-height: 900px;
@@ -100,6 +132,8 @@ export component MainWindow inherits Window {
     changed view-width => { root.view-changed(); }
     changed view-height => { root.view-changed(); }
     changed device-scale => { root.view-changed(); }
+    changed list-width => { root.view-changed(); }
+    changed list-height => { root.view-changed(); }
 
     // Around everything, so shortcuts work wherever the focus is.
     keys := FocusScope {
@@ -113,11 +147,18 @@ export component MainWindow inherits Window {
         }
 
         VerticalLayout {
+            // Set, so that the window does not take its size from the sidebar, which depends on it.
+            x: 0px;
+            width: root.width;
+            height: root.height;
             toolbar := Toolbar {
                 document-name: root.document-name;
                 has-document: root.has-document;
-                page: root.page;
+                page: root.page-label;
+                page-number: root.page;
+                labelled: root.labelled;
                 page-count: root.page-count;
+                sidebar-open: root.sidebar-open;
                 find-open: root.find-open;
                 zoom-percent: root.zoom-percent;
                 fits-width: root.fits-width;
@@ -132,6 +173,7 @@ export component MainWindow inherits Window {
                 fit-width => { root.fit-width(); }
                 fit-page => { root.fit-page(); }
                 leave-page-field => { view.focus(); }
+                toggle-sidebar => { root.toggle-sidebar(); }
                 toggle-find => { if root.find-open { root.close-find(); } else { root.open-find(); } }
             }
             if root.error-title != "": Banner {
@@ -151,13 +193,17 @@ export component MainWindow inherits Window {
                 close => { root.close-find(); }
                 scroll-key(text) => { root.key(text, false, false, false); }
             }
-            // The sidebar goes to the left of the document.
             HorizontalLayout {
                 vertical-stretch: 1;
+                sidebar := Sidebar {
+                    open: root.sidebar-open;
+                    widest: min(480px, root.width - 320px);
+                    has-document: root.has-document;
+                }
                 Rectangle {
                     horizontal-stretch: 1;
                     view := DocumentView {
-                        page: root.page;
+                        page: root.page-label;
                         page-count: root.page-count;
                     }
                     if !root.has-document: StartView {
