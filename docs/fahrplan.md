@@ -14,6 +14,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 4 | Viewer-Kern | Crate `blatt-view`. [viewer-kern.md](viewer-kern.md) |
 | 5 | Text und Gliederung | Crate `blatt-text`. [spike-text.md](spike-text.md) |
 | 9 | Viewer-Kern angepasst | Planen vor dem Fenster, grobe Seitenstufe, Raster-Threads pro Aufruf. [viewer-kern.md](viewer-kern.md) |
+| 6 | Oberfläche | `blatt-app` öffnet, scrollt und zoomt PDFs in einem Slint-Fenster. Erste Seite scharf nach 0,42 s, Scrollen mit 120 Hz. [oberflaeche.md](oberflaeche.md) |
 
 ## Entschieden: FemtoVG als Slint-Renderer
 
@@ -25,8 +26,7 @@ Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
 | # | Schritt | Ergebnis | wartet auf |
 |---|---|---|---|
-| 6 | **Oberfläche**: Ein Slint-Fenster in `blatt-app` mit Öffnen, Scrollen, Zoom, Seitenanzeige und Über-Dialog mit `AboutSlint`. | Erste benutzbare Version, gegen die Werte der Spikes gemessen | – |
-| 7 | **Suche, Miniaturen, Gliederungsleiste** | Viewer 0.1 | 6 |
+| 7 | **Suche, Miniaturen, Gliederungsleiste** | Viewer 0.1 | – |
 
 ## Bearbeiten 0.2
 
@@ -38,6 +38,7 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 
 ## Später und nebenbei
 
+- **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Die Lizenzliste der Abhängigkeiten ist Pflicht vor einer Veröffentlichung. Siehe [oberflaeche.md](oberflaeche.md).
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften.
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
 - **Slint:** Drei Detailfragen zur Lizenz stehen in [lizenz-slint.md](lizenz-slint.md). Die Frage zu Plugin-Panels muss geklärt sein, bevor die Plugin-API festgeschrieben wird.

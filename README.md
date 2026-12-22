@@ -18,10 +18,10 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
-| `blatt-app` | Die Anwendung (Binary `blatt`). Bis zum GUI-Spike ein kleines CLI. |
+| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen und Zoom. |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
-Heute nutzt `blatt-app` nur `blatt-pdf`; die übrigen Crates kommen mit der Oberfläche dazu.
+Heute nutzt `blatt-app` nur `blatt-view`, `blatt-render` und `blatt-render-hayro`; Suche, Bearbeiten und Erweiterungen sind noch nicht angebunden.
 
 Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md). Sie werden nicht eingecheckt; `.\tools\fetch-corpus.ps1` lädt 100 frei lizenzierte Dateien (114 MB) und prüft ihre Prüfsummen.
 
@@ -40,8 +40,10 @@ cargo clippy --workspace --all-targets
 ```
 
 ```powershell
-cargo run -p blatt-app -- pfad\zur\datei.pdf
+cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
+
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md)
 
 ## Renderer-Spike
 

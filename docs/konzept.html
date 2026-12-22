@@ -242,7 +242,7 @@ footer{color:var(--mute);font-size:14px}
 
 <header class="band">
 <div class="wrap">
-  <span class="tag">Konzept · Arbeitstitel „Blatt“ · Stand 21.12.2026, mit Ergebnissen aus Renderer- und GUI-Spike</span>
+  <span class="tag">Konzept · Arbeitstitel „Blatt“ · Stand 22.12.2026, mit Ergebnissen aus Renderer- und GUI-Spike</span>
   <h1>Ein PDF-Reader in Rust mit nacktem Kern</h1>
   <p class="lead"><b>Urteil: Die Idee trägt</b> – wenn „ultra-performant“ zu messbaren Zielwerten wird, „Bearbeiten“ auf Seiten, Anmerkungen und Formulare begrenzt bleibt und die Plugin-Fähigkeit von Anfang an in der Architektur steckt, die Plugin-Laufzeit aber erst nach einem stabilen Kern kommt. <b>Die Spikes bestätigen das:</b> 120 Hz beim Scrollen, typische Seiten in unter 20 ms gerendert. Vorläufige Wahl: hayro als Renderer, Slint als Oberfläche. Der Start braucht mit knapp 0,5 s länger als geplant.</p>
   <nav class="nav scroll" aria-label="Abschnitte">
@@ -603,7 +603,7 @@ world plugin {
   <div class="steps">
     <div class="step"><small>erledigt, Dezember 2026</small><b>Spike</b><p>PDFium gegen hayro, iced gegen Slint – gemessen auf synthetischen und drei echten PDFs.</p><em>Vorauswahl: hayro und Slint</em></div>
     <div class="step"><small>erledigt, Dezember 2026</small><b>Spike, Teil 2</b><p>Kacheln, Nachrendern und Zoom, Startzeit, Darstellungstreue auf 100 PDFs, Lizenz.</p><em>Entschieden: hayro und Slint</em></div>
-    <div class="step"><small>Version 0.1 · läuft</small><b>Viewer</b><p>Lesen komplett: Kacheln, Cache, Suche, Gliederung, Miniaturen.</p><em>Alle Zielwerte erreicht</em></div>
+    <div class="step"><small>Version 0.1 · läuft</small><b>Viewer</b><p>Lesen komplett: Öffnen, Scrollen und Zoom laufen in <code>blatt-app</code>. Suche, Gliederung und Miniaturen folgen.</p><em>Alle Zielwerte erreicht</em></div>
     <div class="step"><small>Version 0.2</small><b>Bearbeiten</b><p>Befehle, Undo, Anmerkungen, Seiten, Formulare, inkrementelles Speichern.</p><em>Alltagstauglich</em></div>
     <div class="step"><small>Version 0.3</small><b>Interne API</b><p>Eigene Funktionen als eingebaute Erweiterungen umbauen, API als 0.x veröffentlichen.</p><em>API von innen erprobt</em></div>
     <div class="step"><small>Version 1.0</small><b>Plugin-Host</b><p>wasmtime, Rechte, SDK mit Vorlage, erste Plugins.</p><em>Fremde Plugins installierbar</em></div>
@@ -628,8 +628,6 @@ world plugin {
   </div>
   <h3 style="margin-top:36px">Nächste Schritte</h3>
   <ol class="next">
-    <li>Viewer-Kern um die Erkenntnisse aus dem Start- und Zoom-Spike erweitern.</li>
-    <li>Fenster in <code>blatt-app</code>: Öffnen, Scrollen, Zoom, Seitenanzeige, Über-Dialog.</li>
     <li>Suche, Miniaturen und Gliederungsleiste – damit ist der Viewer 0.1 vollständig.</li>
     <li>Später: Systemschriften an hayro anbinden, damit nicht eingebettete Schriften (vor allem CJK) erscheinen.</li>
   </ol>
