@@ -324,7 +324,12 @@ impl App {
     ///
     /// Tiles wait for the next frame if there is one to wait for.
     pub fn receive(&mut self) {
-        for message in self.inbox.take() {
+        #[cfg(feature = "bench")]
+        let start = Instant::now();
+        let messages = self.inbox.take();
+        #[cfg(feature = "bench")]
+        let count = messages.len();
+        for message in messages {
             match message {
                 Message::Opened {
                     generation,
@@ -394,6 +399,10 @@ impl App {
                 }
                 Message::Opened { .. } | Message::Failed { .. } => {}
             }
+        }
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            bench.received(count, start);
         }
         if !self.frames_announced {
             // The software renderer uploads nothing.
