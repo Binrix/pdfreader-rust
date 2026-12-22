@@ -114,7 +114,7 @@ fn coarse() -> Config {
 struct Env {
     fake: Fake,
     doc: Vec<Size>,
-    viewer: Viewer,
+    viewer: Viewer<Vec<u8>>,
 }
 
 impl Env {
@@ -131,9 +131,9 @@ impl Env {
         }
     }
 
-    fn render(&self, job: &Job) -> Outcome {
+    fn render(&self, job: &Job) -> Outcome<Vec<u8>> {
         match self.fake.render_tile(&self.doc, &job.request, &job.cancel) {
-            Ok(Some(tile)) => Outcome::Rendered(tile),
+            Ok(Some(tile)) => job.cut(&tile),
             Ok(None) => Outcome::Cancelled,
             Err(e) => Outcome::Failed(e.to_string()),
         }
@@ -156,7 +156,7 @@ fn area(r: Option<Rect>) -> f64 {
 }
 
 /// Area of the viewport covered by page content.
-fn page_area(frame: &Frame, vp: Rect) -> f64 {
+fn page_area(frame: &Frame<Vec<u8>>, vp: Rect) -> f64 {
     frame
         .pages
         .iter()
@@ -165,7 +165,7 @@ fn page_area(frame: &Frame, vp: Rect) -> f64 {
 }
 
 /// Area of the viewport covered by tiles; tiles of one scale never overlap.
-fn tile_area(frame: &Frame, vp: Rect, scale: Option<f32>) -> f64 {
+fn tile_area(frame: &Frame<Vec<u8>>, vp: Rect, scale: Option<f32>) -> f64 {
     frame
         .tiles
         .iter()
@@ -427,9 +427,9 @@ fn gpu_tiles_carry_the_right_pixels() {
         .find(|d| (d.tile.x, d.tile.y) == (512, 256))
         .unwrap();
     assert_eq!((corner.tile.width, corner.tile.height), (88, 44));
-    assert_eq!(&corner.tile.rgba[..4], &pixel(0, 512, 256));
+    assert_eq!(&corner.tile.pixels[..4], &pixel(0, 512, 256));
     assert_eq!(
-        &corner.tile.rgba[corner.tile.rgba.len() - 4..],
+        &corner.tile.pixels[corner.tile.pixels.len() - 4..],
         &pixel(0, 599, 299)
     );
     // Page 0 starts at the 16 px gap.
@@ -464,7 +464,7 @@ fn late_tiles_of_an_old_zoom_are_dropped() {
             .render_tile(&e.doc, &job.request, &CancelToken::new())
             .unwrap()
             .unwrap();
-        assert!(!e.viewer.finish(job, Outcome::Rendered(tile)));
+        assert!(!e.viewer.finish(job, job.cut(&tile)));
     }
     assert_eq!(e.viewer.cache_bytes(), 0);
 }
@@ -488,8 +488,8 @@ fn workers_render_until_the_view_is_complete() {
     let fake = Fake::default();
     let doc = vec![PAGE; 20];
     let queue = JobQueue::new();
-    let mut viewer = Viewer::new(doc.clone(), config());
-    let (tx, rx) = mpsc::channel::<(Job, Outcome)>();
+    let mut viewer = Viewer::<Vec<u8>>::new(doc.clone(), config());
+    let (tx, rx) = mpsc::channel::<(Job, Outcome<Vec<u8>>)>();
 
     std::thread::scope(|s| {
         for _ in 0..2 {
@@ -614,7 +614,7 @@ fn wrongly_guessed_scale_never_counts_as_sharp() {
         .render_tile(&e.doc, &late.request, &CancelToken::new())
         .unwrap()
         .unwrap();
-    assert!(!e.viewer.finish(late, Outcome::Rendered(tile)));
+    assert!(!e.viewer.finish(late, late.cut(&tile)));
 
     let frame = e.viewer.frame();
     assert!(!frame.complete);
@@ -702,7 +702,7 @@ fn coarse_images_follow_the_device_scale_but_stay_small() {
         width: 595.0,
         height: 842.0,
     };
-    let mut viewer = Viewer::new(vec![a4], Config::default());
+    let mut viewer = Viewer::<Vec<u8>>::new(vec![a4], Config::default());
     viewer.set_device_scale(1.25);
     let key = viewer.coarse_key(0).unwrap();
     assert_eq!(key.scale(), 0.625);
@@ -712,10 +712,10 @@ fn coarse_images_follow_the_device_scale_but_stay_small() {
         width: 14_400.0,
         height: 7_200.0,
     };
-    let viewer = Viewer::new(vec![poster], Config::default());
+    let viewer = Viewer::<Vec<u8>>::new(vec![poster], Config::default());
     assert!(viewer.coarse_key(0).unwrap().edge <= COARSE_MAX_EDGE + 1);
 
-    let off = Viewer::new(vec![a4], config());
+    let off = Viewer::<Vec<u8>>::new(vec![a4], config());
     assert_eq!(off.coarse_key(0), None);
 }
 
@@ -761,5 +761,5 @@ fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
 #[test]
 fn viewer_can_move_between_threads() {
     fn assert_send<T: Send>() {}
-    assert_send::<Viewer>();
+    assert_send::<Viewer<Vec<u8>>>();
 }

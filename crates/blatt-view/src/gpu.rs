@@ -1,6 +1,7 @@
-//! Render tiles split into GPU tiles.
+//! Render tiles cut into GPU tiles.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use blatt_render::{Priority, Tile, TileRequest};
 
@@ -60,10 +61,33 @@ impl RenderKey {
     }
 }
 
+/// Memory for the pixels of a [`GpuTile`].
+///
+/// The GUI chooses the type. If its toolkit can draw from it directly, the
+/// render thread writes the only copy of the pixels, and the GUI thread just
+/// passes it on.
+pub trait PixelBuffer {
+    /// Creates a buffer for `width` × `height` RGBA8 pixels of any color.
+    fn with_size(width: u32, height: u32) -> Self;
+
+    /// Returns the bytes of all pixels, row by row without gaps.
+    fn bytes_mut(&mut self) -> &mut [u8];
+}
+
+impl PixelBuffer for Vec<u8> {
+    fn with_size(width: u32, height: u32) -> Self {
+        vec![0; width as usize * height as usize * 4]
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self
+    }
+}
+
 /// A piece of a rendered tile, sized for one GPU texture.
 #[derive(Debug)]
-pub struct GpuTile {
-    /// Unique for the lifetime of a [`Viewer`](crate::Viewer); a re-rendered tile gets a new id.
+pub struct GpuTile<P> {
+    /// Unique within the process; a tile rendered again gets a new id.
     pub id: u64,
     pub page: u32,
     /// Device pixels per PDF point the pixels were rendered at.
@@ -74,18 +98,27 @@ pub struct GpuTile {
     pub width: u32,
     pub height: u32,
     /// RGBA8 pixels with premultiplied alpha, row-major, as the renderer delivered them.
-    pub rgba: Vec<u8>,
+    pub pixels: P,
 }
 
-/// Cuts a render tile into GPU tiles of at most `gpu_edge` pixels.
+impl<P> GpuTile<P> {
+    /// Returns the size of the pixels in bytes.
+    pub fn bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+}
+
+/// Cuts a render tile into GPU tiles of at most `gpu_edge` pixels, row by row.
 ///
 /// Returns `None` if the pixel buffer does not match the tile's size.
-pub(crate) fn split(
+pub(crate) fn cut<P: PixelBuffer>(
     tile: &Tile,
     key: RenderKey,
     gpu_edge: u32,
-    next_id: &mut u64,
-) -> Option<Vec<Arc<GpuTile>>> {
+) -> Option<Vec<Arc<GpuTile<P>>>> {
+    /// Several render threads cut at the same time.
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
     let (w, h) = (tile.width, tile.height);
     if w == 0 || h == 0 || tile.rgba.len() != w as usize * h as usize * 4 {
         return None;
@@ -98,22 +131,21 @@ pub(crate) fn split(
     for sy in (0..h).step_by(g as usize) {
         for sx in (0..w).step_by(g as usize) {
             let (pw, ph) = (g.min(w - sx), g.min(h - sy));
-            let row_bytes = pw as usize * 4;
-            let mut rgba = Vec::with_capacity(row_bytes * ph as usize);
-            for y in sy..sy + ph {
-                let start = y as usize * stride + sx as usize * 4;
-                rgba.extend_from_slice(&tile.rgba[start..start + row_bytes]);
+            let mut pixels = P::with_size(pw, ph);
+            let (left, row_bytes) = (sx as usize * 4, pw as usize * 4);
+            let source = tile.rgba[sy as usize * stride..].chunks_exact(stride);
+            for (to, from) in pixels.bytes_mut().chunks_exact_mut(row_bytes).zip(source) {
+                to.copy_from_slice(&from[left..left + row_bytes]);
             }
-            *next_id += 1;
             out.push(Arc::new(GpuTile {
-                id: *next_id,
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 page: key.page,
                 scale: key.scale(),
                 x: ox + sx,
                 y: oy + sy,
                 width: pw,
                 height: ph,
-                rgba,
+                pixels,
             }));
         }
     }
@@ -143,11 +175,31 @@ mod tests {
         }
     }
 
+    /// Pixels that keep their size, as the buffers of GUI toolkits do.
+    struct Sized {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    }
+
+    impl PixelBuffer for Sized {
+        fn with_size(width: u32, height: u32) -> Self {
+            Self {
+                width,
+                height,
+                pixels: Vec::with_size(width, height),
+            }
+        }
+
+        fn bytes_mut(&mut self) -> &mut [u8] {
+            &mut self.pixels
+        }
+    }
+
     #[test]
-    fn split_covers_the_tile_with_smaller_edge_pieces() {
+    fn pieces_cover_the_tile() {
         let key = RenderKey::new(0, 1.0, 8, 1, 2);
-        let mut id = 0;
-        let parts = split(&tile(8, 6), key, 4, &mut id).unwrap();
+        let parts = cut::<Vec<u8>>(&tile(8, 6), key, 4).unwrap();
         let geo: Vec<_> = parts
             .iter()
             .map(|p| (p.x, p.y, p.width, p.height))
@@ -156,18 +208,34 @@ mod tests {
             geo,
             [(8, 16, 4, 4), (12, 16, 4, 4), (8, 20, 4, 2), (12, 20, 4, 2)]
         );
-        // First pixel of the bottom-right piece is tile pixel (4, 4).
-        assert_eq!(&parts[3].rgba[..4], &[4, 4, 0, 255]);
-        assert_eq!(parts[3].rgba.len(), 4 * 2 * 4);
-        assert_eq!(id, 4);
+        assert!(parts.windows(2).all(|p| p[0].id < p[1].id));
     }
 
     #[test]
-    fn split_rejects_mismatched_buffers() {
+    fn every_kind_of_buffer_gets_the_same_pixels() {
+        let key = RenderKey::new(0, 1.0, 8, 1, 2);
+        let source = tile(7, 6);
+        let plain = cut::<Vec<u8>>(&source, key, 4).unwrap();
+        let sized = cut::<Sized>(&source, key, 4).unwrap();
+        assert_eq!((plain.len(), sized.len()), (4, 4));
+        for (a, b) in plain.iter().zip(&sized) {
+            assert_eq!((b.pixels.width, b.pixels.height), (b.width, b.height));
+            assert_eq!(a.pixels, b.pixels.pixels);
+            assert_eq!(a.bytes(), a.pixels.len());
+            // The pixels of `tile` hold their own position.
+            let expected = (0..a.height).flat_map(|y| {
+                (0..a.width).flat_map(move |x| [(a.x - 8 + x) as u8, (a.y - 16 + y) as u8, 0, 255])
+            });
+            assert!(a.pixels.iter().copied().eq(expected));
+        }
+    }
+
+    #[test]
+    fn mismatched_buffers_are_rejected() {
         let mut t = tile(8, 6);
         t.rgba.pop();
         let key = RenderKey::new(0, 1.0, 8, 1, 2);
-        assert!(split(&t, key, 4, &mut 0).is_none());
+        assert!(cut::<Vec<u8>>(&t, key, 4).is_none());
     }
 
     #[test]

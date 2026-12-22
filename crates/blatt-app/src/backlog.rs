@@ -7,7 +7,9 @@
 use std::collections::VecDeque;
 
 use blatt_render::Priority;
-use blatt_view::{Job, Outcome};
+use blatt_view::Job;
+
+use crate::pixels::Outcome;
 
 /// Pixels of new visible tiles per frame: one full render tile of the viewer core.
 pub const PIXELS_PER_FRAME: u64 = 1024 * 1024;
@@ -51,10 +53,13 @@ impl Backlog {
 fn upload(job: &Job, outcome: &Outcome) -> u64 {
     match outcome {
         // Tiles off screen stay in main memory until they are scrolled to.
-        Outcome::Rendered(tile)
+        Outcome::Rendered(tiles)
             if job.request.priority == Priority::Visible && !job.cancel.is_cancelled() =>
         {
-            u64::from(tile.width) * u64::from(tile.height)
+            tiles
+                .iter()
+                .map(|t| u64::from(t.width) * u64::from(t.height))
+                .sum()
         }
         _ => 0,
     }
@@ -77,12 +82,13 @@ mod tests {
                 row: 0,
                 priority,
             },
+            gpu_edge: 5,
             cancel: CancelToken::default(),
         }
     }
 
     fn rendered() -> Outcome {
-        Outcome::Rendered(Tile {
+        job(0, Priority::Visible).cut(&Tile {
             page: 0,
             scale: 1.0,
             edge: 10,

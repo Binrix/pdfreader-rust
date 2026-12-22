@@ -13,13 +13,13 @@ use crate::viewer::Drawable;
 pub(crate) type Rank = (u8, f64);
 
 /// A cached render tile and its GPU tiles.
-type Entry<'a> = (&'a RenderKey, &'a [Arc<GpuTile>]);
+type Entry<'a, P> = (&'a RenderKey, &'a [Arc<GpuTile<P>>]);
 
 /// What cached tiles of other levels contribute to the gaps of a view.
-#[derive(Debug, Default)]
-pub(crate) struct Cover {
+#[derive(Debug)]
+pub(crate) struct Cover<P> {
     /// Stand-ins clipped to the gaps; empty unless asked for.
-    pub(crate) drawables: Vec<(Rank, Drawable)>,
+    pub(crate) drawables: Vec<(Rank, Drawable<P>)>,
     /// Render tiles that fill part of a gap.
     pub(crate) in_use: HashSet<RenderKey>,
     /// Pages with a gap that no single level fills, in the order of `missing`.
@@ -38,20 +38,24 @@ fn quality(s: f64, cur: f64) -> Rank {
 ///
 /// `missing` holds the page and the visible part of each missing sharp
 /// tile of the current level (`scale`, `edge`).
-pub(crate) fn scan(
-    cache: &TileCache,
+pub(crate) fn scan<P>(
+    cache: &TileCache<P>,
     layout: &Layout,
     scale: f32,
     edge: u32,
     missing: &[(u32, Rect)],
     draw: bool,
-) -> Cover {
-    let mut out = Cover::default();
+) -> Cover<P> {
+    let mut out = Cover {
+        drawables: Vec::new(),
+        in_use: HashSet::new(),
+        uncovered: Vec::new(),
+    };
     if missing.is_empty() {
         return out;
     }
     let pages: HashSet<u32> = missing.iter().map(|(p, _)| *p).collect();
-    let mut by_page: HashMap<u32, Vec<Entry<'_>>> = HashMap::new();
+    let mut by_page: HashMap<u32, Vec<Entry<'_, P>>> = HashMap::new();
     for (key, tiles) in cache.iter() {
         if pages.contains(&key.page) && !key.is_level(scale, edge) && !tiles.is_empty() {
             by_page.entry(key.page).or_default().push((key, tiles));
@@ -67,7 +71,7 @@ pub(crate) fn scan(
         for &(key, tiles) in by_page.get(&page).into_iter().flatten() {
             let s = f64::from(key.scale());
             let f = cur / s;
-            let place = |t: &GpuTile| {
+            let place = |t: &GpuTile<P>| {
                 Rect::new(
                     slot.rect.x + f64::from(t.x) * f,
                     slot.rect.y + f64::from(t.y) * f,

@@ -5,9 +5,12 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
-use blatt_render::{CancelToken, Priority, Size, Tile, TileGrid, TileRequest};
-use blatt_view::{Job, Outcome, Rect};
+use blatt_render::{CancelToken, Priority, Size, TileGrid, TileRequest};
+use blatt_view::{Job, Rect};
+
+use crate::pixels::{GpuTile, Outcome};
 
 /// Largest size of a thumbnail in logical pixels.
 const BOX: (f64, f64) = (120.0, 168.0);
@@ -30,7 +33,7 @@ pub struct Cell {
 }
 
 struct Thumb {
-    tile: Tile,
+    tile: Arc<GpuTile>,
     used: u64,
 }
 
@@ -201,16 +204,19 @@ impl Thumbs {
             if !self.issued.contains_key(&page) {
                 self.next_id += 1;
                 let scale = self.page_scale(page);
+                let edge = TileGrid::whole_page(self.sizes[page as usize], scale).edge;
                 let job = Job {
                     id: self.next_id,
                     request: TileRequest {
                         page,
                         scale,
-                        edge: TileGrid::whole_page(self.sizes[page as usize], scale).edge,
+                        edge,
                         col: 0,
                         row: 0,
                         priority: Priority::Thumbnail,
                     },
+                    // In one piece.
+                    gpu_edge: edge,
                     cancel: CancelToken::new(),
                 };
                 self.issued.insert(page, job);
@@ -239,14 +245,17 @@ impl Thumbs {
             return false;
         }
         match outcome {
-            Outcome::Rendered(tile) => {
-                self.bytes += tile.rgba.len();
+            Outcome::Rendered(tiles) => {
+                let Some(tile) = tiles.into_iter().next() else {
+                    return false;
+                };
+                self.bytes += tile.bytes();
                 let thumb = Thumb {
                     tile,
                     used: self.clock,
                 };
                 if let Some(old) = self.cache.insert(page, thumb) {
-                    self.bytes -= old.tile.rgba.len();
+                    self.bytes -= old.tile.bytes();
                 }
                 self.evict();
                 self.cache.contains_key(&page)
@@ -260,8 +269,8 @@ impl Thumbs {
     }
 
     /// Returns the picture of a page, if it has been rendered.
-    pub fn picture(&self, page: u32) -> Option<&Tile> {
-        self.cache.get(&page).map(|t| &t.tile)
+    pub fn picture(&self, page: u32) -> Option<&GpuTile> {
+        self.cache.get(&page).map(|t| &*t.tile)
     }
 
     /// Removes the thumbnails out of view for the longest time until the rest fits.
@@ -276,7 +285,7 @@ impl Thumbs {
             let Some(thumb) = oldest.and_then(|page| self.cache.remove(&page)) else {
                 break;
             };
-            self.bytes -= thumb.tile.rgba.len();
+            self.bytes -= thumb.tile.bytes();
         }
     }
 
@@ -305,6 +314,8 @@ impl Thumbs {
 
 #[cfg(test)]
 mod tests {
+    use blatt_render::Tile;
+
     use super::*;
 
     const A4: Size = Size {
@@ -328,7 +339,7 @@ mod tests {
         let r = job.request;
         let grid = TileGrid::with_edge(A4, r.scale, r.edge);
         assert_eq!(grid.count(), 1);
-        Outcome::Rendered(Tile {
+        job.cut(&Tile {
             page: r.page,
             scale: r.scale,
             edge: r.edge,
@@ -438,7 +449,7 @@ mod tests {
                 t.finish(&job, render(&job));
             }
             assert!(t.bytes <= 10 * one, "{} bytes", t.bytes);
-            assert_eq!(t.bytes, t.cache.values().map(|c| c.tile.rgba.len()).sum());
+            assert_eq!(t.bytes, t.cache.values().map(|c| c.tile.bytes()).sum());
             assert!(t.picture(row).is_some() && t.picture(row + 1).is_some());
         }
     }

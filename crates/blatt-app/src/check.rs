@@ -12,9 +12,11 @@
 
 use std::path::PathBuf;
 
-use blatt_view::{Drawable, Rect};
+use blatt_view::Rect;
 use glow::HasContext;
 use slint::GraphicsAPI;
+
+use crate::pixels::Drawable;
 
 /// Rounding of blending on the GPU; anything beyond it is a wrong pixel.
 const TOLERANCE: u8 = 4;
@@ -98,8 +100,9 @@ impl Expected {
     /// Draws a tile that `dst` places in the window.
     pub fn tile(&mut self, d: &Drawable, dst: Rect, clip: Rect) {
         let t = &d.tile;
+        let rgba = t.pixels.as_bytes();
         if d.sharp {
-            return self.image(dst, clip, &t.rgba, t.width as usize);
+            return self.image(dst, clip, rgba, t.width as usize);
         }
         let (fx, fy) = (d.src.width / dst.width, d.src.height / dst.height);
         // The window shows stand-ins rounded outwards, so that no hairlines stay open.
@@ -118,7 +121,7 @@ impl Expected {
             let x = sample(x, dst.x - left, d.src.x, fx, t.width);
             let y = sample(y, dst.y - top, d.src.y, fy, t.height);
             let i = (y * t.width as usize + x) * 4;
-            ([t.rgba[i], t.rgba[i + 1], t.rgba[i + 2]], Known::Roughly)
+            ([rgba[i], rgba[i + 1], rgba[i + 2]], Known::Roughly)
         });
     }
 
@@ -315,9 +318,10 @@ impl PixelCheck {
 mod tests {
     use std::sync::Arc;
 
-    use blatt_view::GpuTile;
+    use blatt_view::PixelBuffer;
 
     use super::*;
+    use crate::pixels::{GpuTile, Pixels};
 
     const ALL: Rect = Rect::new(0.0, 0.0, 1000.0, 1000.0);
 
@@ -331,7 +335,9 @@ mod tests {
     }
 
     fn checkered(sharp: bool, size: f64) -> Drawable {
-        let rgba = screen(2, 2, |x, y| [(x + 2 * y) as u8 * 80; 3]);
+        let mut pixels = Pixels::with_size(2, 2);
+        let shades = screen(2, 2, |x, y| [(x + 2 * y) as u8 * 80; 3]);
+        pixels.bytes_mut().copy_from_slice(&shades);
         let tile = GpuTile {
             id: 1,
             page: 0,
@@ -340,7 +346,7 @@ mod tests {
             y: 0,
             width: 2,
             height: 2,
-            rgba,
+            pixels,
         };
         Drawable {
             tile: Arc::new(tile),
@@ -387,7 +393,8 @@ mod tests {
     #[test]
     fn scaled_tiles_reach_the_edge_of_a_page_whose_size_was_rounded_up() {
         let mut d = checkered(false, 63.3);
-        Arc::get_mut(&mut d.tile).unwrap().rgba.fill(0);
+        let tile = Arc::get_mut(&mut d.tile).unwrap();
+        tile.pixels.bytes_mut().fill(0);
         let mut e = Expected::new(64, 64);
         e.fill(ALL, ALL, [255; 3]);
         e.tile(&d, d.dst, ALL);

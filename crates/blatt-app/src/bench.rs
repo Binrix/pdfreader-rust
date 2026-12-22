@@ -22,11 +22,12 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use blatt_view::{Frame, Rect};
+use blatt_view::Rect;
 use slint::{Timer, TimerMode};
 
 use crate::SidebarTab;
 use crate::app::{App, with_app};
+use crate::pixels::Frame;
 use crate::zoom::ZoomMode;
 
 static START: OnceLock<Instant> = OnceLock::new();

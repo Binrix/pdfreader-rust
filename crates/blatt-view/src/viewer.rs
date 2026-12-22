@@ -8,7 +8,7 @@ use blatt_render::{CancelToken, Priority, Size, Tile, TileGrid, TileRequest};
 use crate::cache::{Retention, TileCache};
 use crate::cover;
 use crate::geom::{Point, Rect};
-use crate::gpu::{self, GpuTile, RenderKey};
+use crate::gpu::{self, GpuTile, PixelBuffer, RenderKey};
 use crate::layout::{Layout, PageSlot};
 use crate::plan::{self, Want};
 
@@ -69,6 +69,8 @@ impl Default for Config {
 pub struct Job {
     pub id: u64,
     pub request: TileRequest,
+    /// Edge length of the GPU tiles the result is cut into.
+    pub gpu_edge: u32,
     /// Set by the viewer once the job is no longer wanted.
     pub cancel: CancelToken,
 }
@@ -78,12 +80,24 @@ impl Job {
     pub fn key(&self) -> RenderKey {
         RenderKey::of(&self.request)
     }
+
+    /// Cuts the tile rendered for this job into GPU tiles.
+    ///
+    /// Call this on the thread that has rendered the tile: copying megabytes of
+    /// pixels takes a good part of a frame.
+    pub fn cut<P: PixelBuffer>(&self, tile: &Tile) -> Outcome<P> {
+        gpu::cut(tile, self.key(), self.gpu_edge).map_or_else(
+            || Outcome::Failed("the renderer returned a tile of the wrong size".into()),
+            Outcome::Rendered,
+        )
+    }
 }
 
 /// What came of a [`Job`].
 #[derive(Debug)]
-pub enum Outcome {
-    Rendered(Tile),
+pub enum Outcome<P> {
+    /// The tile in pieces, as [`Job::cut`] returns them.
+    Rendered(Vec<Arc<GpuTile<P>>>),
     /// The renderer saw the cancel token and stopped.
     Cancelled,
     /// The renderer failed; the message is for logs.
@@ -104,8 +118,8 @@ pub struct Plan {
 
 /// A GPU tile to draw.
 #[derive(Debug, Clone)]
-pub struct Drawable {
-    pub tile: Arc<GpuTile>,
+pub struct Drawable<P> {
+    pub tile: Arc<GpuTile<P>>,
     /// Source area in the tile's pixels.
     pub src: Rect,
     /// Target area in document device pixels.
@@ -115,15 +129,26 @@ pub struct Drawable {
 }
 
 /// Everything needed to draw one frame.
-#[derive(Debug, Clone, Default)]
-pub struct Frame {
+#[derive(Debug, Clone)]
+pub struct Frame<P> {
     /// Pages overlapping the viewport, for backgrounds and page numbers.
     pub pages: Vec<PageSlot>,
     /// Tiles in drawing order: stand-ins first, coarsest first, then sharp tiles.
-    pub tiles: Vec<Drawable>,
+    pub tiles: Vec<Drawable<P>>,
     /// `true` once every visible tile is sharp, except tiles that failed to
     /// render; always `false` for an empty viewport.
     pub complete: bool,
+}
+
+// Derived, it would ask for `P: Default`.
+impl<P> Default for Frame<P> {
+    fn default() -> Self {
+        Self {
+            pages: Vec::new(),
+            tiles: Vec::new(),
+            complete: false,
+        }
+    }
 }
 
 /// The viewer core: layout, tile cache and render planning for one document.
@@ -131,14 +156,16 @@ pub struct Frame {
 /// It never blocks: it hands out [`Job`]s, takes their [`Outcome`]s back and
 /// answers [`frame`](Self::frame) from the cache. It is `Send`, so it can be
 /// set up and plan the first page on another thread while the GUI starts.
-pub struct Viewer {
+///
+/// `P` holds the pixels of the tiles, see [`PixelBuffer`].
+pub struct Viewer<P> {
     config: Config,
     sizes: Vec<Size>,
     zoom: f32,
     device_scale: f32,
     layout: Layout,
     viewport: Rect,
-    cache: TileCache,
+    cache: TileCache<P>,
     /// Jobs handed out and neither finished nor cancelled.
     issued: HashMap<RenderKey, Job>,
     /// Keys of the last plan with a viewport, in its order.
@@ -154,10 +181,9 @@ pub struct Viewer {
     in_use: HashSet<RenderKey>,
     clock: u64,
     next_job: u64,
-    next_tile: u64,
 }
 
-impl Viewer {
+impl<P> Viewer<P> {
     /// Creates a viewer for pages of `sizes` (in PDF points) at zoom 1.0 and
     /// device scale 1.0, with an empty viewport.
     ///
@@ -188,7 +214,6 @@ impl Viewer {
             in_use: HashSet::new(),
             clock: 0,
             next_job: 0,
-            next_tile: 0,
         }
     }
 
@@ -322,22 +347,17 @@ impl Viewer {
     ///
     /// Results for another scale are dropped. A failed tile is not requested
     /// again at this scale.
-    pub fn finish(&mut self, job: &Job, outcome: Outcome) -> bool {
+    pub fn finish(&mut self, job: &Job, outcome: Outcome<P>) -> bool {
         let key = job.key();
         if self.issued.get(&key).is_some_and(|j| j.id == job.id) {
             self.issued.remove(&key);
         }
         let current = self.is_current(&key);
         match outcome {
-            Outcome::Rendered(tile) => {
+            Outcome::Rendered(tiles) => {
                 if !current || self.cache.contains(&key) {
                     return false;
                 }
-                let Some(tiles) = gpu::split(&tile, key, self.config.gpu_edge, &mut self.next_tile)
-                else {
-                    self.failed.insert(key);
-                    return false;
-                };
                 // A job reissued after a cancel that came too late would only render this again.
                 if let Some(dup) = self.issued.remove(&key) {
                     dup.cancel.cancel();
@@ -360,7 +380,7 @@ impl Viewer {
     ///
     /// Where a sharp tile is missing, cached tiles of other levels stand in,
     /// clipped to the gap and scaled to the current zoom.
-    pub fn frame(&mut self) -> Frame {
+    pub fn frame(&mut self) -> Frame<P> {
         let vp = self.viewport;
         if vp.is_empty() {
             return Frame::default();
@@ -574,12 +594,13 @@ impl Viewer {
             if self.cache.contains(&key) || self.failed.contains(&key) {
                 continue;
             }
-            let next_job = &mut self.next_job;
+            let (next_job, gpu_edge) = (&mut self.next_job, self.config.gpu_edge);
             let job = self.issued.entry(key).or_insert_with(|| {
                 *next_job += 1;
                 Job {
                     id: *next_job,
                     request: key.request(priority),
+                    gpu_edge,
                     cancel: CancelToken::new(),
                 }
             });

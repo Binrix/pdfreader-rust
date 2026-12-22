@@ -11,8 +11,9 @@
 //! starts at (0, 0) and the viewport is a window into it. Rendering happens
 //! at zoom × device scale, so text stays sharp on scaled displays.
 //!
-//! Render calls cover [`Config::render_edge`] pixels (1024 by default) and
-//! are cut into GPU tiles of [`Config::gpu_edge`] pixels (256). A visible
+//! Render calls cover [`Config::render_edge`] pixels (1024 by default). The
+//! render thread cuts the result into GPU tiles of [`Config::gpu_edge`] pixels
+//! (256), stored in whatever type the GUI draws from, see [`PixelBuffer`]. A visible
 //! page that nothing in the cache covers first gets a coarse whole-page image
 //! ([`Config::coarse_zoom`]), which stays valid at every zoom.
 //!
@@ -23,10 +24,10 @@
 //!
 //! ```
 //! use blatt_render::{Size, Tile, TileGrid};
-//! use blatt_view::{Config, Outcome, Rect, Viewer};
+//! use blatt_view::{Config, Rect, Viewer};
 //!
 //! let a4 = Size { width: 595.0, height: 842.0 };
-//! let mut viewer = Viewer::new(vec![a4; 3], Config::default());
+//! let mut viewer = Viewer::<Vec<u8>>::new(vec![a4; 3], Config::default());
 //! let plan = viewer.set_viewport(Rect::new(0.0, 0.0, 800.0, 600.0));
 //!
 //! // A real GUI sends the jobs to render threads; here they are "rendered" white.
@@ -38,7 +39,7 @@
 //!         page: r.page, scale: r.scale, edge: r.edge, col: r.col, row: r.row,
 //!         width, height, rgba: vec![255; (width * height * 4) as usize],
 //!     };
-//!     viewer.finish(job, Outcome::Rendered(tile));
+//!     viewer.finish(job, job.cut(&tile));
 //! }
 //!
 //! let frame = viewer.frame();
@@ -56,7 +57,7 @@ mod queue;
 mod viewer;
 
 pub use geom::{Point, Rect};
-pub use gpu::{GpuTile, RenderKey};
+pub use gpu::{GpuTile, PixelBuffer, RenderKey};
 pub use layout::{Layout, PagePoint, PageSlot};
 pub use queue::{JobQueue, run_worker};
 pub use viewer::{

@@ -8,10 +8,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use blatt_view::{Drawable, Frame, GpuTile, PageSlot, Point, Rect};
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use blatt_view::{PageSlot, Point, Rect};
+use slint::{Image, Model, ModelRc, VecModel};
 
 use crate::Area;
+use crate::pixels::{Drawable, Frame, GpuTile};
 
 /// The tile elements of the document view, in drawing order.
 pub struct TileList {
@@ -93,8 +94,7 @@ impl TileList {
                 self.areas.insert(row, area);
                 // The area first: an element reads it as soon as its image exists.
                 self.area_model.insert(row, area.into());
-                let image = image(&p.tile.rgba, p.tile.width, p.tile.height);
-                self.image_model.insert(row, image);
+                self.image_model.insert(row, p.tile.pixels.image());
                 uploads += 1;
             }
         }
@@ -124,13 +124,6 @@ impl From<Rect> for Area {
             height: r.height as f32,
         }
     }
-}
-
-/// Copies rendered pixels for Slint.
-pub fn image(rgba: &[u8], width: u32, height: u32) -> Image {
-    Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        rgba, width, height,
-    ))
 }
 
 /// Merges the pieces the core cut out of stand-in tiles and sorts the tiles for drawing.
@@ -220,7 +213,10 @@ fn longest_increasing(values: &[Option<usize>]) -> Vec<bool> {
 mod tests {
     use std::sync::Arc;
 
+    use blatt_view::PixelBuffer;
+
     use super::*;
+    use crate::pixels::Pixels;
 
     fn tile(id: u64, scale: f32) -> Arc<GpuTile> {
         Arc::new(GpuTile {
@@ -231,7 +227,7 @@ mod tests {
             y: 0,
             width: 4,
             height: 4,
-            rgba: vec![255; 64],
+            pixels: Pixels::with_size(4, 4),
         })
     }
 
