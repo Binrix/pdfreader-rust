@@ -18,6 +18,7 @@ impl App {
         let theme = ui.global::<crate::ui::Theme>();
         let size = ui.window().size();
         let mut out = crate::check::Expected::new(size.width as usize, size.height as usize);
+        out.highlights = self.highlights.forms();
 
         // What a page covers beyond its area.
         let shadow = f64::from(self.view.scale).ceil();

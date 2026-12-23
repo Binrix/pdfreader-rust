@@ -47,6 +47,8 @@ pub struct Expected {
     known: Vec<Known>,
     /// Visible part of each page.
     pages: Vec<Rect>,
+    /// Whether there are highlights painted into strips, and highlights made of elements.
+    pub highlights: [bool; 2],
 }
 
 impl Expected {
@@ -58,6 +60,7 @@ impl Expected {
             rgb: vec![[0; 3]; width * height],
             known: vec![Known::No; width * height],
             pages: Vec::new(),
+            highlights: [false; 2],
         }
     }
 
@@ -271,18 +274,14 @@ impl PixelCheck {
         }
     }
 
-    /// Notes whether the frame has highlights in strips and whether it has some made of elements.
-    pub fn highlights(&mut self, forms: [bool; 2]) {
-        for (count, shown) in self.highlighted.iter_mut().zip(forms) {
-            *count += usize::from(shown);
-        }
-    }
-
     /// Compares the frame Slint has just drawn with `expected`.
     ///
     /// Call this only while Slint reports `RenderingState::AfterRendering`.
     pub fn frame(&mut self, api: &GraphicsAPI, expected: &Expected) {
         self.frames += 1;
+        for (count, shown) in self.highlighted.iter_mut().zip(expected.highlights) {
+            *count += usize::from(shown);
+        }
         if !self.read_screen(api, expected.width, expected.height) {
             return;
         }
