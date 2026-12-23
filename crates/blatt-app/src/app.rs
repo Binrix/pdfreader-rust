@@ -1031,7 +1031,6 @@ impl App {
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
         ui.set_page(page as i32 + 1);
         ui.set_page_label(document.labels.of(page).into());
-        ui.set_page_scale(layout.scale());
         let scene = Scene {
             pages: &frame.pages,
             viewport,
@@ -1148,9 +1147,8 @@ impl App {
         }
         let hits = |page| self.search.as_ref().and_then(|s| s.matches(page));
         for page in &frame.pages {
-            let scale = document.viewer.scale();
             let area = |r: &blatt_text::Rect| {
-                let on_page = crate::strips::on_pixels(r, scale);
+                let on_page = crate::strips::on_pixels(r, page);
                 in_window(Rect {
                     x: page.rect.x + on_page.x,
                     y: page.rect.y + on_page.y,
