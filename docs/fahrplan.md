@@ -16,6 +16,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 9 | Viewer-Kern angepasst | Planen vor dem Fenster, grobe Seitenstufe, Raster-Threads pro Aufruf. [viewer-kern.md](viewer-kern.md) |
 | 6 | Oberfläche | `blatt-app` öffnet, scrollt und zoomt PDFs in einem Slint-Fenster. Erste Seite scharf nach 0,42 s, Scrollen mit 120 Hz. [oberflaeche.md](oberflaeche.md) |
 | 7 | Suche, Miniaturen, Gliederungsleiste | Suche mit erstem Treffer nach etwa 10 ms, Seitenleiste mit Gliederung und Miniaturen, Pixeltest für jedes gezeichnete Bild. Start und Bildrate unverändert. [suche-seitenleiste.md](suche-seitenleiste.md) |
+| 10 | Text auswählen und kopieren | Mit Maus und Tastatur, auch über Seiten hinweg. 120 Bilder/s, auch wenn 1.298 Seiten ausgewählt sind; sie zu kopieren dauert rund 1 s. [textauswahl.md](textauswahl.md) |
 
 ### Code-Bewertung
 
@@ -42,7 +43,7 @@ Zurückgestellt sind weitere Lints, das Zusammenlegen von `History` und Zustand 
 
 Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
-Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Text markieren und kopieren, anklickbare Links, Trefferliste, Einzel- und Doppelseite, zuletzt geöffnete Dateien mit Leseposition und Drucken. Welche Funktion als Nächstes kommt, ist noch nicht entschieden.
+Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: anklickbare Links, Trefferliste, Einzel- und Doppelseite, zuletzt geöffnete Dateien mit Leseposition und Drucken. Welche Funktion als Nächstes kommt, ist noch nicht entschieden.
 
 ## Bearbeiten 0.2
 
@@ -60,4 +61,4 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften. Im selben Schritt: Text durchsuchbar machen, dessen Schrift nur Glyphennummern nennt (`g138`), indem die installierte Originalschrift die Buchstaben liefert und die Zeichenbreiten die Zuordnung bestätigen. Mit Cambria und `pdfjs-TAMReview` passten im Versuch alle 80 Zeichen, siehe [suche-seitenleiste.md](suche-seitenleiste.md). Denkaufwand: high.
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
 - **Slint:** Drei Detailfragen zur Lizenz stehen in [lizenz-slint.md](lizenz-slint.md). Die Frage zu Plugin-Panels muss geklärt sein, bevor die Plugin-API festgeschrieben wird.
-- **Text:** Suche in Arabisch und Hebräisch, Lesereihenfolge bei Tabellen, siehe [spike-text.md](spike-text.md).
+- **Text:** Suche in Arabisch und Hebräisch, Lesereihenfolge bei Tabellen, siehe [spike-text.md](spike-text.md). Beim Kopieren offen: Blatt beachtet ein Kopierverbot nicht, am Zeilenende getrennte Wörter bleiben getrennt, und „Alles auswählen“ nimmt auch unsichtbaren Text mit, siehe [textauswahl.md](textauswahl.md).
