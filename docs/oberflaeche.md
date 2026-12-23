@@ -16,7 +16,10 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Scrollen | Mausrad, Scrollbalken, Pfeiltasten, Bild auf/ab, Leertaste (Umschalt: zurück), Pos1/Ende |
 | Seite wechseln | Pfeil links/rechts, solange die Seite in die Breite passt |
 | Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl oder Seitenname („iv“), Enter; Esc bricht ab |
-| Suchen | Strg+F, Schaltfläche, Menü; Esc schließt |
+| Text auswählen | ziehen; Doppelklick Wort, Dreifachklick Zeile, Umschalt+Klick erweitert; Strg+A alles |
+| Kopieren | Strg+C, Rechtsklick, Menü |
+| Auswahl aufheben | Klick, Esc |
+| Suchen | Strg+F, Schaltfläche, Menü; Esc im Suchfeld schließt, im Dokument erst nach der Auswahl |
 | Nächster, vorheriger Treffer | F3 oder Enter im Suchfeld; mit Umschalt rückwärts |
 | Seitenleiste ein- und ausblenden | F4, Schaltfläche, Menü |
 | In der Gliederung | Pfeil hoch/runter, Pos1/Ende wählen; Pfeil rechts/links klappt auf und zu; Enter oder Leertaste springt |
@@ -27,7 +30,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
