@@ -78,10 +78,12 @@ impl Rect {
         }
     }
 
+    /// Returns the distance between the left and the right side.
     pub fn width(&self) -> f32 {
         self.x1 - self.x0
     }
 
+    /// Returns the distance between the upper and the lower side.
     pub fn height(&self) -> f32 {
         self.y1 - self.y0
     }

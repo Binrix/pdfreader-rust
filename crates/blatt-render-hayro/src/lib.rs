@@ -2,23 +2,25 @@
 //!
 //! hayro is a pure-Rust PDF rasterizer on top of vello_cpu. Its types use `Rc`
 //! internally and borrow from the parsed document, so each open document gets
-//! its own worker thread that owns the document, its caches and its pages.
-//! Unlike PDFium there is no process-wide state: different documents render in
+//! its own worker thread that owns hayro's caches. A new worker takes over from
+//! time to time, because these caches only ever grow. Unlike PDFium there is no process-wide state: different documents render in
 //! parallel, and a panic while rendering a broken file only takes down that
 //! document's thread.
 
 use std::fmt;
-use std::sync::Arc;
+use std::panic;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::vello_cpu::{self, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings};
 
 /// Shifts every page by a distance too small to see.
@@ -27,6 +29,15 @@ use hayro::{RenderCache, RenderSettings};
 /// letter has a positive position in the tile above and a negative one in the
 /// tile below, so without the shift its halves can end up a pixel apart.
 const NUDGE: f64 = 0.0001;
+
+/// Number of tiles after which a new worker with an empty cache takes over.
+///
+/// hayro keeps every letter in every size it has drawn and never forgets any,
+/// so its cache grows with each zoom.
+const RENEW_AFTER: u32 = 30;
+/// The same for tiles in view, which should not wait until the new worker has
+/// read all fonts again. Only documents that need no other tiles get this far.
+const RENEW_AT_LATEST: u32 = 4 * RENEW_AFTER;
 
 /// Error returned by [`HayroRenderer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +55,8 @@ pub enum Error {
     TileOutOfRange,
     /// The tile is larger than vello_cpu's 65,535-pixel limit per side.
     TileTooLarge,
+    /// The system could not start the document's worker thread.
+    Thread(String),
     /// The document's worker thread has stopped, usually after a panic in hayro.
     WorkerGone,
 }
@@ -59,6 +72,7 @@ impl fmt::Display for Error {
             }
             Self::TileOutOfRange => f.write_str("tile lies outside the page"),
             Self::TileTooLarge => f.write_str("tile exceeds 65,535 pixels per side"),
+            Self::Thread(msg) => write!(f, "cannot start a thread: {msg}"),
             Self::WorkerGone => f.write_str("document worker thread has stopped"),
         }
     }
@@ -79,17 +93,71 @@ impl From<LoadPdfError> for Error {
 /// A document opened by [`HayroRenderer`].
 ///
 /// Dropping it closes the channel, which ends the document's worker thread.
-#[derive(Debug)]
 pub struct HayroDoc {
+    pdf: Arc<Pdf>,
     page_count: u32,
+    renderer: HayroRenderer,
+    worker: Mutex<Worker>,
+}
+
+/// The thread that renders a document at the moment.
+struct Worker {
     jobs: Sender<Job>,
+    /// Tiles it has been asked for.
+    tiles: u32,
+}
+
+impl fmt::Debug for HayroDoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HayroDoc")
+            .field("page_count", &self.page_count)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HayroDoc {
     fn call<T>(&self, job: impl FnOnce(Sender<Result<T, Error>>) -> Job) -> Result<T, Error> {
         let (reply, rx) = mpsc::channel();
-        self.jobs.send(job(reply)).map_err(|_| Error::WorkerGone)?;
+        let sent = self.worker().jobs.send(job(reply));
+        sent.map_err(|_| Error::WorkerGone)?;
         rx.recv().map_err(|_| Error::WorkerGone)?
+    }
+
+    /// Counts a tile and replaces the worker, and with it hayro's cache, from time to time.
+    ///
+    /// The old worker frees its cache on its own thread once it has finished its last job.
+    /// That can take 100 ms, but nobody waits for it.
+    fn count_tile(&self, priority: Priority) {
+        let limit = match priority {
+            Priority::Visible => RENEW_AT_LATEST,
+            Priority::Neighbor | Priority::Thumbnail => RENEW_AFTER,
+        };
+        let mut worker = self.worker();
+        // Without a new thread, the old one simply carries on.
+        if worker.tiles >= limit
+            && let Ok(fresh) = Worker::start(&self.pdf, self.renderer)
+        {
+            *worker = fresh;
+        }
+        worker.tiles += 1;
+    }
+
+    fn worker(&self) -> MutexGuard<'_, Worker> {
+        // Nothing under the lock can leave the worker half changed.
+        self.worker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Worker {
+    /// Starts a thread that renders pages of `pdf` until the worker is dropped.
+    fn start(pdf: &Arc<Pdf>, renderer: HayroRenderer) -> Result<Self, Error> {
+        let (jobs, rx) = mpsc::channel();
+        let pdf = Arc::clone(pdf);
+        thread::Builder::new()
+            .name("hayro-doc".into())
+            .spawn(move || Painter::new(&pdf, renderer).run(rx))
+            .map_err(|e| Error::Thread(e.to_string()))?;
+        Ok(Self { jobs, tiles: 0 })
     }
 }
 
@@ -157,15 +225,16 @@ impl Renderer for HayroRenderer {
     type Error = Error;
 
     fn open(&self, data: Arc<[u8]>) -> Result<HayroDoc, Error> {
-        let (jobs, rx) = mpsc::channel();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let renderer = *self;
-        thread::Builder::new()
-            .name("hayro-doc".into())
-            .spawn(move || worker(data, renderer, rx, ready_tx))
-            .map_err(|e| Error::Load(e.to_string()))?;
-        let page_count = ready_rx.recv().map_err(|_| Error::WorkerGone)??;
-        Ok(HayroDoc { page_count, jobs })
+        // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
+        let pdf = panic::catch_unwind(|| Pdf::new(Arc::new(data)))
+            .map_err(|_| Error::Load("hayro panicked".into()))??;
+        let pdf = Arc::new(pdf);
+        Ok(HayroDoc {
+            page_count: u32::try_from(pdf.pages().len()).unwrap_or(u32::MAX),
+            renderer: *self,
+            worker: Mutex::new(Worker::start(&pdf, *self)?),
+            pdf,
+        })
     }
 
     fn page_count(&self, doc: &HayroDoc) -> u32 {
@@ -185,6 +254,7 @@ impl Renderer for HayroRenderer {
         if cancel.is_cancelled() {
             return Ok(None);
         }
+        doc.count_tile(req.priority);
         doc.call(|reply| Job::Render {
             req: *req,
             cancel: cancel.clone(),
@@ -193,117 +263,120 @@ impl Renderer for HayroRenderer {
     }
 }
 
-fn worker(
-    data: Arc<[u8]>,
+/// Renders the pages of one document and keeps what hayro can use again.
+struct Painter<'a> {
+    pages: &'a [Page<'a>],
     renderer: HayroRenderer,
-    jobs: Receiver<Job>,
-    ready: Sender<Result<u32, Error>>,
-) {
-    // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
-    let pdf = match Pdf::new(Arc::new(data)) {
-        Ok(pdf) => pdf,
-        Err(e) => {
-            let _ = ready.send(Err(e.into()));
-            return;
+    /// Shared by all pages, so each font is parsed only once.
+    cache: RenderCache<'a>,
+    interpreter: InterpreterSettings,
+    resources: Resources,
+}
+
+impl<'a> Painter<'a> {
+    fn new(pdf: &'a Pdf, renderer: HayroRenderer) -> Self {
+        Self {
+            pages: pdf.pages(),
+            renderer,
+            cache: RenderCache::new(),
+            interpreter: InterpreterSettings::default(),
+            resources: Resources::default(),
         }
-    };
-    let pages = pdf.pages();
-    let count = u32::try_from(pages.len()).unwrap_or(u32::MAX);
-    if ready.send(Ok(count)).is_err() {
-        return;
     }
 
-    // Shared across all pages so fonts and decoded resources are parsed once per document.
-    let cache = RenderCache::new();
-    let interpreter = InterpreterSettings::default();
-    let settings = RenderSettings::default();
-    let raster = hayro::vello_cpu::RenderSettings::default();
-    let mut resources = Resources::default();
+    /// Answers jobs until nobody can send any more.
+    fn run(&mut self, jobs: Receiver<Job>) {
+        for job in jobs {
+            // A caller that has stopped waiting does not need the answer.
+            match job {
+                Job::PageSize { page, reply } => {
+                    let _ = reply.send(self.page(page).map(size));
+                }
+                Job::Render { req, cancel, reply } => {
+                    let _ = reply.send(self.render(&req, &cancel));
+                }
+            }
+        }
+    }
 
-    let page_at = |page: u32| {
-        pages
+    fn page(&self, page: u32) -> Result<&'a Page<'a>, Error> {
+        let count = self.pages.len() as u32;
+        self.pages
             .get(page as usize)
             .ok_or(Error::PageOutOfRange { page, count })
-    };
-    let size_of = |page: &hayro::hayro_syntax::page::Page<'_>| {
-        let (width, height) = page.render_dimensions();
-        Size { width, height }
-    };
-
-    for job in jobs {
-        match job {
-            Job::PageSize { page, reply } => {
-                let _ = reply.send(page_at(page).map(size_of));
-            }
-            Job::Render { req, cancel, reply } => {
-                let result = if cancel.is_cancelled() {
-                    Ok(None)
-                } else {
-                    page_at(req.page).and_then(|page| {
-                        let grid = TileGrid::with_edge(size_of(page), req.scale, req.edge);
-                        let (width, height) = grid.tile_size(req.col, req.row);
-                        if width == 0 || height == 0 {
-                            return Err(Error::TileOutOfRange);
-                        }
-                        let w = u16::try_from(width).map_err(|_| Error::TileTooLarge)?;
-                        let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
-
-                        // Shift the page so this tile's top-left corner lands at the origin.
-                        let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
-                        let transform = Affine::translate((offset(req.col), offset(req.row)))
-                            * Affine::scale(f64::from(req.scale))
-                            * page.initial_transform(true).to_kurbo();
-
-                        // vello_cpu builds a thread pool per context anyway, so the
-                        // thread count can follow each request's priority for free.
-                        let threads = hayro::vello_cpu::RenderSettings {
-                            num_threads: renderer.raster_threads_for(req.priority),
-                            ..raster
-                        };
-                        let mut ctx = RenderContext::new_with(w, h, threads);
-                        hayro::render_into(
-                            page,
-                            &cache,
-                            &interpreter,
-                            &settings,
-                            &mut ctx,
-                            transform,
-                        );
-                        ctx.flush();
-                        let mut pixmap = Pixmap::new(w, h);
-                        ctx.render_with(
-                            &mut pixmap,
-                            &mut resources,
-                            RasterizerSettings {
-                                target_init: TargetInit::Clear(WHITE),
-                                ..Default::default()
-                            },
-                        );
-
-                        if cancel.is_cancelled() {
-                            return Ok(None);
-                        }
-                        Ok(Some(Tile {
-                            page: req.page,
-                            scale: req.scale,
-                            edge: req.edge,
-                            col: req.col,
-                            row: req.row,
-                            width,
-                            height,
-                            rgba: pixmap.data_as_u8_slice().to_vec(),
-                        }))
-                    })
-                };
-                let _ = reply.send(result);
-            }
-        }
     }
+
+    /// Renders one tile, or nothing if `cancel` is set before the tile is done.
+    fn render(&mut self, req: &TileRequest, cancel: &CancelToken) -> Result<Option<Tile>, Error> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let page = self.page(req.page)?;
+        let grid = TileGrid::with_edge(size(page), req.scale, req.edge);
+        let (width, height) = grid.tile_size(req.col, req.row);
+        if width == 0 || height == 0 {
+            return Err(Error::TileOutOfRange);
+        }
+        let w = u16::try_from(width).map_err(|_| Error::TileTooLarge)?;
+        let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
+
+        // Shift the page so this tile's top-left corner lands at the origin.
+        let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
+        let transform = Affine::translate((offset(req.col), offset(req.row)))
+            * Affine::scale(f64::from(req.scale))
+            * page.initial_transform(true).to_kurbo();
+
+        // Every context starts a thread pool of its own, which takes about 0.5 ms. In
+        // return, the number of threads can differ from tile to tile.
+        let settings = vello_cpu::RenderSettings {
+            num_threads: self.renderer.raster_threads_for(req.priority),
+            ..Default::default()
+        };
+        let mut ctx = RenderContext::new_with(w, h, settings);
+        hayro::render_into(
+            page,
+            &self.cache,
+            &self.interpreter,
+            &RenderSettings::default(),
+            &mut ctx,
+            transform,
+        );
+        ctx.flush();
+
+        let mut rgba = vec![0; width as usize * height as usize * 4];
+        let target = PixmapMut::new(w, h, &mut rgba).expect("the buffer has the size of the tile");
+        ctx.render_with(
+            target,
+            &mut self.resources,
+            RasterizerSettings {
+                target_init: TargetInit::Clear(WHITE),
+                ..Default::default()
+            },
+        );
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        Ok(Some(Tile {
+            page: req.page,
+            scale: req.scale,
+            edge: req.edge,
+            col: req.col,
+            row: req.row,
+            width,
+            height,
+            rgba,
+        }))
+    }
+}
+
+fn size(page: &Page<'_>) -> Size {
+    let (width, height) = page.render_dimensions();
+    Size { width, height }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use blatt_render::DEFAULT_TILE_EDGE;
@@ -500,6 +573,47 @@ mod tests {
         assert_eq!(pixel(&cropped, 190, 215), black);
         assert_eq!(pixel(&cropped, 205, 215), white);
         assert_eq!(pixel(&cropped, 190, 226), white);
+    }
+
+    #[test]
+    fn a_new_worker_draws_the_same_pixels() {
+        let r = HayroRenderer::new();
+        let text = "BT /F 14 Tf 50 700 Td (All the same) Tj ET 0.8 0.2 0.1 rg 9 9 400 300 re f";
+        let doc = r.open(a4("", text)).unwrap();
+        let tile = |(col, row), priority| {
+            let req = TileRequest {
+                priority,
+                ..request(col, row)
+            };
+            let tile = r.render_tile(&doc, &req, &CancelToken::new());
+            tile.unwrap().unwrap().rgba
+        };
+        let places = [(0, 0), (1, 0), (0, 2), (1, 3)];
+        let before = places.map(|place| tile(place, Priority::Visible));
+        assert!(before[0].iter().any(|&v| v != 255));
+
+        let mut renewals = Vec::new();
+        for i in 5..=2 * RENEW_AFTER + 4 {
+            assert!(tile(places[i as usize % 4], Priority::Neighbor) == before[i as usize % 4]);
+            if doc.worker().tiles == 1 {
+                renewals.push(i);
+            }
+        }
+        assert_eq!(renewals, [RENEW_AFTER + 1, 2 * RENEW_AFTER + 1]);
+
+        // Tiles in view stay with a worker that knows the fonts, but not forever.
+        while doc.worker().tiles < RENEW_AT_LATEST {
+            tile(places[0], Priority::Visible);
+        }
+        assert!(tile(places[0], Priority::Visible) == before[0]);
+        assert_eq!(doc.worker().tiles, 1);
+
+        // Only the document itself and its worker are left.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(&doc.pdf) > 2 {
+            assert!(Instant::now() < deadline, "an old worker still runs");
+            thread::yield_now();
+        }
     }
 
     #[test]

@@ -7,7 +7,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use blatt_render::Tile;
 use blatt_view::{Job, PagePoint, Rect};
 use slint::{Image, Model, VecModel};
 
@@ -18,7 +17,6 @@ use crate::outline::Outline;
 use crate::rows;
 use crate::scroll::Bar;
 use crate::thumbs::Thumbs;
-use crate::tiles;
 use crate::{Area, MainWindow, OutlineRow, SidebarTab, ThumbCell};
 
 /// Height of an outline row in logical pixels.
@@ -361,7 +359,7 @@ impl Sidebar {
                 // The cell first: an element reads it as soon as its image exists.
                 self.cell_model.insert(row, make(page));
                 self.image_model
-                    .insert(row, picture.map(image).unwrap_or_default());
+                    .insert(row, picture.map(|p| p.pixels.image()).unwrap_or_default());
             },
         );
         for (row, &page) in keys.iter().enumerate() {
@@ -370,7 +368,7 @@ impl Sidebar {
                 && let Some(picture) = thumbs.picture(page)
             {
                 self.pictured[row] = true;
-                self.image_model.set_row_data(row, image(picture));
+                self.image_model.set_row_data(row, picture.pixels.image());
             }
         }
         let current = pages.contains(&contents.page).then_some(contents.page);
@@ -445,8 +443,4 @@ fn update<T: PartialEq + Clone + 'static>(model: &VecModel<T>, row: usize, value
     if model.row_data(row).as_ref() != Some(&value) {
         model.set_row_data(row, value);
     }
-}
-
-fn image(tile: &Tile) -> Image {
-    tiles::image(&tile.rgba, tile.width, tile.height)
 }

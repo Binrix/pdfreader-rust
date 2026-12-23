@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use blatt_render::Priority;
 use blatt_text::SearchQuery;
-use blatt_view::{Config, Point, Rect, Viewer};
+use blatt_view::{Config, Point, Rect};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, Model, ModelRc, RenderingState, Timer, TimerMode, VecModel};
 
@@ -18,6 +18,7 @@ use crate::backlog::{Backlog, PIXELS_PER_FRAME};
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
 use crate::highlights::Highlights;
 use crate::keys::{Command, ListKey};
+use crate::pixels::Viewer;
 use crate::scroll::{self, Bar, Scroller};
 use crate::search::{Anchor, Search};
 use crate::settings::{Settings, Tab};
@@ -448,7 +449,10 @@ impl App {
             return;
         };
         let mut changed = false;
-        while let Some((job, outcome)) = self.backlog.pop(&mut budget) {
+        while let Some((job, outcome)) = self
+            .backlog
+            .pop(&mut budget, |job| document.viewer.is_awaited(&job.key()))
+        {
             changed |= document.viewer.finish(&job, outcome);
             document.queue.complete(&job);
         }
@@ -1202,7 +1206,12 @@ impl App {
                     y: cell.image.y + list.y - offset,
                     ..cell.image
                 };
-                out.image(area, list, &picture.rgba, picture.width as usize);
+                out.image(
+                    area,
+                    list,
+                    picture.pixels.as_bytes(),
+                    picture.width as usize,
+                );
             }
         }
 

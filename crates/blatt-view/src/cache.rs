@@ -19,8 +19,8 @@ pub(crate) enum Retention {
     Idle,
 }
 
-struct Entry {
-    tiles: Vec<Arc<GpuTile>>,
+struct Entry<P> {
+    tiles: Vec<Arc<GpuTile<P>>>,
     bytes: usize,
     last_used: u64,
     // Breaks ties between entries used in the same tick, so eviction is deterministic.
@@ -28,15 +28,15 @@ struct Entry {
 }
 
 /// Rendered tiles by render key, with eviction against a byte budget.
-pub(crate) struct TileCache {
-    entries: HashMap<RenderKey, Entry>,
+pub(crate) struct TileCache<P> {
+    entries: HashMap<RenderKey, Entry<P>>,
     bytes: usize,
     budget: usize,
     seq: u64,
     evicted: Vec<u64>,
 }
 
-impl TileCache {
+impl<P> TileCache<P> {
     pub(crate) fn new(budget: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -68,11 +68,11 @@ impl TileCache {
         self.entries.get(key).map_or(0, |e| e.bytes)
     }
 
-    pub(crate) fn tiles(&self, key: &RenderKey) -> Option<&[Arc<GpuTile>]> {
+    pub(crate) fn tiles(&self, key: &RenderKey) -> Option<&[Arc<GpuTile<P>>]> {
         self.entries.get(key).map(|e| e.tiles.as_slice())
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&RenderKey, &[Arc<GpuTile>])> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&RenderKey, &[Arc<GpuTile<P>>])> {
         self.entries.iter().map(|(k, e)| (k, e.tiles.as_slice()))
     }
 
@@ -83,8 +83,8 @@ impl TileCache {
         }
     }
 
-    pub(crate) fn insert(&mut self, key: RenderKey, tiles: Vec<Arc<GpuTile>>, clock: u64) {
-        let bytes = tiles.iter().map(|t| t.rgba.len()).sum();
+    pub(crate) fn insert(&mut self, key: RenderKey, tiles: Vec<Arc<GpuTile<P>>>, clock: u64) {
+        let bytes = tiles.iter().map(|t| t.bytes()).sum();
         self.seq += 1;
         let entry = Entry {
             tiles,
@@ -131,7 +131,7 @@ impl TileCache {
         std::mem::take(&mut self.evicted)
     }
 
-    fn forget(&mut self, entry: Entry) {
+    fn forget(&mut self, entry: Entry<P>) {
         self.bytes -= entry.bytes;
         self.evicted.extend(entry.tiles.iter().map(|t| t.id));
     }
@@ -145,23 +145,24 @@ mod tests {
         RenderKey::new(0, 1.0, 16, col, 0)
     }
 
-    fn tiles(id: u64, bytes: usize) -> Vec<Arc<GpuTile>> {
+    /// One tile of `pixels` pixels, 4 bytes each.
+    fn tiles(id: u64, pixels: u32) -> Vec<Arc<GpuTile<()>>> {
         vec![Arc::new(GpuTile {
             id,
             page: 0,
             scale: 1.0,
             x: 0,
             y: 0,
-            width: 1,
+            width: pixels,
             height: 1,
-            rgba: vec![0; bytes],
+            pixels: (),
         })]
     }
 
-    fn filled(n: u32) -> TileCache {
+    fn filled(n: u32) -> TileCache<()> {
         let mut c = TileCache::new(usize::MAX);
         for col in 0..n {
-            c.insert(key(col), tiles(u64::from(col), 100), u64::from(col));
+            c.insert(key(col), tiles(u64::from(col), 25), u64::from(col));
         }
         c
     }
@@ -206,7 +207,7 @@ mod tests {
     #[test]
     fn replacing_an_entry_keeps_the_byte_count() {
         let mut c = filled(1);
-        c.insert(key(0), tiles(9, 40), 5);
+        c.insert(key(0), tiles(9, 10), 5);
         assert_eq!((c.bytes(), c.len()), (40, 1));
         assert_eq!(c.drain_evicted(), [0]);
     }

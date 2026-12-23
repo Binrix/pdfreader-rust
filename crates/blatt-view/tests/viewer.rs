@@ -114,7 +114,7 @@ fn coarse() -> Config {
 struct Env {
     fake: Fake,
     doc: Vec<Size>,
-    viewer: Viewer,
+    viewer: Viewer<Vec<u8>>,
 }
 
 impl Env {
@@ -131,9 +131,9 @@ impl Env {
         }
     }
 
-    fn render(&self, job: &Job) -> Outcome {
+    fn render(&self, job: &Job) -> Outcome<Vec<u8>> {
         match self.fake.render_tile(&self.doc, &job.request, &job.cancel) {
-            Ok(Some(tile)) => Outcome::Rendered(tile),
+            Ok(Some(tile)) => job.cut(&tile),
             Ok(None) => Outcome::Cancelled,
             Err(e) => Outcome::Failed(e.to_string()),
         }
@@ -156,7 +156,7 @@ fn area(r: Option<Rect>) -> f64 {
 }
 
 /// Area of the viewport covered by page content.
-fn page_area(frame: &Frame, vp: Rect) -> f64 {
+fn page_area(frame: &Frame<Vec<u8>>, vp: Rect) -> f64 {
     frame
         .pages
         .iter()
@@ -165,7 +165,7 @@ fn page_area(frame: &Frame, vp: Rect) -> f64 {
 }
 
 /// Area of the viewport covered by tiles; tiles of one scale never overlap.
-fn tile_area(frame: &Frame, vp: Rect, scale: Option<f32>) -> f64 {
+fn tile_area(frame: &Frame<Vec<u8>>, vp: Rect, scale: Option<f32>) -> f64 {
     frame
         .tiles
         .iter()
@@ -322,29 +322,160 @@ fn zoom_keeps_the_point_under_the_anchor() {
     assert!((after.y - before.y).abs() <= 0.5 / 1.5);
 }
 
-#[test]
-fn finer_stand_ins_are_drawn_on_top() {
-    let mut e = Env::new(2, config());
-    for (zoom, vp) in [
-        (0.5, Rect::new(0.0, 0.0, 200.0, 400.0)),
-        (2.0, Rect::new(0.0, 0.0, 300.0, 400.0)),
-    ] {
+/// Returns an environment showing `vp` at zoom 1, with the tiles of other zooms in the cache.
+///
+/// Each of `levels` is a zoom and the viewport its tiles were rendered for, without prefetch.
+fn zoomed_from(doc: Vec<Size>, levels: &[(f32, Rect)], vp: Rect) -> Env {
+    let config = Config {
+        prefetch: 0.0,
+        ..config()
+    };
+    let mut e = Env::with_pages(doc, config);
+    for &(zoom, vp) in levels {
         e.viewer.set_zoom(zoom, Point::default());
         let plan = e.viewer.set_viewport(vp);
         e.run(&plan);
     }
     e.viewer.set_zoom(1.0, Point::default());
-    let vp = Rect::new(0.0, 0.0, 120.0, 160.0);
     let plan = e.viewer.set_viewport(vp);
     assert!(!plan.jobs.is_empty());
+    e
+}
 
+/// Zoom levels of the tiles of a frame, in drawing order.
+fn levels(frame: &Frame<Vec<u8>>) -> Vec<f32> {
+    let mut scales: Vec<f32> = frame.tiles.iter().map(|d| d.tile.scale).collect();
+    scales.dedup();
+    scales
+}
+
+/// Asserts that the center of every pixel that shows a page is inside a tile.
+fn assert_no_holes(frame: &Frame<Vec<u8>>, vp: Rect) {
+    for y in 0..vp.height as u32 {
+        for x in 0..vp.width as u32 {
+            let (x, y) = (vp.x + f64::from(x) + 0.5, vp.y + f64::from(y) + 0.5);
+            let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+            // Stand-ins are meant to be rounded outwards.
+            let outwards = |r: Rect| {
+                let (left, top) = (r.x.floor(), r.y.floor());
+                Rect::new(left, top, r.right().ceil() - left, r.bottom().ceil() - top)
+            };
+            assert!(
+                !frame.pages.iter().any(|p| inside(p.rect))
+                    || frame.tiles.iter().any(|d| inside(outwards(d.dst))),
+                "hole at ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_best_level_is_drawn_if_it_fills_the_gap() {
+    let vp = Rect::new(0.0, 0.0, 120.0, 160.0);
+    let mut e = zoomed_from(
+        vec![PAGE; 2],
+        &[
+            (0.5, Rect::new(0.0, 0.0, 200.0, 400.0)),
+            (3.0, Rect::new(0.0, 0.0, 400.0, 500.0)),
+            (2.0, Rect::new(0.0, 0.0, 300.0, 400.0)),
+        ],
+        vp,
+    );
     let frame = e.viewer.frame();
-    let scales: Vec<f32> = frame.tiles.iter().map(|d| d.tile.scale).collect();
-    let coarse = scales.iter().filter(|&&s| s == 0.5).count();
-    assert!(coarse > 0 && coarse < scales.len());
-    assert!(scales[..coarse].iter().all(|&s| s == 0.5));
-    assert!(scales[coarse..].iter().all(|&s| s == 2.0));
-    assert_eq!(tile_area(&frame, vp, Some(2.0)), page_area(&frame, vp));
+    assert_eq!(levels(&frame), [2.0]);
+    assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+
+    // What is hidden does not have to stay.
+    e.viewer.set_budget(1);
+    let frame = e.viewer.frame();
+    assert_eq!(levels(&frame), [2.0]);
+    assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+    e.viewer.set_zoom(0.5, Point::default());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 160.0));
+    assert!(
+        !plan.jobs.is_empty(),
+        "the old tiles of this level are gone"
+    );
+}
+
+#[test]
+fn worse_levels_fill_what_the_best_one_leaves_open() {
+    let vp = Rect::new(0.0, 0.0, 120.0, 160.0);
+    let mut e = zoomed_from(
+        vec![PAGE; 2],
+        &[
+            (0.25, Rect::new(0.0, 0.0, 200.0, 400.0)),
+            (0.5, Rect::new(0.0, 0.0, 200.0, 400.0)),
+            // The first 96 of 100 x 140 points.
+            (2.0, Rect::new(0.0, 0.0, 150.0, 150.0)),
+        ],
+        vp,
+    );
+    let frame = e.viewer.frame();
+    // Better levels on top, and nothing below the first one that fills the rest.
+    assert_eq!(levels(&frame), [0.5, 2.0]);
+    assert_eq!(tile_area(&frame, vp, Some(2.0)), 96.0 * 96.0);
+    // Every gap decides for itself: the first tile needs no second level.
+    assert_eq!(
+        tile_area(&frame, vp, Some(0.5)),
+        page_area(&frame, vp) - 64.0 * 64.0
+    );
+    assert_no_holes(&frame, vp);
+}
+
+#[test]
+fn a_small_hole_in_the_best_level_is_noticed() {
+    let everything = Rect::new(0.0, 0.0, 300.0, 400.0);
+    // Two columns of pixels of the missing tile below are in view, less area than the
+    // rounding at page edges may cost.
+    let vp = Rect::new(10.0, 10.0, 34.0, 64.0);
+    let mut e = zoomed_from(vec![PAGE], &[(0.5, everything)], vp);
+    e.viewer.set_zoom(2.0, Point::default());
+    let plan = e.viewer.set_viewport(everything);
+    let hole = |job: &&Job| (job.request.col, job.request.row) == (1, 0);
+    assert_eq!(plan.jobs.iter().filter(hole).count(), 1);
+    for job in plan.jobs.iter().filter(|job| !hole(job)) {
+        let outcome = e.render(job);
+        e.viewer.finish(job, outcome);
+    }
+    e.viewer.set_zoom(1.0, Point::default());
+    e.viewer.set_viewport(vp);
+    let frame = e.viewer.frame();
+    assert_eq!(levels(&frame), [0.5, 2.0]);
+    assert_no_holes(&frame, vp);
+}
+
+#[test]
+fn stand_ins_reach_the_edge_of_pages_whose_size_was_rounded_up() {
+    // 100.3 x 140.7 pixels become 101 x 141 at zoom 1, and at zoom 2 the page ends at 100.5.
+    let page = Size {
+        width: 100.3,
+        height: 140.7,
+    };
+    let vp = Rect::new(0.0, 0.0, 121.0, 161.0);
+    let everything = Rect::new(0.0, 0.0, 400.0, 500.0);
+    let mut e = zoomed_from(vec![page], &[(0.5, everything), (2.0, everything)], vp);
+    let frame = e.viewer.frame();
+    assert_eq!(levels(&frame), [2.0], "the missing half pixel is no gap");
+    assert!(tile_area(&frame, vp, None) < page_area(&frame, vp));
+    assert_no_holes(&frame, vp);
+}
+
+#[test]
+fn a_tile_prefetched_and_then_scrolled_to_is_awaited() {
+    let mut e = Env::new(10, config());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 100.0));
+    let ahead = plan
+        .jobs
+        .iter()
+        .find(|j| j.request.priority == Priority::Neighbor)
+        .unwrap();
+    assert!(e.viewer.is_awaited(&plan.jobs[0].key()));
+    assert!(!e.viewer.is_awaited(&ahead.key()));
+    let page = e.viewer.layout().pages()[ahead.request.page as usize].rect;
+    let top = page.y + f64::from(ahead.request.row * ahead.request.edge);
+    e.viewer.set_viewport(Rect::new(0.0, top, 120.0, 100.0));
+    assert!(e.viewer.is_awaited(&ahead.key()));
 }
 
 #[test]
@@ -427,9 +558,9 @@ fn gpu_tiles_carry_the_right_pixels() {
         .find(|d| (d.tile.x, d.tile.y) == (512, 256))
         .unwrap();
     assert_eq!((corner.tile.width, corner.tile.height), (88, 44));
-    assert_eq!(&corner.tile.rgba[..4], &pixel(0, 512, 256));
+    assert_eq!(&corner.tile.pixels[..4], &pixel(0, 512, 256));
     assert_eq!(
-        &corner.tile.rgba[corner.tile.rgba.len() - 4..],
+        &corner.tile.pixels[corner.tile.pixels.len() - 4..],
         &pixel(0, 599, 299)
     );
     // Page 0 starts at the 16 px gap.
@@ -464,7 +595,7 @@ fn late_tiles_of_an_old_zoom_are_dropped() {
             .render_tile(&e.doc, &job.request, &CancelToken::new())
             .unwrap()
             .unwrap();
-        assert!(!e.viewer.finish(job, Outcome::Rendered(tile)));
+        assert!(!e.viewer.finish(job, job.cut(&tile)));
     }
     assert_eq!(e.viewer.cache_bytes(), 0);
 }
@@ -488,8 +619,8 @@ fn workers_render_until_the_view_is_complete() {
     let fake = Fake::default();
     let doc = vec![PAGE; 20];
     let queue = JobQueue::new();
-    let mut viewer = Viewer::new(doc.clone(), config());
-    let (tx, rx) = mpsc::channel::<(Job, Outcome)>();
+    let mut viewer = Viewer::<Vec<u8>>::new(doc.clone(), config());
+    let (tx, rx) = mpsc::channel::<(Job, Outcome<Vec<u8>>)>();
 
     std::thread::scope(|s| {
         for _ in 0..2 {
@@ -614,7 +745,7 @@ fn wrongly_guessed_scale_never_counts_as_sharp() {
         .render_tile(&e.doc, &late.request, &CancelToken::new())
         .unwrap()
         .unwrap();
-    assert!(!e.viewer.finish(late, Outcome::Rendered(tile)));
+    assert!(!e.viewer.finish(late, late.cut(&tile)));
 
     let frame = e.viewer.frame();
     assert!(!frame.complete);
@@ -702,7 +833,7 @@ fn coarse_images_follow_the_device_scale_but_stay_small() {
         width: 595.0,
         height: 842.0,
     };
-    let mut viewer = Viewer::new(vec![a4], Config::default());
+    let mut viewer = Viewer::<Vec<u8>>::new(vec![a4], Config::default());
     viewer.set_device_scale(1.25);
     let key = viewer.coarse_key(0).unwrap();
     assert_eq!(key.scale(), 0.625);
@@ -712,10 +843,10 @@ fn coarse_images_follow_the_device_scale_but_stay_small() {
         width: 14_400.0,
         height: 7_200.0,
     };
-    let viewer = Viewer::new(vec![poster], Config::default());
+    let viewer = Viewer::<Vec<u8>>::new(vec![poster], Config::default());
     assert!(viewer.coarse_key(0).unwrap().edge <= COARSE_MAX_EDGE + 1);
 
-    let off = Viewer::new(vec![a4], config());
+    let off = Viewer::<Vec<u8>>::new(vec![a4], config());
     assert_eq!(off.coarse_key(0), None);
 }
 
@@ -761,5 +892,5 @@ fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
 #[test]
 fn viewer_can_move_between_threads() {
     fn assert_send<T: Send>() {}
-    assert_send::<Viewer>();
+    assert_send::<Viewer<Vec<u8>>>();
 }

@@ -25,9 +25,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let threads = thread::available_parallelism().map_or(4, |n| n.get());
 
     println!(
-        "| Datei | Seiten | Öffnen | 1. Seite | Ø Seite | davon Gruppierung | Ø Seite ×{threads} | \
-         Zeichen/Seite | Wörter/Seite | Zeilen/Seite | Fehler | Treffer | Ø Suche/Seite | \
-         Gliederung | Gliederung ms | Labels | Links |"
+        "| File | Pages | Open | 1st page | Ø page | of it grouping | Ø page ×{threads} | \
+         Chars/page | Words/page | Lines/page | Errors | Matches | Ø search/page | \
+         Outline | Outline ms | Labels | Links |"
     );
     println!("|---|{}", "---:|".repeat(16));
     for path in &args {
@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map_or(path.clone(), |s| s.to_string_lossy().into_owned());
         match bench(path, &query, threads) {
             Ok(row) => println!("| {name} | {row} |"),
-            Err(e) => println!("| {name} | Fehler: {e} |"),
+            Err(e) => println!("| {name} | Error: {e} |"),
         }
     }
     Ok(())
@@ -119,7 +119,7 @@ fn bench(path: &str, query: &SearchQuery, threads: usize) -> Result<String, Box<
         per_page(search),
         count(&outline),
         ms(nav),
-        if labels.is_some() { "ja" } else { "–" },
+        if labels.is_some() { "yes" } else { "–" },
     ))
 }
 

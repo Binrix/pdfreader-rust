@@ -24,6 +24,7 @@ mod keys;
 mod labels;
 mod list;
 mod outline;
+mod pixels;
 mod rows;
 mod scroll;
 mod search;

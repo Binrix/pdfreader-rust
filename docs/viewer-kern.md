@@ -1,6 +1,6 @@
 # Viewer-Kern (`blatt-view`)
 
-Stand 22.12.2026 · Schritte 4 und 9 aus dem [Fahrplan](fahrplan.md)
+Stand 22.12.2026 · Schritte 4 und 9 aus dem [Fahrplan](fahrplan.md), seither geändert in [zoomen-speicher.md](zoomen-speicher.md)
 
 Die Crate `crates/blatt-view` übernimmt, was sich in den Kachel-Spikes ([spike-gui-2.md](spike-gui-2.md), [spike-gui-3.md](spike-gui-3.md)) bewährt hat, als Bibliothek ohne Oberfläche. Sie hängt nur von `blatt-render` ab, besitzt keine Threads und blockiert nie. Die Oberfläche ruft sie auf dem UI-Thread auf und verteilt die Render-Aufträge selbst auf Worker-Threads. `Viewer` ist `Send` und kann deshalb auch auf einem anderen Thread entstehen und die erste Seite planen.
 
@@ -10,7 +10,7 @@ Die Crate `crates/blatt-view` übernimmt, was sich in den Kachel-Spikes ([spike-
 UI: Start/Scrollen/Zoom ──► Viewer::set_view / set_viewport / set_zoom ──► Plan { jobs }
                                                                             │
                                                      JobQueue::replace ◄────┘
-Worker: JobQueue::pop ─► Renderer::render_tile ─► (Job, Outcome) an den UI-Thread
+Worker: JobQueue::pop ─► Renderer::render_tile ─► Job::cut ─► (Job, Outcome) an den UI-Thread
 UI: Viewer::finish(job, outcome); JobQueue::complete(job)
 UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 ```
@@ -25,9 +25,11 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 | `set_zoom(zoom, anker) -> Plan` | Der Dokumentpunkt unter dem Anker (relativ zum Viewport) bleibt stehen; den neuen Viewport liest die UI mit `viewport()` zurück |
 | `set_device_scale(s) -> Plan` | Monitorwechsel: neues Layout, der Viewport wächst mit und behält seine Mitte |
 | `set_budget(bytes) -> Plan` | Budget ändern und sofort verdrängen |
+| `Job::cut(&Tile) -> Outcome` | schneidet die gerenderte Kachel in GPU-Kacheln; gehört auf den Render-Thread |
 | `finish(&Job, Outcome) -> bool` | Ergebnis eines Auftrags zurückgeben; `true`, wenn sich das Bild ändern kann |
 | `frame() -> Frame` | sichtbare Seiten, zeichenbare Kacheln in Zeichenreihenfolge, `complete` |
 | `drain_evicted() -> Vec<u64>` | IDs verdrängter GPU-Kacheln, damit die UI deren Texturen freigibt |
+| `is_awaited(&RenderKey) -> bool` | ob die Ansicht jetzt auf diese Kachel wartet; die Priorität im Auftrag sagt nur, was beim Abholen galt |
 | `coarse_key(seite)` | Schlüssel des groben Seitenbilds, etwa zur Anzeige oder für Tests |
 | `layout()`, `viewport()`, `scale()`, `cache_bytes()`, `outstanding()` | Zustand für Anzeige und Statistik |
 
@@ -35,7 +37,9 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 
 `JobQueue` und `run_worker` sind ein kleiner Baustein für die Worker-Threads (Mutex und Condvar, wie im Spike). `JobQueue::complete` ruft die UI erst **nach** `Viewer::finish` auf: Bis dahin führt der Kern den Auftrag noch als offen, und die Warteschlange muss ihn als laufend kennen, sonst würde er doppelt gerendert.
 
-Jede `Drawable` trägt ein `Arc<GpuTile>` (RGBA, vormultipliziert, eindeutige ID), einen Quellbereich `src` in Kachelpixeln und ein Ziel `dst` in Dokumentpixeln. `sharp == false` kennzeichnet Ersatzkacheln, die die UI weich filtern kann.
+`Viewer<P>`, `Outcome<P>` und die übrigen Typen haben den Pixelpuffer `P` als Parameter. Der Trait `PixelBuffer` verlangt davon nur zweierlei: anlegen in einer Größe und beschreibbare Bytes. So schreibt der Render-Thread gleich in den Puffer, aus dem die Oberfläche zeichnet, und der Kern weiß trotzdem nichts von ihr. In `blatt-app` ist das `Pixels`, eine Hülle um Slints `SharedPixelBuffer`; die Tests nehmen `Vec<u8>`.
+
+Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige ID), einen Quellbereich `src` in Kachelpixeln und ein Ziel `dst` in Dokumentpixeln. `sharp == false` kennzeichnet Ersatzkacheln, die die UI weich filtern kann. Sie können weniger als ein Pixel vor dem rechten oder unteren Seitenrand enden, die UI rundet sie deshalb nach außen.
 
 ## So ruft die Oberfläche den Kern auf
 
@@ -59,21 +63,21 @@ Jede `Drawable` trägt ein `Arc<GpuTile>` (RGBA, vormultipliziert, eindeutige ID
    3. das feste Vorausladefenster (`Priority::Neighbor`), das den Viewport um `prefetch` Viewport-Größen je Seite erweitert (Standard 1,0), nächste zuerst.
 
    Render-Aufrufe sind 1024 px groß. Ein leerer Viewport ändert nichts: Der Plan enthält dann die bisherigen offenen Aufträge in ihrer Reihenfolge.
-3. **Kachel-Cache**: Einheit ist die Render-Kachel; beim Eintreffen wird sie in GPU-Kacheln zu 256 px zerlegt. Das Budget zählt die RGBA-Bytes. Verdrängt wird in dieser Reihenfolge:
+3. **Kachel-Cache**: Einheit ist die Render-Kachel; der Render-Thread hat sie schon in GPU-Kacheln zu 256 px zerlegt. Das Budget zählt die RGBA-Bytes. Verdrängt wird in dieser Reihenfolge:
    1. was nicht gebraucht wird, nach LRU;
    2. grobe Seitenbilder, die gerade nichts abdecken, nach LRU;
    3. Vorausladekacheln, die hinterste zuerst.
 
    Sichtbare Kacheln und Kacheln, die gerade eine sichtbare Lücke füllen, werden nie verdrängt und dürfen das Budget überschreiten.
-4. **Ersatzsuche**: Fehlt eine sichtbare Kachel, sucht der Kern im Cache Kacheln derselben Seite in anderen Stufen (alte Zoomstufen, grobe Seitenbilder, andere Geräteskalierung), beschneidet sie auf die Lücke und skaliert sie auf den aktuellen Zoom. Feinere Stufen schlagen gröbere (verkleinert bleibt scharf, vergrößert wird weich). Gezeichnet wird die schlechteste zuerst, scharfe Kacheln zuletzt. Welche Kacheln eine Lücke füllen, bestimmt der Kern schon beim Planen, nicht erst beim nächsten Bild: Sonst könnte eine eintreffende neue Kachel die alte Stufe verdrängen, bevor das erste Bild nach dem Zoom gezeichnet ist.
+4. **Ersatzsuche**: Fehlt eine sichtbare Kachel, sucht der Kern im Cache Kacheln derselben Seite in anderen Stufen (alte Zoomstufen, grobe Seitenbilder, andere Geräteskalierung), beschneidet sie auf die Lücke und skaliert sie auf den aktuellen Zoom. Feinere Stufen schlagen gröbere (verkleinert bleibt scharf, vergrößert wird weich). Für jede Lücke geht der Kern die Stufen von der besten zur schlechtesten durch und hört nach der ersten auf, die sie allein füllt. Alles darunter wäre unsichtbar, würde aber hochgeladen und vor dem Verdrängen geschützt. Gezeichnet wird die schlechteste zuerst, scharfe Kacheln zuletzt. Welche Kacheln eine Lücke füllen, bestimmt der Kern schon beim Planen, nicht erst beim nächsten Bild: Sonst könnte eine eintreffende neue Kachel die alte Stufe verdrängen, bevor das erste Bild nach dem Zoom gezeichnet ist.
 5. **Grobe Seitenstufe**: ein Seitenbild in einem Aufruf bei `coarse_zoom` × Geräteskalierung (Standard 0,5, bei A4 und 125 % also 372×527 px, 0,8 MB). Es hängt nicht vom Zoom ab und wird deshalb beim Zoomen nicht neu gerendert. Angefordert wird es vor allen anderen Aufträgen, aber nur für sichtbare Seiten, auf denen eine Lücke bleibt, die keine vorhandene Stufe vollständig füllt. Bei großzügigem Budget decken die alten Zoomstufen alles, und es entstehen keine zusätzlichen Aufrufe. Die längere Seite ist auf `COARSE_MAX_EDGE` = 2048 px begrenzt, damit Plakatseiten keinen riesigen Aufruf erzeugen.
-6. **Raster-Threads pro Aufruf** (`blatt-render-hayro`): `HayroRenderer::with_raster_threads_by_priority(sichtbar, übrige)` wählt die Zahl der Raster-Threads nach der `Priority` des Auftrags. vello_cpu baut ohnehin für jeden Aufruf einen eigenen Thread-Pool, die Wahl kostet also nichts. Im Spike brauchte das ein zweites Dokument pro Render-Thread. Der `Renderer`-Trait bleibt unverändert, die Priorität steckt schon in `TileRequest`.
+6. **Raster-Threads pro Aufruf** (`blatt-render-hayro`): `HayroRenderer::with_raster_threads_by_priority(sichtbar, übrige)` wählt die Zahl der Raster-Threads nach der `Priority` des Auftrags. vello_cpu baut für jeden Aufruf einen eigenen Thread-Pool. Das kostet rund 0,5 ms je Kachel, dafür ist die Zahl jedes Mal frei wählbar. Im Spike brauchte das ein zweites Dokument pro Render-Thread. Der `Renderer`-Trait bleibt unverändert, die Priorität steckt schon in `TileRequest`.
 
 ## Annahmen und Abweichungen von den Spikes
 
 - **Koordinaten** sind `f64` in Geräte-Pixeln. Mit `f32` wäre ein langes Dokument bei hohem Zoom (Millionen Pixel hoch) nicht mehr pixelgenau.
 - **Cache-Schlüssel** enthalten die Skalierung als exakte `f32`-Bits und die Kantenlänge des Rasters. Gleiche Zoomstufen treffen den Cache also nur, wenn der Zoom exakt reproduzierbar ist (feste Stufen). Kacheln einer falsch geratenen Skalierung gelten nie als scharf; sie dienen nur als Ersatz, und späte Ergebnisse dafür werden verworfen.
-- **Abdeckung statt „keinerlei Abdeckung“**: Die grobe Stufe wird schon angefordert, wenn eine sichtbare Lücke von keiner einzelnen vorhandenen Stufe ganz gefüllt wird, nicht erst, wenn die Seite gar keine Kachel hat. Sonst bliebe nach einem Zoom hinaus bei knappem Budget ein weißer Rand neben den alten Kacheln. Ein Pixel Fehlbetrag an den Seitenrändern gilt als gedeckt, weil Seitengrößen je Stufe auf ganze Pixel gerundet werden. Bei vorhandener scharfer Vorausladung entsteht kein zusätzlicher Aufruf.
+- **Abdeckung statt „keinerlei Abdeckung“**: Die grobe Stufe wird schon angefordert, wenn eine sichtbare Lücke von keiner einzelnen vorhandenen Stufe ganz gefüllt wird, nicht erst, wenn die Seite gar keine Kachel hat. Sonst bliebe nach einem Zoom hinaus bei knappem Budget ein weißer Rand neben den alten Kacheln. Weniger als ein Pixel Fehlbetrag am rechten und unteren Seitenrand gilt als gedeckt, weil Seitengrößen je Stufe auf ganze Pixel gerundet werden. Jedes andere Loch zählt, auch ein kleines. Bei vorhandener scharfer Vorausladung entsteht kein zusätzlicher Aufruf.
 - **Grobe Stufe nur für sichtbare Seiten**: Der Spike forderte sie für alle Seiten im Vorausladefenster an und hielt sie außerhalb des Budgets. Hier zählt sie zum Budget, wird aber erst nach den nicht gebrauchten Kacheln verdrängt.
 - **Budgetgekürztes Vorausladen**: Der Planer fordert Vorausladekacheln nur an, solange sie zusammen mit den sichtbaren Kacheln, den Ersatzkacheln in Gebrauch und den groben Seitenbildern ins Budget passen. Sonst würde jede neue Kachel eine ältere verdrängen, die sofort wieder angefordert wird.
 - **Vorausladefenster auch waagerecht**: Der Spike lud im Band über und unter dem Viewport alle Spalten; der Kern erweitert den Viewport in beide Richtungen um eine Viewport-Größe. Bei Seiten, die ins Fenster passen, ist das gleich; bei 293 % Zoom fallen ferne Spalten weg.
@@ -93,17 +97,17 @@ Jede `Drawable` trägt ein `Arc<GpuTile>` (RGBA, vormultipliziert, eindeutige ID
 - Pixel der GPU-Kacheln, Fehlerfall, späte Ergebnisse, Wechsel der Geräteskalierung;
 - Planen vor dem Fenster: leerer Viewport behält die Aufträge, passende Aufträge überleben die echte Größe, eine falsch geratene Skalierung gilt nie als scharf;
 - grobe Seitenstufe: zuerst und nur für sichtbare Seiten ohne Abdeckung, keine Anforderung, wo alte Kacheln decken, unabhängig vom Zoom, Größengrenze;
+- Ersatzstufen: Eine Stufe genügt, wenn sie die Lücke füllt; sonst kommen schlechtere dazu, auch bei kleinen Löchern. Ein Zufallstest vergleicht 400 Ansichten Pixel für Pixel mit der Fassung, die alle Stufen zeichnet;
 - alte Stufe unter knappem Budget: Nach jeder einzelnen neuen Kachel bleibt die Ansicht ohne weiße Fläche, danach wird die alte Stufe frei. Ohne den Schutz beim Planen schlägt dieser Test fehl.
 
-Ein Test läuft mit zwei echten Worker-Threads über `JobQueue` und scrollt dabei. In `blatt-render-hayro` prüfen zwei Tests die Zuordnung der Raster-Threads und dass beide Prioritäten dieselben Pixel liefern.
+Ein Test läuft mit zwei echten Worker-Threads über `JobQueue` und scrollt dabei. In `blatt-render-hayro` prüfen zwei Tests die Zuordnung der Raster-Threads und dass beide Prioritäten dieselben Pixel liefern, ein dritter den Wechsel des Arbeiter-Threads.
 
 ## Offene Punkte
 
-- **Pixel nach dem Hochladen**: Der Kern hält die RGBA-Daten auch dann, wenn die UI sie schon als Textur hat. Damit liegen die Pixel doppelt vor (CPU und GPU). Später könnte die UI die CPU-Kopie freigeben und das Budget die Texturen zählen.
-- **Texturen pro Bild begrenzen** (Spike 3, Empfehlung 4): Die einzelnen 30–60-ms-Bilder beim Nachschärfen entstehen beim Hochladen vieler Texturen. Das ist Sache der Oberfläche; der Kern liefert alles, was zeichenbar ist.
+- **Pixel nach dem Hochladen**: Kern und Oberfläche teilen sich die RGBA-Daten, aber die GPU hat sie noch einmal als Textur. Später könnte die UI die Daten nach dem Hochladen freigeben und das Budget die Texturen zählen.
 - **Gesten-Zoom** mit beliebigen Zwischenwerten: Während der Geste nur skalieren (die Ersatzsuche liefert das Bild) und am Ende auf eine Stufe einrasten, sonst entsteht pro Zwischenwert ein eigener Cache-Satz.
 - **Zoom-Modi** wie Seitenbreite und ganze Seite sowie Seitendrehung (`/Rotate`) fehlen. Seiten unterschiedlicher Breite werden zentriert.
 - **Seitengrößen** müssen beim Öffnen alle bekannt sein. Bei sehr langen Dokumenten ist zu prüfen, wie schnell hayro sie liefert; sonst Platzhaltergrößen und Nachlayout.
 - **Miniaturen** (`Priority::Thumbnail`) nutzt der Kern noch nicht; hayro rastert sie wie den Vorrat.
 - **Abbruch laufender Aufrufe**: hayro 0.10 kann nicht mitten im Rendern abbrechen. Auf schwachen Rechnern und bei großen Scans ist zu prüfen, ob das nötig wird.
-- **Messen**: Der Kern selbst ist nicht vermessen. Die Spike-Werte (120 Hz, Zeit bis scharf, weiße Fläche bei 48 MB) sind mit `blatt-view` in der Oberfläche zu wiederholen. Die Ersatzsuche läuft bei Lücken in jedem Bild und bei jedem Plan über die Cache-Einträge der betroffenen Seiten; bei einigen hundert Einträgen sollte das unkritisch sein.
+- **Messen**: Mit der Oberfläche ist der Kern vermessen, siehe [zoomen-speicher.md](zoomen-speicher.md); nur die weiße Fläche bei 48 MB Budget nicht. Die Ersatzsuche läuft bei Lücken in jedem Bild und bei jedem Plan über die Cache-Einträge der betroffenen Seiten; bei einigen hundert Einträgen sollte das unkritisch sein.

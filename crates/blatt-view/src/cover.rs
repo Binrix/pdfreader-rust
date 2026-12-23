@@ -1,25 +1,31 @@
 //! Stand-ins from other levels for missing sharp tiles.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use blatt_render::TileGrid;
 
 use crate::cache::TileCache;
 use crate::geom::Rect;
 use crate::gpu::{GpuTile, RenderKey};
-use crate::layout::Layout;
+use crate::layout::{Layout, PageSlot};
 use crate::viewer::Drawable;
 
 /// Orders stand-ins; lower is better.
 pub(crate) type Rank = (u8, f64);
 
 /// A cached render tile and its GPU tiles.
-type Entry<'a> = (&'a RenderKey, &'a [Arc<GpuTile>]);
+type Entry<'a, P> = (&'a RenderKey, &'a [Arc<GpuTile<P>>]);
+
+/// Area in square pixels that rounding may cost when many small areas add up.
+const ROUNDING: f64 = 0.01;
 
 /// What cached tiles of other levels contribute to the gaps of a view.
-#[derive(Debug, Default)]
-pub(crate) struct Cover {
+#[derive(Debug)]
+pub(crate) struct Cover<P> {
     /// Stand-ins clipped to the gaps; empty unless asked for.
-    pub(crate) drawables: Vec<(Rank, Drawable)>,
+    pub(crate) drawables: Vec<(Rank, Drawable<P>)>,
     /// Render tiles that fill part of a gap.
     pub(crate) in_use: HashSet<RenderKey>,
     /// Pages with a gap that no single level fills, in the order of `missing`.
@@ -34,96 +40,254 @@ fn quality(s: f64, cur: f64) -> Rank {
     if s > cur { (0, s / cur) } else { (1, cur / s) }
 }
 
+/// Compares two stand-ins; the better one is less.
+pub(crate) fn compare(a: Rank, b: Rank) -> Ordering {
+    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+}
+
 /// Looks for cached tiles of other levels that fill the `missing` areas.
 ///
 /// `missing` holds the page and the visible part of each missing sharp
-/// tile of the current level (`scale`, `edge`).
-pub(crate) fn scan(
-    cache: &TileCache,
+/// tile of the current level (`scale`, `edge`). Levels are tried from the
+/// best to the worst until one fills the gap by itself; the worse ones would
+/// be hidden, yet cost memory and uploads.
+pub(crate) fn scan<P>(
+    cache: &TileCache<P>,
     layout: &Layout,
     scale: f32,
     edge: u32,
     missing: &[(u32, Rect)],
     draw: bool,
-) -> Cover {
-    let mut out = Cover::default();
+) -> Cover<P> {
+    let mut out = Cover {
+        drawables: Vec::new(),
+        in_use: HashSet::new(),
+        uncovered: Vec::new(),
+    };
     if missing.is_empty() {
         return out;
     }
-    let pages: HashSet<u32> = missing.iter().map(|(p, _)| *p).collect();
-    let mut by_page: HashMap<u32, Vec<Entry<'_>>> = HashMap::new();
+    let cur = f64::from(scale);
+    let mut by_page: HashMap<u32, Vec<Entry<'_, P>>> = missing
+        .iter()
+        .map(|&(page, _)| (page, Vec::new()))
+        .collect();
     for (key, tiles) in cache.iter() {
-        if pages.contains(&key.page) && !key.is_level(scale, edge) && !tiles.is_empty() {
-            by_page.entry(key.page).or_default().push((key, tiles));
+        if !key.is_level(scale, edge)
+            && !tiles.is_empty()
+            && let Some(entries) = by_page.get_mut(&key.page)
+        {
+            entries.push((key, tiles));
         }
     }
-    let cur = f64::from(scale);
+    for entries in by_page.values_mut() {
+        entries.sort_unstable_by(|(a, _), (b, _)| {
+            let rank = |key: &RenderKey| quality(f64::from(key.scale()), cur);
+            compare(rank(a), rank(b)).then_with(|| a.cmp(b))
+        });
+    }
     for &(page, clip) in missing {
         let Some(slot) = layout.page(page) else {
             continue;
         };
-        // Covered area per level; tiles of one level never overlap, so areas add up.
-        let mut areas: HashMap<(u32, u32), f64> = HashMap::new();
-        for &(key, tiles) in by_page.get(&page).into_iter().flatten() {
-            let s = f64::from(key.scale());
-            let f = cur / s;
-            let place = |t: &GpuTile| {
-                Rect::new(
-                    slot.rect.x + f64::from(t.x) * f,
-                    slot.rect.y + f64::from(t.y) * f,
-                    f64::from(t.width) * f,
-                    f64::from(t.height) * f,
-                )
-            };
-            // Tiles are stored row by row, so the first and last span the render tile.
-            let (first, last) = (place(&tiles[0]), place(&tiles[tiles.len() - 1]));
-            let bounds = Rect::new(
-                first.x,
-                first.y,
-                last.right() - first.x,
-                last.bottom() - first.y,
-            );
-            if !bounds.intersects(&clip) {
-                continue;
-            }
-            let rank = quality(s, cur);
-            let mut area = 0.0;
-            for t in tiles {
-                let full = place(t);
-                let Some(dst) = full.intersection(&clip) else {
-                    continue;
-                };
-                area += dst.width * dst.height;
-                if draw {
-                    let src = Rect::new(
-                        (dst.x - full.x) / f,
-                        (dst.y - full.y) / f,
-                        dst.width / f,
-                        dst.height / f,
-                    );
-                    out.drawables.push((
-                        rank,
-                        Drawable {
-                            tile: Arc::clone(t),
-                            src,
-                            dst,
-                            sharp: false,
-                        },
-                    ));
-                }
-            }
-            if area > 0.0 {
-                out.in_use.insert(*key);
-                *areas.entry((key.scale().to_bits(), key.edge)).or_default() += area;
-            }
-        }
-        // Page sizes are rounded up to whole pixels per scale, so a scaled level
-        // may miss up to a pixel along the page edge.
-        let needed = clip.width * clip.height - (clip.width + clip.height);
-        let covered = areas.values().any(|&a| a >= needed);
-        if !covered && !out.uncovered.contains(&page) {
+        let mut levels = by_page[&page].chunk_by(|(a, _), (b, _)| a.is_level(b.scale(), b.edge));
+        let filled = levels.any(|level| fill(level, slot, clip, cur, draw, &mut out));
+        if !filled && !out.uncovered.contains(&page) {
             out.uncovered.push(page);
         }
     }
     out
+}
+
+/// Adds the tiles of one level that overlap `clip`; returns whether they fill it.
+fn fill<P>(
+    level: &[Entry<'_, P>],
+    slot: &PageSlot,
+    clip: Rect,
+    cur: f64,
+    draw: bool,
+    out: &mut Cover<P>,
+) -> bool {
+    let Some((first, _)) = level.first() else {
+        return false;
+    };
+    let f = cur / f64::from(first.scale());
+    let place = |x: u32, y: u32, width: u32, height: u32| {
+        Rect::new(
+            slot.rect.x + f64::from(x) * f,
+            slot.rect.y + f64::from(y) * f,
+            f64::from(width) * f,
+            f64::from(height) * f,
+        )
+    };
+    let rank = quality(f64::from(first.scale()), cur);
+    // Tiles of one level never overlap, so their areas add up.
+    let mut covered = 0.0;
+    for (key, tiles) in level {
+        // Tiles are stored row by row, so the first and last span the render tile.
+        let (head, tail) = (&tiles[0], &tiles[tiles.len() - 1]);
+        let bounds = place(
+            head.x,
+            head.y,
+            tail.x + tail.width - head.x,
+            tail.y + tail.height - head.y,
+        );
+        if !bounds.intersects(&clip) {
+            continue;
+        }
+        let before = covered;
+        for t in *tiles {
+            let full = place(t.x, t.y, t.width, t.height);
+            let Some(dst) = full.intersection(&clip) else {
+                continue;
+            };
+            covered += dst.width * dst.height;
+            if draw {
+                let src = Rect::new(
+                    (dst.x - full.x) / f,
+                    (dst.y - full.y) / f,
+                    dst.width / f,
+                    dst.height / f,
+                );
+                let drawable = Drawable {
+                    tile: Arc::clone(t),
+                    src,
+                    dst,
+                    sharp: false,
+                };
+                out.drawables.push((rank, drawable));
+            }
+        }
+        if covered > before {
+            out.in_use.insert(**key);
+        }
+    }
+    // Page sizes round up to whole pixels at every scale, so the page can end up to a
+    // pixel earlier in this level. Anything else that is missing is a hole.
+    let grid = TileGrid::with_edge(slot.size, first.scale(), first.edge);
+    let page = place(0, 0, grid.width_px, grid.height_px);
+    let reaches = |end: f64, page_end: f64| end - page_end < 1.0;
+    reaches(clip.right(), page.right())
+        && reaches(clip.bottom(), page.bottom())
+        && page
+            .intersection(&clip)
+            .is_some_and(|needed| covered > needed.width * needed.height - ROUNDING)
+}
+
+#[cfg(test)]
+mod tests {
+    use blatt_render::{Size, Tile};
+
+    use super::*;
+    use crate::gpu;
+
+    /// Repeatable numbers that look random.
+    struct Dice(u32);
+
+    impl Dice {
+        fn below(&mut self, end: u32) -> u32 {
+            self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (self.0 >> 16) % end
+        }
+    }
+
+    const EDGE: u32 = 32;
+
+    /// Fills a cache with most of the tiles of some levels of a page.
+    fn cache(dice: &mut Dice, size: Size, scales: &[f32]) -> TileCache<()> {
+        let mut cache = TileCache::new(usize::MAX);
+        for &scale in scales {
+            let grid = TileGrid::with_edge(size, scale, EDGE);
+            for i in 0..grid.count() {
+                let (col, row) = (i % grid.cols, i / grid.cols);
+                if dice.below(8) == 0 {
+                    continue;
+                }
+                let (width, height) = grid.tile_size(col, row);
+                let tile = Tile {
+                    page: 0,
+                    scale,
+                    edge: EDGE,
+                    col,
+                    row,
+                    width,
+                    height,
+                    rgba: vec![0; (width * height * 4) as usize],
+                };
+                let key = RenderKey::new(0, scale, EDGE, col, row);
+                cache.insert(key, gpu::cut(&tile, key, 8).unwrap(), 0);
+            }
+        }
+        cache
+    }
+
+    impl gpu::PixelBuffer for () {
+        fn with_size(_: u32, _: u32) -> Self {}
+
+        fn bytes_mut(&mut self) -> &mut [u8] {
+            &mut []
+        }
+    }
+
+    /// Returns which pixels of `clip` lie in one of `areas`, rounded outwards as the GUI does.
+    fn pixels(areas: impl Iterator<Item = Rect>, clip: Rect) -> Vec<bool> {
+        let (width, height) = (clip.width as usize, clip.height as usize);
+        let mut out = vec![false; width * height];
+        for r in areas {
+            let range = |start: f64, end: f64, size: usize| {
+                (start.floor().max(0.0) as usize).min(size)
+                    ..(end.ceil().max(0.0) as usize).min(size)
+            };
+            for y in range(r.y - clip.y, r.bottom() - clip.y, height) {
+                for x in range(r.x - clip.x, r.right() - clip.x, width) {
+                    out[y * width + x] = true;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn leaving_out_hidden_levels_leaves_no_holes() {
+        let mut dice = Dice(1);
+        let scales = [0.4, 0.77, 1.3, 1.9, 2.6];
+        let mut left_out = 0;
+        for round in 0..400 {
+            let size = Size {
+                width: 60.0 + dice.below(400) as f32 / 10.0,
+                height: 60.0 + dice.below(400) as f32 / 10.0,
+            };
+            let cur = [1.0, 1.1, 1.45][dice.below(3) as usize];
+            let layout = Layout::new(&[size], cur, 7.0);
+            let page = layout.pages()[0].rect;
+            let cache = cache(&mut dice, size, &scales);
+            let mut side = |start: f64, length: f64| {
+                let from = dice.below(length as u32);
+                let to = from + 1 + dice.below(length as u32 - from);
+                (start + f64::from(from), f64::from(to - from))
+            };
+            let ((x, width), (y, height)) = (side(page.x, page.width), side(page.y, page.height));
+            let clip = Rect::new(x, y, width, height);
+
+            let cover = scan(&cache, &layout, cur, EDGE, &[(0, clip)], true);
+            let drawn = pixels(cover.drawables.iter().map(|(_, d)| d.dst), clip);
+            let mut every_level = Vec::new();
+            for (key, tiles) in cache.iter() {
+                let f = f64::from(cur) / f64::from(key.scale());
+                every_level.extend(tiles.iter().filter_map(|t| {
+                    Rect::new(
+                        page.x + f64::from(t.x) * f,
+                        page.y + f64::from(t.y) * f,
+                        f64::from(t.width) * f,
+                        f64::from(t.height) * f,
+                    )
+                    .intersection(&clip)
+                }));
+            }
+            left_out += usize::from(cover.drawables.len() < every_level.len());
+            let all = pixels(every_level.into_iter(), clip);
+            assert!(drawn == all, "round {round}: {clip:?} of {size:?} at {cur}");
+        }
+        assert!(left_out > 100, "{left_out} rounds left something out");
+    }
 }

@@ -11,10 +11,11 @@ use std::thread;
 
 use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
-use blatt_view::{Config, Job, JobQueue, Outcome, Rect, Viewer};
+use blatt_view::{Config, Job, JobQueue, Rect};
 
 use crate::labels::Labels;
 use crate::outline::Outline;
+use crate::pixels::{Outcome, Viewer};
 use crate::search::PageResult;
 use crate::text::{Navigation, TextReader};
 use crate::thumbs::Thumbs;
@@ -283,6 +284,7 @@ fn load(path: &std::path::Path) -> Result<Loaded, OpenError> {
     let doc = renderer.open(Arc::clone(&data)).map_err(|e| match e {
         Error::PasswordRequired => OpenError::PasswordRequired,
         Error::UnsupportedEncryption => OpenError::UnsupportedEncryption,
+        Error::Thread(reason) => OpenError::Unreadable(reason),
         _ if has_pdf_header(&data) => OpenError::Damaged,
         _ => OpenError::NotAPdf,
     })?;
@@ -385,7 +387,7 @@ fn render(
 ) {
     while let Some(job) = queue.pop() {
         let outcome = match renderer.render_tile(&doc, &job.request, &job.cancel) {
-            Ok(Some(tile)) => Outcome::Rendered(tile),
+            Ok(Some(tile)) => job.cut(&tile),
             Ok(None) => Outcome::Cancelled,
             Err(e) => {
                 // A page that makes hayro panic takes its document down; the other pages

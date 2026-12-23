@@ -9,6 +9,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use blatt_render::Renderer;
 
+use crate::gpu::PixelBuffer;
 use crate::viewer::{Job, Outcome};
 
 /// Pending and running jobs, shared between the GUI and render threads.
@@ -151,15 +152,15 @@ impl JobQueue {
 /// `deliver` should pass the job and its outcome to the GUI thread, which
 /// calls [`Viewer::finish`](crate::Viewer::finish) and then
 /// [`JobQueue::complete`].
-pub fn run_worker<R: Renderer>(
+pub fn run_worker<R: Renderer, P: PixelBuffer>(
     renderer: &R,
     doc: &R::Doc,
     queue: &JobQueue,
-    mut deliver: impl FnMut(Job, Outcome) -> bool,
+    mut deliver: impl FnMut(Job, Outcome<P>) -> bool,
 ) {
     while let Some(job) = queue.pop() {
         let outcome = match renderer.render_tile(doc, &job.request, &job.cancel) {
-            Ok(Some(tile)) => Outcome::Rendered(tile),
+            Ok(Some(tile)) => job.cut(&tile),
             Ok(None) => Outcome::Cancelled,
             Err(e) => Outcome::Failed(e.to_string()),
         };
@@ -186,6 +187,7 @@ mod tests {
                 row: 0,
                 priority: Priority::Visible,
             },
+            gpu_edge: 16,
             cancel: CancelToken::new(),
         }
     }
