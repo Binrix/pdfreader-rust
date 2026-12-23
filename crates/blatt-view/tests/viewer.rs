@@ -5,13 +5,14 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
     COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan, Point, Rect,
-    Viewer, run_worker,
+    Viewer,
 };
 
 const PAGE: Size = Size {
@@ -620,19 +621,33 @@ fn device_scale_change_keeps_the_center() {
     assert!(plan.jobs.iter().all(|j| j.request.scale == 2.0));
 }
 
+/// Renders jobs until the queue is closed or nobody takes the results any more.
+fn work(fake: &Fake, doc: &Vec<Size>, queue: &JobQueue, done: &Sender<(Job, Outcome<Vec<u8>>)>) {
+    while let Some(job) = queue.pop() {
+        let outcome = match fake.render_tile(doc, &job.request, &job.cancel) {
+            Ok(Some(tile)) => job.cut(&tile),
+            Ok(None) => Outcome::Cancelled,
+            Err(e) => Outcome::Failed(e.to_string()),
+        };
+        if done.send((job, outcome)).is_err() {
+            break;
+        }
+    }
+}
+
 #[test]
 fn workers_render_until_the_view_is_complete() {
     let fake = Fake::default();
     let doc = vec![PAGE; 20];
     let queue = JobQueue::new();
     let mut viewer = Viewer::<Vec<u8>>::new(doc.clone(), config());
-    let (tx, rx) = mpsc::channel::<(Job, Outcome<Vec<u8>>)>();
+    let (tx, rx) = mpsc::channel();
 
     std::thread::scope(|s| {
         for _ in 0..2 {
             let tx = tx.clone();
             let (fake, doc, queue) = (&fake, &doc, &queue);
-            s.spawn(move || run_worker(fake, doc, queue, |job, out| tx.send((job, out)).is_ok()));
+            s.spawn(move || work(fake, doc, queue, &tx));
         }
         queue.replace(viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 100.0)).jobs);
         let mut received = 0;
