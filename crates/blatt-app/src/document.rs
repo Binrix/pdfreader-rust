@@ -358,13 +358,12 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
         return;
     }
     for _ in 1..render_threads() {
-        let (data, queue, outbox) = (Arc::clone(&data), Arc::clone(&queue), outbox.clone());
+        // A hayro document renders on one thread; parallel tiles need one document each.
         // Fewer render threads are slower but still work.
+        let Ok(doc) = doc.share() else { break };
+        let (data, queue, outbox) = (Arc::clone(&data), Arc::clone(&queue), outbox.clone());
         let _ = thread::Builder::new().name("render".into()).spawn(move || {
-            // A hayro document renders on one thread; parallel tiles need one document each.
-            if let Ok(doc) = renderer.open(Arc::clone(&data)) {
-                render(renderer, doc, &data, &queue, generation, &outbox);
-            }
+            render(renderer, doc, &data, &queue, generation, &outbox);
         });
     }
     render(renderer, doc, &data, &queue, generation, &outbox);
