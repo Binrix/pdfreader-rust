@@ -12,7 +12,7 @@ use super::{APP, App, view, with_app};
 use crate::backlog::Backlog;
 use crate::document::{self, Inbox, Outbox};
 use crate::highlights::Highlights;
-use crate::keys::{Command, ListKey};
+use crate::keys::{Command, ListKey, Modifiers};
 use crate::scroll::Scroller;
 use crate::settings::{Settings, Tab};
 use crate::sidebar::Sidebar;
@@ -137,7 +137,7 @@ fn connect(ui: &MainWindow) {
     });
     let weak = ui.as_weak();
     ui.on_key(move |text, ctrl, shift, alt| {
-        let Some(command) = Command::from_key(&text, ctrl, shift, alt) else {
+        let Some(command) = Command::from_key(&text, Modifiers { ctrl, shift, alt }) else {
             return false;
         };
         // The first four move the focus or call back, which the busy application would miss.
