@@ -3,11 +3,14 @@
 //! The renderer keeps its text to itself, so the document is parsed a second
 //! time from the same bytes. That waits for the first request, because the
 //! first page has to win the race at start.
+//!
+//! This thread is busy while a search goes on. The text that the user selects
+//! is read by others, see [`page_texts`](crate::page_texts) and [`copy`](crate::copy).
 
 use std::ops::ControlFlow;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use blatt_text::{SearchQuery, SearchText, TextDocument, TextMatch};
@@ -23,6 +26,28 @@ use crate::texts::{self, PageTexts};
 pub struct Navigation {
     pub outline: Outline,
     pub labels: Labels,
+}
+
+/// The document as all threads see it that read its text.
+pub struct Source {
+    data: Arc<[u8]>,
+    doc: OnceLock<Option<TextDocument>>,
+}
+
+impl Source {
+    /// Prepares reading `data`, the bytes of a PDF file.
+    pub fn new(data: Arc<[u8]>) -> Self {
+        Self {
+            data,
+            doc: OnceLock::new(),
+        }
+    }
+
+    /// Returns the document, or `None` if it is broken. The first call parses it.
+    pub fn document(&self) -> Option<&TextDocument> {
+        let open = || TextDocument::open(Arc::clone(&self.data)).ok();
+        self.doc.get_or_init(open).as_ref()
+    }
 }
 
 enum Request {
@@ -43,12 +68,12 @@ pub struct TextReader {
 }
 
 impl TextReader {
-    /// Prepares reading `data`, the document opened as number `generation`.
-    pub fn new(data: Arc<[u8]>, generation: u64, outbox: Outbox) -> Self {
+    /// Prepares reading `source`, the document opened as number `generation`.
+    pub fn new(source: Arc<Source>, generation: u64, outbox: Outbox) -> Self {
         let (requests, rx) = mpsc::channel();
         let latest = Arc::new(AtomicU64::new(0));
         let reader = Reader {
-            data,
+            source,
             generation,
             outbox,
             latest: Arc::clone(&latest),
@@ -95,7 +120,7 @@ impl Drop for TextReader {
 }
 
 struct Reader {
-    data: Arc<[u8]>,
+    source: Arc<Source>,
     generation: u64,
     outbox: Outbox,
     latest: Arc<AtomicU64>,
@@ -106,7 +131,7 @@ impl Reader {
         let Ok(mut request) = requests.recv() else {
             return;
         };
-        let Ok(doc) = TextDocument::open(Arc::clone(&self.data)) else {
+        let Some(doc) = self.source.document() else {
             // The renderer has opened the same bytes with the same parser, so this
             // hardly happens. Pages without text describe it well enough.
             self.report_nothing(request, requests);
@@ -125,7 +150,7 @@ impl Reader {
                     });
                 }
                 Request::Search { id, query, start } => {
-                    self.search(&doc, &texts, id, &query, start);
+                    self.search(doc, &texts, id, &query, start);
                 }
             }
             let Ok(next) = requests.recv() else { return };
@@ -214,7 +239,7 @@ impl Reader {
 
 /// Half of the hardware threads: a match is shown while the search goes on, and
 /// its page has to render meanwhile. On six cores the window keeps its 120 frames.
-fn search_threads() -> usize {
+pub fn search_threads() -> usize {
     let threads = thread::available_parallelism().map_or(4, usize::from);
     threads.div_ceil(2).clamp(1, 8)
 }
@@ -236,7 +261,10 @@ mod tests {
 
     fn reader(data: Arc<[u8]>) -> (TextReader, Inbox) {
         let (outbox, inbox) = document::channel(|| {});
-        (TextReader::new(data, 7, outbox), inbox)
+        (
+            TextReader::new(Arc::new(Source::new(data)), 7, outbox),
+            inbox,
+        )
     }
 
     fn query(text: &str) -> SearchQuery {
@@ -294,7 +322,7 @@ mod tests {
             Self {
                 doc: TextDocument::open(Arc::clone(&data)).unwrap(),
                 reader: Reader {
-                    data,
+                    source: Arc::new(Source::new(data)),
                     generation: 7,
                     outbox,
                     latest: Arc::default(),

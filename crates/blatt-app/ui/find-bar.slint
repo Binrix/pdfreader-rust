@@ -8,6 +8,8 @@ export component FindBar inherits Panel {
     in property <string> status;
     in property <bool> has-match;
     out property <string> text <=> input.text;
+    // Whether keys go to the search field.
+    out property <bool> has-focus: input.has-focus;
     callback edited(text: string);
     // Moves on by this many matches, back if negative.
     callback step(by: int);

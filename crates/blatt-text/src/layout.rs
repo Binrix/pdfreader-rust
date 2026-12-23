@@ -166,7 +166,7 @@ impl PageText {
         out
     }
 
-    fn line_chars(&self, line: &Line) -> Range<usize> {
+    pub(crate) fn line_chars(&self, line: &Line) -> Range<usize> {
         let start = self.words[line.words.start].chars.start;
         let end = self.words[line.words.end - 1].chars.end;
         start..end

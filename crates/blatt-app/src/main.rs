@@ -17,17 +17,21 @@ mod backlog;
 mod bench;
 #[cfg(feature = "pixel-check")]
 mod check;
+mod copy;
 mod document;
 mod driver;
+mod edge_scroll;
 mod highlights;
 mod keys;
 mod labels;
 mod list;
 mod outline;
+mod page_texts;
 mod pixels;
 mod rows;
 mod scroll;
 mod search;
+mod selection;
 mod settings;
 mod sidebar;
 mod strips;
@@ -48,7 +52,7 @@ use crate::settings::Settings;
 mod ui {
     slint::include_modules!();
 }
-use ui::{Action, Area, MainWindow, OutlineRow, SidebarTab, ThumbCell};
+use ui::{Action, Area, MainWindow, MarkSet, OutlineRow, SidebarTab, ThumbCell};
 
 fn main() -> ExitCode {
     #[cfg(feature = "bench")]

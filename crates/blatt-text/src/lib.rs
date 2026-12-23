@@ -3,6 +3,7 @@
 //! - [`PageText`]: the characters of a page with their boxes, grouped into
 //!   runs, words and lines, and searchable with [`SearchQuery`].
 //! - [`SearchText`]: what a search needs of a page, small enough to keep.
+//! - [`SelectableText`]: what the mouse points at on a page, and copying an [`Excerpt`].
 //! - [`OutlineItem`], [`Destination`], [`Link`] and page labels: everything a
 //!   viewer needs to jump around in a document.
 //!
@@ -24,12 +25,14 @@ mod layout;
 mod nav;
 mod search;
 mod search_text;
+mod select;
 
 pub use document::TextDocument;
 pub use layout::{Line, PageText, TextChar, TextRun, Word};
 pub use nav::{Destination, Fit, Link, OutlineItem, Target};
 pub use search::{SearchMatch, SearchQuery};
 pub use search_text::{SearchText, TextMatch};
+pub use select::{Excerpt, SelectableText};
 
 use std::fmt;
 

@@ -9,6 +9,7 @@ mod expected;
 mod find;
 mod lists;
 mod motion;
+mod select;
 mod show;
 
 use std::cell::RefCell;
@@ -17,16 +18,18 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use blatt_render::Priority;
-use blatt_view::{Config, Point};
+use blatt_view::{Config, Point, Rect};
 use slint::{ComponentHandle, Timer, VecModel};
 
 use crate::backlog::{Backlog, PIXELS_PER_FRAME};
+use crate::copy::Copier;
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
 use crate::highlights::Highlights;
 #[cfg(feature = "bench")]
 use crate::pixels::Viewer;
 use crate::scroll::Scroller;
 use crate::search::{Anchor, Search};
+use crate::selection::{MarkedPages, Selector};
 use crate::settings::Settings;
 use crate::sidebar::Sidebar;
 use crate::tiles::TileList;
@@ -56,10 +59,31 @@ pub struct App {
     /// Where the next search starts, unless the user has scrolled since.
     search_from: Option<Anchor>,
     sidebar: Sidebar,
+    selector: Selector,
+    /// The highlighted areas of the selection.
+    marked: MarkedPages,
+    /// The mouse, while its button is held in the document.
+    mouse: Option<select::Mouse>,
+    /// Whether the selection may have changed since the window was last brought in line.
+    selection_changed: bool,
+    copier: Copier,
+    copying: Option<select::Copying>,
+    /// Removes the notice.
+    notice: Timer,
     /// Whether results have arrived that the window does not show yet.
     news: bool,
     /// Whether outline and labels of the document have been asked for.
     navigation_asked: bool,
+    /// Whether the text of the pages in view is read before anybody selects it.
+    reads_ahead: bool,
+    /// The view when it last moved, and whether it has rested since.
+    last_view: Rect,
+    is_resting: bool,
+    rest: Timer,
+    /// Pages whose text has been asked for.
+    wanted_texts: Vec<u32>,
+    /// Counts the texts that have arrived.
+    text_version: i32,
     /// Document position that tile and page positions in the GUI refer to.
     origin: Point,
     settings: Settings,
@@ -234,6 +258,12 @@ impl App {
                         self.news = true;
                     }
                 }
+                Message::PageText {
+                    generation,
+                    page,
+                    text,
+                } => self.text_arrived(generation, page, text),
+                Message::Copied { copy, result } => self.copied(copy, result),
                 Message::Opened(_) | Message::Failed { .. } => {}
             }
         }
@@ -245,7 +275,10 @@ impl App {
             // The software renderer uploads nothing.
             self.finish_jobs(u64::MAX);
             self.show_news();
-        } else if self.news || !self.backlog.is_empty() {
+            if self.selection_changed {
+                self.show();
+            }
+        } else if self.news || self.selection_changed || !self.backlog.is_empty() {
             self.redraw();
         }
     }
@@ -300,6 +333,7 @@ impl App {
         self.set_search(None);
         self.search_from = None;
         self.navigation_asked = false;
+        self.forget_selection();
         if let Some(old) = self.document.replace(document) {
             free(old);
         }
@@ -321,6 +355,8 @@ impl App {
         if let Some(document) = &self.document {
             document.text.read_navigation();
         }
+        self.reads_ahead = true;
+        self.redraw();
         if ui.get_find_open() && self.search.is_none() {
             self.find(&ui.get_find_text());
         }
@@ -358,8 +394,11 @@ impl App {
             self.redraw();
         }
         self.show_news();
-        if self.scroller.is_active() || self.sidebar.is_active() {
+        if self.is_moving() {
             self.step();
+        }
+        if self.selection_changed {
+            self.show();
         }
     }
 

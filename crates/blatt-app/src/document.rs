@@ -11,13 +11,16 @@ use std::thread;
 
 use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
+use blatt_text::SelectableText;
 use blatt_view::{Config, Job, JobQueue, Layout, Rect};
 
+use crate::copy::{Copied, CopyError};
 use crate::labels::Labels;
 use crate::outline::Outline;
+use crate::page_texts::{self, PageCache, PageReader};
 use crate::pixels::{Outcome, Viewer};
 use crate::search::PageResult;
-use crate::text::{Navigation, TextReader};
+use crate::text::{Navigation, Source, TextReader};
 use crate::thumbs::Thumbs;
 use crate::zoom::{View, ZoomMode};
 
@@ -110,6 +113,17 @@ pub enum Message {
         generation: u64,
         search: u64,
     },
+    /// The text of a page for selecting; empty if it cannot be read.
+    PageText {
+        generation: u64,
+        page: u32,
+        text: Arc<SelectableText>,
+    },
+    /// The copy of this number is done.
+    Copied {
+        copy: u64,
+        result: Result<Copied, CopyError>,
+    },
 }
 
 /// A document that is open and already rendering its first page.
@@ -121,6 +135,11 @@ pub struct Opened {
     pub queue: RenderQueue,
     pub thumbs: Thumbs,
     pub text: TextReader,
+    /// Where the text comes from when the user copies some of it.
+    pub source: Arc<Source>,
+    pub page_reader: PageReader,
+    /// What the page reader has read so far, for selecting with the mouse.
+    pub page_texts: PageCache,
     /// `None` until it has been read.
     pub outline: Option<Outline>,
     pub labels: Labels,
@@ -350,13 +369,17 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
+    let source = Arc::new(Source::new(Arc::clone(&data)));
     let opened = Message::Opened(Box::new(Opened {
         generation,
         name,
         viewer,
         queue: RenderQueue(Arc::clone(&queue)),
         thumbs,
-        text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
+        text: TextReader::new(Arc::clone(&source), generation, outbox.clone()),
+        page_reader: PageReader::new(Arc::clone(&source), generation, outbox.clone()),
+        page_texts: PageCache::new(page_texts::LIMIT),
+        source,
         outline: None,
         labels: Labels::default(),
     }));

@@ -1,6 +1,6 @@
 //! Runs Blatt in a real window and compares every frame it draws.
 //!
-//! Needs a desktop with OpenGL and takes a little over a minute, so it only runs on request:
+//! Needs a desktop with OpenGL and takes about two minutes, so it only runs on request:
 //!
 //! ```text
 //! cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
@@ -87,14 +87,17 @@ fn check(folder: &Path, pdf: &Path, percent: u32) -> String {
     let report = String::from_utf8_lossy(&output.stdout);
     println!("start at {percent} %: {report}");
     assert!(output.status.success(), "start at {percent} %: {report}");
-    // Both ways to draw them have to be seen, or half of the test is missing.
-    let highlights = report.lines().find(|l| l.starts_with("HIGHLIGHTS"));
-    let numbers = highlights.unwrap_or_default().split(' ');
-    let counts: Vec<u32> = numbers.filter_map(|word| word.parse().ok()).collect();
-    assert!(
-        matches!(counts[..], [strips, elements] if strips > 50 && elements > 50),
-        "start at {percent} %: {report}"
-    );
+    // Both ways to draw them have to be seen, for matches as well as for selected text, or
+    // part of the test is missing.
+    for (name, kinds) in [("HIGHLIGHTS", 2), ("SELECTION", 2), ("MIXED", 1)] {
+        let line = report.lines().find(|l| l.starts_with(name));
+        let numbers = line.unwrap_or_default().split(' ');
+        let counts: Vec<u32> = numbers.filter_map(|word| word.parse().ok()).collect();
+        assert!(
+            counts.len() == kinds && counts.iter().all(|&frames| frames > 50),
+            "{name}, start at {percent} %: {report}"
+        );
+    }
     report.into_owned()
 }
 

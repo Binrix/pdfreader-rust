@@ -1,11 +1,11 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
-import { DocumentView, Area } from "document-view.slint";
-import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
+import { DocumentView, Area, MarkSet } from "document-view.slint";
+import { StartView, Banner, DropHint, Notice, AboutDialog } from "panels.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Area, OutlineRow, SidebarTab, Theme, ThumbCell }
+export { Action, Area, MarkSet, OutlineRow, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -26,15 +26,16 @@ export component MainWindow inherits Window {
     in property <float> share-x <=> view.share-x;
     in property <float> share-y <=> view.share-y;
 
-    in property <[image]> hit-strips <=> view.hit-strips;
-    in property <[Area]> hit-strip-areas <=> view.hit-strip-areas;
-    in property <[[Area]]> hits <=> view.hits;
-    in property <[Area]> hit-pages <=> view.hit-pages;
+    in property <MarkSet> hits <=> view.hits;
     in property <[Area]> current-hits <=> view.current-hits;
     in property <Area> current-hit-page <=> view.current-hit-page;
     in property <int> current-hit-row <=> view.current-hit-row;
     in property <int> current-hit-first <=> view.current-hit-first;
     in property <int> current-hit-end <=> view.current-hit-end;
+    in property <MarkSet> selected <=> view.selected;
+    in property <bool> has-selection <=> view.has-selection;
+    in property <int> text-version <=> view.text-version;
+    in property <string> notice;
 
     // Counted from 1.
     in property <int> page;
@@ -50,6 +51,7 @@ export component MainWindow inherits Window {
     in property <string> find-status;
     in property <bool> has-match;
     out property <string> find-text: find-bar.text;
+    out property <bool> find-focused: find-bar.has-focus;
 
     in-out property <bool> sidebar-open;
     in-out property <SidebarTab> sidebar-tab <=> sidebar.tab;
@@ -99,6 +101,10 @@ export component MainWindow inherits Window {
     callback wheel <=> view.wheel;
     callback scroll-to-x <=> view.scroll-to-x;
     callback scroll-to-y <=> view.scroll-to-y;
+    callback press <=> view.press;
+    callback drag <=> view.drag;
+    callback release <=> view.release;
+    pure callback text-at <=> view.text-at;
     // Returns whether the key meant something.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
@@ -163,6 +169,7 @@ export component MainWindow inherits Window {
                 page-count: root.page-count;
                 sidebar-open: root.sidebar-open;
                 find-open: root.find-open;
+                has-selection: root.has-selection;
                 zoom-percent: root.zoom-percent;
                 fits-width: root.fits-width;
                 fits-page: root.fits-page;
@@ -206,7 +213,10 @@ export component MainWindow inherits Window {
                     view := DocumentView {
                         page: root.page-label;
                         page-count: root.page-count;
+                        copy => { root.run(Action.copy); }
+                        select-all => { root.run(Action.select-all); }
                     }
+                    if root.notice != "": Notice { text: root.notice; }
                     if !root.has-document: StartView {
                         loading: root.loading;
                         open => { root.run(Action.open); }

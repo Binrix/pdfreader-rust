@@ -5,6 +5,7 @@
 //! strip across the page rather than all of it, so that a large page is painted
 //! bit by bit while it scrolls into view.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use blatt_render::Size;
@@ -14,17 +15,34 @@ use slint::{Color, Image, ModelRc, VecModel};
 use crate::Area;
 use crate::pixels::Pixels;
 use crate::rows::{self, Change};
-use crate::search::Search;
 
 /// Height of a strip in pixels. Between 128 and 512 it makes no difference.
 const HEIGHT: f64 = 256.0;
-/// Most pixels a page may have for each of its highlights.
-///
-/// Images are always faster to draw. With fewer highlights than this, painting
-/// them makes the first frame longer than creating the elements does.
-const PIXELS_PER_MARK: f64 = 4096.0;
 /// Largest page to paint, about twice the pixels of a screen. It limits the memory of the strips.
 const MAX_PIXELS: f64 = 8.0 * 1024.0 * 1024.0;
+
+/// Areas to highlight on the pages of a document.
+pub trait Marks {
+    /// Most pixels a page may have for each of its highlights to be painted.
+    ///
+    /// Images are always faster to draw. With fewer highlights than this, painting
+    /// them makes the first frame longer than creating the elements does.
+    const PIXELS_PER_MARK: f64;
+
+    /// Returns the areas on a page, in points.
+    fn areas(&self, page: u32) -> &[blatt_text::Rect];
+
+    /// Returns a number that is another one whenever [`areas`](Self::areas) are others.
+    fn version(&self, page: u32) -> u64;
+
+    /// Returns which of the areas have a highlight of their own and must not get a second one.
+    fn left_out(&self, page: u32) -> Range<usize>;
+
+    /// Returns a number that is another one whenever `strip` has to look different.
+    ///
+    /// The strip is a part of `page` and relative to it.
+    fn strip_version(&self, page: &PageSlot, strip: Rect) -> u64;
+}
 
 /// Which part of the document is in view, in document pixels.
 #[derive(Debug, Clone, Copy)]
@@ -43,8 +61,8 @@ struct Key {
     page: u32,
     /// Counted from the top of the page.
     strip: u32,
-    /// The current match, if it reaches into the strip; it has a highlight of its own.
-    left_out: Option<usize>,
+    /// See [`Marks::strip_version`].
+    version: u64,
 }
 
 /// The strips in the document view.
@@ -80,15 +98,15 @@ impl Strips {
         self.area_model.clone().into()
     }
 
-    /// Shows the matches on `pages`, which are some of those in `scene`.
+    /// Shows the marks on `pages`, which are some of those in `scene`.
     ///
-    /// Call [`clear`](Self::clear) before showing another search. Returns the
-    /// number of strips painted.
+    /// Call [`clear`](Self::clear) before showing marks whose versions may be the
+    /// same without the areas being the same. Returns the number of strips painted.
     pub fn show(
         &mut self,
         scene: &Scene,
         pages: &[PageSlot],
-        search: &Search,
+        marks: &impl Marks,
         color: Color,
     ) -> usize {
         let look = Some((scene.scale, color));
@@ -96,7 +114,7 @@ impl Strips {
             self.clear();
             self.look = look;
         }
-        let keys = keys(scene, pages, search);
+        let keys = keys(scene, pages, marks);
         let page = |key: Key| pages.iter().find(|p| p.index == key.page);
         let place = |key: Key, area: Rect| {
             let page = page(key).map_or(Rect::default(), |p| p.rect);
@@ -114,7 +132,7 @@ impl Strips {
                 self.area_model.remove(row);
             }
             Change::Insert(row, key) => {
-                let marks = page(key).map_or(Vec::new(), |page| marks(search, key, page));
+                let marks = page(key).map_or(Vec::new(), |page| marks_in(marks, key, page));
                 let area = marks.iter().copied().reduce(Rect::union);
                 let area = area.unwrap_or_default();
                 self.areas.insert(row, area);
@@ -147,9 +165,9 @@ impl Strips {
 }
 
 /// Returns whether a page with this many highlights is better painted than made of elements.
-pub fn pays_off(page: &PageSlot, marks: usize) -> bool {
+pub fn pays_off<M: Marks>(page: &PageSlot, marks: usize) -> bool {
     let pixels = page.rect.width * page.rect.height;
-    pixels <= MAX_PIXELS && pixels <= marks as f64 * PIXELS_PER_MARK
+    pixels <= MAX_PIXELS && pixels <= marks as f64 * M::PIXELS_PER_MARK
 }
 
 /// Returns the area of a highlight in shares of the `page` size.
@@ -169,12 +187,13 @@ pub fn share(r: &blatt_text::Rect, page: Size) -> Area {
 ///
 /// This is the same calculation as in `Hit` in `document-view.slint`, down to
 /// the types: rounded differently, highlights would jump when a page changes
-/// from elements to strips.
+/// from elements to strips. Slint multiplies with 64 bits and rounds with 32.
 pub fn on_pixels(r: &blatt_text::Rect, page: &PageSlot) -> Rect {
     let r = share(r, page.size);
     let (x, y) = (f64::from(r.x), f64::from(r.y));
-    let across = |share: f64| (share * page.rect.width).round();
-    let down = |share: f64| (share * page.rect.height).round();
+    let round = |pixels: f64| f64::from((pixels as f32).round());
+    let across = |share: f64| round(share * page.rect.width);
+    let down = |share: f64| round(share * page.rect.height);
     let (left, top) = (across(x), down(y));
     Rect::new(
         left,
@@ -185,52 +204,40 @@ pub fn on_pixels(r: &blatt_text::Rect, page: &PageSlot) -> Rect {
 }
 
 /// Returns the strips of `pages` that are in view, in ascending order.
-fn keys(scene: &Scene, pages: &[PageSlot], search: &Search) -> Vec<Key> {
-    let strips = |r: Rect| (r.y / HEIGHT) as u32..(r.bottom() / HEIGHT).ceil() as u32;
+fn keys(scene: &Scene, pages: &[PageSlot], marks: &impl Marks) -> Vec<Key> {
     let mut out = Vec::new();
     for page in pages {
         let Some(visible) = scene.viewport.intersection(&page.rect) else {
             continue;
         };
-        let current = search.current().filter(|hit| hit.page == page.index);
-        let current_areas: Vec<Rect> = current.map_or(Vec::new(), |_| {
-            let areas = search.current_rects().iter();
-            areas.map(|r| on_pixels(r, page)).collect()
-        });
-        let visible = strips(Rect {
-            y: visible.y - page.rect.y,
-            ..visible
-        });
-        out.extend(visible.map(|strip| {
-            Key {
-                page: page.index,
-                strip,
-                left_out: current
-                    .filter(|_| current_areas.iter().any(|&r| strips(r).contains(&strip)))
-                    .map(|hit| hit.index),
-            }
+        let top = visible.y - page.rect.y;
+        let strips = (top / HEIGHT) as u32..((top + visible.height) / HEIGHT).ceil() as u32;
+        out.extend(strips.map(|strip| Key {
+            page: page.index,
+            strip,
+            version: marks.strip_version(page, area_of(strip, page)),
         }));
     }
     out
 }
 
-/// Returns the highlights in a strip of `page`, cut off at its edges.
-fn marks(search: &Search, key: Key, page: &PageSlot) -> Vec<Rect> {
-    let Some(matches) = search.matches(key.page) else {
-        return Vec::new();
-    };
-    let top = f64::from(key.strip) * HEIGHT;
-    let strip = Rect::new(
+/// Returns the area of a strip, relative to its page.
+fn area_of(strip: u32, page: &PageSlot) -> Rect {
+    let top = f64::from(strip) * HEIGHT;
+    Rect::new(
         0.0,
         top,
         page.rect.width,
         HEIGHT.min(page.rect.height - top),
-    );
-    let left_out = key
-        .left_out
-        .map_or(0..0, |index| matches.match_range(index));
-    let marks = matches.rects().iter().enumerate();
-    marks
+    )
+}
+
+/// Returns the highlights in a strip of `page`, cut off at its edges.
+fn marks_in(marks: &impl Marks, key: Key, page: &PageSlot) -> Vec<Rect> {
+    let strip = area_of(key.strip, page);
+    let left_out = marks.left_out(key.page);
+    let areas = marks.areas(key.page).iter().enumerate();
+    areas
         .filter(|(i, _)| !left_out.contains(i))
         .filter_map(|(_, r)| on_pixels(r, page).intersection(&strip))
         .collect()
@@ -266,7 +273,8 @@ mod tests {
     use slint::Model;
 
     use super::*;
-    use crate::search::{Anchor, PageResult};
+    use crate::search::{Anchor, PageResult, Search};
+    use crate::selection::MarkedPages;
 
     const YELLOW: Color = Color::from_argb_u8(0x59, 0xff, 0xdc, 0);
 
@@ -340,7 +348,7 @@ mod tests {
             let r = share(r, page.size);
             let edges = |start: f32, length: f32, pixels: f64| {
                 let (start, length) = (f64::from(start), f64::from(length));
-                [start, start + length].map(|share| (share * pixels).round())
+                [start, start + length].map(|share| f64::from(((share * pixels) as f32).round()))
             };
             let [left, right] = edges(r.x, r.width, page.rect.width);
             let [top, bottom] = edges(r.y, r.height, page.rect.height);
@@ -405,6 +413,14 @@ mod tests {
             let page = page(scale);
             assert_eq!(on_pixels(&a, &page).right(), on_pixels(&b, &page).x);
         }
+    }
+
+    #[test]
+    fn halves_of_pixels_are_rounded_as_slint_does() {
+        // 425.8 points down at 2.5 pixels each are 1064.5 pixels, and a little less with 64 bits.
+        let page = pages_at(2.5, 1, 595.0, 842.0)[0];
+        let line = on_pixels(&rect(90.0, 425.8, 289.0, 439.8), &page);
+        assert_eq!((line.y, line.height), (1065.0, 35.0));
     }
 
     #[test]
@@ -523,15 +539,18 @@ mod tests {
         // A letter page with the matches of “e” in dense text, at several zooms.
         let letter = |zoom: f64| page((1020.0 * zoom).ceil(), (1320.0 * zoom).ceil());
         for zoom in [0.1, 0.25, 0.5, 1.0, 2.0] {
-            assert!(pays_off(&letter(zoom), 1500), "{zoom}");
+            assert!(pays_off::<Search>(&letter(zoom), 1500), "{zoom}");
         }
-        assert!(!pays_off(&letter(3.0), 1500));
+        assert!(!pays_off::<Search>(&letter(3.0), 1500));
         // A few matches need no image unless the page is tiny.
-        assert!(!pays_off(&letter(0.5), 50));
-        assert!(!pays_off(&letter(1.0), 300));
-        assert!(pays_off(&letter(0.1), 50));
-        assert!(!pays_off(&letter(1.0), 0));
+        assert!(!pays_off::<Search>(&letter(0.5), 50));
+        assert!(!pays_off::<Search>(&letter(1.0), 300));
+        assert!(pays_off::<Search>(&letter(0.1), 50));
+        assert!(!pays_off::<Search>(&letter(1.0), 0));
+        // Lines of selected text are painted much earlier, but a few of them never.
+        assert!(pays_off::<MarkedPages>(&letter(1.0), 60));
+        assert!(!pays_off::<MarkedPages>(&letter(1.0), 10));
         // However many there are, the memory has a limit.
-        assert!(!pays_off(&page(4000.0, 4000.0), 1_000_000));
+        assert!(!pays_off::<Search>(&page(4000.0, 4000.0), 1_000_000));
     }
 }

@@ -48,8 +48,9 @@ pub struct Expected {
     known: Vec<Known>,
     /// Visible part of each page.
     pages: Vec<Rect>,
-    /// Whether there are highlights painted into strips, and highlights made of elements.
-    pub highlights: [bool; 2],
+    /// Whether there are highlights painted into strips, and highlights made of elements,
+    /// for matches and for selected text.
+    pub highlights: [[bool; 2]; 2],
 }
 
 impl Expected {
@@ -61,7 +62,7 @@ impl Expected {
             rgb: vec![[0; 3]; width * height],
             known: vec![Known::No; width * height],
             pages: Vec::new(),
-            highlights: [false; 2],
+            highlights: Default::default(),
         }
     }
 
@@ -268,8 +269,11 @@ pub struct PixelCheck {
     gl: Option<glow::Context>,
     screen: Vec<u8>,
     frames: usize,
-    /// Frames with highlights painted into strips, and with highlights made of elements.
-    highlighted: [usize; 2],
+    /// Frames with highlights painted into strips, and with highlights made of elements,
+    /// for matches and for selected text.
+    highlighted: [[usize; 2]; 2],
+    /// Frames with both matches and selected text.
+    mixed: usize,
     /// Frames with light pixels at the edges of dark pages, and the most in one of them.
     light_edges: (usize, usize),
     wrong: Vec<(usize, Difference)>,
@@ -283,7 +287,8 @@ impl PixelCheck {
             gl: None,
             screen: Vec::new(),
             frames: 0,
-            highlighted: [0; 2],
+            highlighted: Default::default(),
+            mixed: 0,
             light_edges: (0, 0),
             wrong: Vec::new(),
             folder,
@@ -295,9 +300,16 @@ impl PixelCheck {
     /// Call this only while Slint reports `RenderingState::AfterRendering`.
     pub fn frame(&mut self, api: &GraphicsAPI, expected: &Expected) {
         self.frames += 1;
-        for (count, shown) in self.highlighted.iter_mut().zip(expected.highlights) {
+        let counts = self.highlighted.as_flattened_mut().iter_mut();
+        for (count, &shown) in counts.zip(expected.highlights.as_flattened()) {
             *count += usize::from(shown);
         }
+        self.mixed += usize::from(
+            expected
+                .highlights
+                .iter()
+                .all(|forms| forms.contains(&true)),
+        );
         if !self.read_screen(api, expected.width, expected.height) {
             return;
         }
@@ -376,8 +388,11 @@ impl PixelCheck {
     /// Prints the result and returns whether every frame was right.
     fn report(&self) -> bool {
         println!("CHECK {} of {} frames wrong", self.wrong.len(), self.frames);
-        let [strips, elements] = self.highlighted;
-        println!("HIGHLIGHTS in strips {strips} | in elements {elements} frames");
+        let [hits, selected] = self.highlighted;
+        for (name, [strips, elements]) in [("HIGHLIGHTS", hits), ("SELECTION", selected)] {
+            println!("{name} in strips {strips} | in elements {elements} frames");
+        }
+        println!("MIXED {} frames", self.mixed);
         let (frames, most) = self.light_edges;
         println!("EDGES light in {frames} frames | at most {most} pixels");
         for (frame, d) in self.wrong.iter().take(10) {
