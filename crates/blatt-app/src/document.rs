@@ -11,7 +11,7 @@ use std::thread;
 
 use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
-use blatt_view::{Config, Job, JobQueue, Rect};
+use blatt_view::{Config, Job, JobQueue, Layout, Rect};
 
 use crate::labels::Labels;
 use crate::outline::Outline;
@@ -83,10 +83,7 @@ impl From<io::Error> for OpenError {
 /// `generation` tells which opening it belongs to; everything from an older
 /// one is outdated.
 pub enum Message {
-    Opened {
-        generation: u64,
-        document: Box<Opened>,
-    },
+    Opened(Box<Opened>),
     Failed {
         generation: u64,
         name: String,
@@ -109,11 +106,16 @@ pub enum Message {
         result: PageResult,
     },
     /// The document's text cannot be read at all.
-    Unsearchable { generation: u64, search: u64 },
+    Unsearchable {
+        generation: u64,
+        search: u64,
+    },
 }
 
 /// A document that is open and already rendering its first page.
 pub struct Opened {
+    /// Number of the opening, as in [`Message`].
+    pub generation: u64,
     pub name: String,
     pub viewer: Viewer,
     pub queue: RenderQueue,
@@ -122,6 +124,13 @@ pub struct Opened {
     /// `None` until it has been read.
     pub outline: Option<Outline>,
     pub labels: Labels,
+}
+
+impl Opened {
+    /// Returns where the pages are and which part of them is in view.
+    pub fn layout_and_viewport(&self) -> (&Layout, Rect) {
+        (self.viewer.layout(), self.viewer.viewport())
+    }
 }
 
 /// The job queue of one document; dropping it ends the document's render threads.
@@ -308,7 +317,7 @@ fn load(path: &std::path::Path) -> Result<Loaded, OpenError> {
     })
 }
 
-/// ISO 32000 allows the header anywhere in the first 1024 bytes.
+/// Looks for the header, which need not be at the very start, in the first 1024 bytes.
 fn has_pdf_header(data: &[u8]) -> bool {
     data[..data.len().min(1024)]
         .windows(5)
@@ -341,18 +350,16 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
-    let opened = Message::Opened {
+    let opened = Message::Opened(Box::new(Opened {
         generation,
-        document: Box::new(Opened {
-            name,
-            viewer,
-            queue: RenderQueue(Arc::clone(&queue)),
-            thumbs,
-            text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
-            outline: None,
-            labels: Labels::default(),
-        }),
-    };
+        name,
+        viewer,
+        queue: RenderQueue(Arc::clone(&queue)),
+        thumbs,
+        text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
+        outline: None,
+        labels: Labels::default(),
+    }));
     // Sent before any tile, so the UI knows the document when the first one arrives.
     if !outbox.send(opened) {
         return;
@@ -442,31 +449,8 @@ mod tests {
         }
     }
 
-    fn pdf(kids: usize) -> Vec<u8> {
-        let refs: String = (0..kids).map(|i| format!("{} 0 R ", i + 3)).collect();
-        let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            format!("<< /Type /Pages /Kids [{refs}] /Count {kids} >>"),
-        ];
-        for _ in 0..kids {
-            objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".into());
-        }
-        let mut out = String::from("%PDF-1.7\n");
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(out.len());
-            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
-        }
-        let xref = out.len();
-        let size = objects.len() + 1;
-        out.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
-        for o in offsets {
-            out.push_str(&format!("{o:010} 00000 n \n"));
-        }
-        out.push_str(&format!(
-            "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
-        ));
-        out.into_bytes()
+    fn empty_pages(count: usize) -> Arc<[u8]> {
+        blatt_testkit::pdf::document(vec![("/MediaBox [0 0 200 300]", ""); count])
     }
 
     fn load_error(path: &Path) -> OpenError {
@@ -493,7 +477,7 @@ mod tests {
 
     #[test]
     fn opening_delivers_the_document_and_then_its_first_page() {
-        let file = TempFile::new("two.pdf", &pdf(2));
+        let file = TempFile::new("two.pdf", &empty_pages(2));
         let (outbox, inbox) = channel(|| {});
         open(file.0.clone(), 7, VIEW, outbox);
 
@@ -503,13 +487,10 @@ mod tests {
                 .recv_timeout(Duration::from_secs(20))
                 .expect("no message")
         };
-        let Message::Opened {
-            generation: 7,
-            document,
-        } = wait()
-        else {
+        let Message::Opened(document) = wait() else {
             panic!("the document comes first");
         };
+        assert_eq!(document.generation, 7);
         let Opened {
             mut viewer, queue, ..
         } = *document;
@@ -530,7 +511,7 @@ mod tests {
 
     #[test]
     fn closing_a_document_ends_its_threads() {
-        let file = TempFile::new("close.pdf", &pdf(1));
+        let file = TempFile::new("close.pdf", &empty_pages(1));
         let (outbox, inbox) = channel(|| {});
         open(file.0.clone(), 1, VIEW, outbox);
         // Dropping the messages drops the document; the channel then loses its last sender.

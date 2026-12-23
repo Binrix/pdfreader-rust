@@ -5,7 +5,7 @@
 //! tells the GUI what to draw, including stand-ins from other zoom levels
 //! while sharp tiles are still missing. It owns no threads and never blocks;
 //! the GUI moves [`Job`]s to render threads, for example through a
-//! [`JobQueue`] and [`run_worker`].
+//! [`JobQueue`].
 //!
 //! All coordinates are device pixels in document space: the stack of pages
 //! starts at (0, 0) and the viewport is a window into it. Rendering happens
@@ -59,7 +59,7 @@ mod viewer;
 pub use geom::{Point, Rect};
 pub use gpu::{GpuTile, PixelBuffer, RenderKey};
 pub use layout::{Layout, PagePoint, PageSlot};
-pub use queue::{JobQueue, run_worker};
+pub use queue::JobQueue;
 pub use viewer::{
     COARSE_MAX_EDGE, Config, Drawable, Frame, Job, MAX_DEVICE_SCALE, MAX_ZOOM, MIN_DEVICE_SCALE,
     MIN_ZOOM, Outcome, Plan, Viewer,

@@ -1,0 +1,175 @@
+//! Creates the window and connects its callbacks with the application.
+
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
+
+use blatt_view::Point;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
+
+use super::{APP, App, view, with_app};
+use crate::backlog::Backlog;
+use crate::document::{self, Inbox, Outbox};
+use crate::highlights::Highlights;
+use crate::keys::{Command, ListKey, Modifiers};
+use crate::scroll::Scroller;
+use crate::settings::{Settings, Tab};
+use crate::sidebar::Sidebar;
+use crate::tiles::TileList;
+use crate::zoom::WheelZoom;
+use crate::{MainWindow, SidebarTab};
+
+/// Creates the window, connects it and stores the application for [`with_app`].
+///
+/// `loading` names a document that is already being opened, with number 0.
+///
+/// # Errors
+///
+/// Returns an error if there is no way to show a window.
+pub fn create(
+    settings: Settings,
+    outbox: Outbox,
+    inbox: Inbox,
+    loading: Option<&Path>,
+) -> Result<MainWindow, slint::PlatformError> {
+    let ui = MainWindow::new()?;
+    let window = ui.window();
+    let (width, height) = settings.window;
+    window.set_size(slint::LogicalSize::new(width, height));
+    window.set_maximized(settings.maximized);
+
+    let tiles = TileList::new();
+    let pages = Rc::new(VecModel::default());
+    ui.set_tiles(tiles.images());
+    ui.set_tile_areas(tiles.areas());
+    ui.set_pages(ModelRc::from(pages.clone()));
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_sidebar_open(settings.sidebar_open);
+    ui.set_sidebar_tab(match settings.sidebar_tab {
+        Tab::Outline => SidebarTab::Outline,
+        Tab::Thumbnails => SidebarTab::Thumbnails,
+    });
+    ui.set_sidebar_width(settings.sidebar_width);
+    if let Some(path) = loading {
+        ui.set_loading(document::display_name(path).into());
+    }
+
+    connect(&ui);
+    let frames_announced = window
+        .set_rendering_notifier(|state, _api| match state {
+            // The very first frame is drawn into the hidden window, without a redraw event.
+            RenderingState::RenderingSetup => with_app(App::before_frame),
+            #[cfg(feature = "bench")]
+            RenderingState::AfterRendering => with_app(|app| app.after_frame(_api)),
+            _ => {}
+        })
+        .is_ok();
+
+    let app = App {
+        ui: ui.as_weak(),
+        outbox,
+        inbox,
+        latest: 0,
+        document: None,
+        backlog: Backlog::default(),
+        zoom: settings.zoom,
+        view: view(settings.view.0, settings.view.1, settings.device_scale),
+        scroller: Scroller::default(),
+        wheel_zoom: WheelZoom::default(),
+        tiles,
+        pages,
+        highlights: Highlights::new(&ui),
+        search: None,
+        search_from: None,
+        sidebar: Sidebar::new(&ui),
+        news: false,
+        navigation_asked: false,
+        origin: Point::default(),
+        settings,
+        animation: Timer::default(),
+        last_step: Instant::now(),
+        frames_announced,
+        choosing_file: false,
+        #[cfg(feature = "bench")]
+        bench: None,
+        #[cfg(feature = "pixel-check")]
+        check: None,
+    };
+    app.inbox.start();
+    APP.with(|slot| *slot.borrow_mut() = Some(app));
+    Ok(ui)
+}
+
+fn connect(ui: &MainWindow) {
+    ui.on_run(|action| with_app(|app| app.run(action.into())));
+    ui.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+    ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
+    ui.on_go_to(|text| with_app(|app| app.go_to(&text)));
+    ui.on_view_changed(|| with_app(App::view_changed));
+    ui.on_wheel(|dx, dy, x, y, ctrl, shift| {
+        with_app(|app| app.wheel((dx, dy), (x, y), ctrl, shift));
+    });
+    ui.on_scroll_to_x(|position| with_app(|app| app.scroll_bar(Some(position), None)));
+    ui.on_scroll_to_y(|position| with_app(|app| app.scroll_bar(None, Some(position))));
+    ui.on_find_edited(|text| with_app(|app| app.find(&text)));
+    ui.on_find_step(|by| with_app(|app| app.find_step(by)));
+    ui.on_find_closed(|| with_app(App::end_search));
+    ui.on_sidebar_changed(|| with_app(App::view_changed));
+    ui.on_list_wheel(|dy| with_app(|app| app.list_wheel(dy)));
+    ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
+    ui.on_open_entry(|entry| with_app(|app| app.go_to_entry(entry as u32)));
+    ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
+    ui.on_open_page(|page| with_app(|app| app.go_to_page(page as u32)));
+    ui.on_list_key(|text| {
+        let key = ListKey::from_key(&text);
+        if let Some(key) = key {
+            with_app(|app| app.list_key(key));
+        }
+        key.is_some()
+    });
+    let weak = ui.as_weak();
+    ui.on_key(move |text, ctrl, shift, alt| {
+        let Some(command) = Command::from_key(&text, Modifiers { ctrl, shift, alt }) else {
+            return false;
+        };
+        // The first four move the focus or call back, which the busy application would miss.
+        match (command, weak.upgrade()) {
+            (Command::EnterPage, Some(ui)) => ui.invoke_edit_page(),
+            (Command::Find, Some(ui)) if ui.get_has_document() => ui.invoke_open_find(),
+            (Command::Leave, Some(ui)) => ui.invoke_close_find(),
+            (Command::ToggleSidebar, Some(ui)) => ui.invoke_toggle_sidebar(),
+            (Command::FindNext | Command::FindPrevious, Some(ui))
+                if ui.get_has_document() && !ui.get_find_open() =>
+            {
+                ui.invoke_open_find();
+            }
+            _ => with_app(|app| app.run(command)),
+        }
+        true
+    });
+
+    // Slint 1.19 offers no file drop on Windows, but the window library below it does.
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        let hovering = match event {
+            WindowEvent::RedrawRequested => {
+                with_app(App::before_frame);
+                return EventResult::Propagate;
+            }
+            WindowEvent::HoveredFile(_) => true,
+            WindowEvent::HoveredFileCancelled => false,
+            WindowEvent::DroppedFile(path) => {
+                with_app(|app| app.open(path.clone()));
+                false
+            }
+            _ => return EventResult::Propagate,
+        };
+        if let Some(ui) = weak.upgrade() {
+            ui.set_dragging_file(hovering);
+        }
+        EventResult::Propagate
+    });
+}

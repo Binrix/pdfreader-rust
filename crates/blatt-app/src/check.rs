@@ -16,6 +16,7 @@ use blatt_view::Rect;
 use glow::HasContext;
 use slint::GraphicsAPI;
 
+use crate::app::with_app;
 use crate::pixels::Drawable;
 
 /// Rounding of blending on the GPU; anything beyond it is a wrong pixel.
@@ -47,6 +48,8 @@ pub struct Expected {
     known: Vec<Known>,
     /// Visible part of each page.
     pages: Vec<Rect>,
+    /// Whether there are highlights painted into strips, and highlights made of elements.
+    pub highlights: [bool; 2],
 }
 
 impl Expected {
@@ -58,6 +61,7 @@ impl Expected {
             rgb: vec![[0; 3]; width * height],
             known: vec![Known::No; width * height],
             pages: Vec::new(),
+            highlights: [false; 2],
         }
     }
 
@@ -244,6 +248,21 @@ impl Difference {
     }
 }
 
+/// Checks every frame from now on.
+pub fn install() {
+    let folder = std::env::temp_dir().join(format!("blatt-pixels-{}", std::process::id()));
+    with_app(|app| app.check = Some(PixelCheck::new(folder)));
+}
+
+/// Prints the result and returns whether every frame was right.
+///
+/// A check that has seen no frame, or was never installed, has not passed.
+pub fn passed() -> bool {
+    let mut passed = false;
+    with_app(|app| passed = app.check.as_ref().is_some_and(PixelCheck::report));
+    passed
+}
+
 /// Checks every frame of a run and remembers what was wrong.
 pub struct PixelCheck {
     gl: Option<glow::Context>,
@@ -259,7 +278,7 @@ pub struct PixelCheck {
 
 impl PixelCheck {
     /// Creates a check that writes pictures of the first wrong frames to `folder`.
-    pub fn new(folder: PathBuf) -> Self {
+    fn new(folder: PathBuf) -> Self {
         Self {
             gl: None,
             screen: Vec::new(),
@@ -271,18 +290,14 @@ impl PixelCheck {
         }
     }
 
-    /// Notes whether the frame has highlights in strips and whether it has some made of elements.
-    pub fn highlights(&mut self, forms: [bool; 2]) {
-        for (count, shown) in self.highlighted.iter_mut().zip(forms) {
-            *count += usize::from(shown);
-        }
-    }
-
     /// Compares the frame Slint has just drawn with `expected`.
     ///
     /// Call this only while Slint reports `RenderingState::AfterRendering`.
     pub fn frame(&mut self, api: &GraphicsAPI, expected: &Expected) {
         self.frames += 1;
+        for (count, shown) in self.highlighted.iter_mut().zip(expected.highlights) {
+            *count += usize::from(shown);
+        }
         if !self.read_screen(api, expected.width, expected.height) {
             return;
         }
@@ -359,7 +374,7 @@ impl PixelCheck {
     }
 
     /// Prints the result and returns whether every frame was right.
-    pub fn report(&self) -> bool {
+    fn report(&self) -> bool {
         println!("CHECK {} of {} frames wrong", self.wrong.len(), self.frames);
         let [strips, elements] = self.highlighted;
         println!("HIGHLIGHTS in strips {strips} | in elements {elements} frames");
@@ -422,6 +437,12 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_never_ran_has_not_passed() {
+        assert!(!passed());
+        assert!(!PixelCheck::new(PathBuf::new()).report());
+    }
+
+    #[test]
     fn light_edges_of_dark_pages_are_counted() {
         let mut e = Expected::new(10, 10);
         let page = Rect::new(2.0, 3.0, 6.0, 5.0);
@@ -456,7 +477,7 @@ mod tests {
         let d = checkered(true, 2.0);
         let mut e = Expected::new(4, 4);
         e.tile(&d, Rect::new(-1.0, 1.0, 2.0, 2.0), ALL);
-        let value = |x: usize, y: usize| [(x + 2 * y) as u8 * 80; 3];
+        let value = |x: usize, y: usize| [((x + 2 * y) * 80) as u8; 3];
         let right = screen(4, 4, |x, y| value(x + 1, y.wrapping_sub(1) % 2));
         assert_eq!(e.compare(&right).pixels, 0);
         let shifted = screen(4, 4, |x, y| value(x + 1, y % 2));

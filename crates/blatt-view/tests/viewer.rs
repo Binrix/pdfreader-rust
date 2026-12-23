@@ -5,13 +5,14 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
-    COARSE_MAX_EDGE, Config, Drawable, Frame, Job, JobQueue, Outcome, Plan, Point, Rect, Viewer,
-    run_worker,
+    COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan, Point, Rect,
+    Viewer,
 };
 
 const PAGE: Size = Size {
@@ -45,7 +46,7 @@ impl Renderer for Fake {
     type Doc = Vec<Size>;
     type Error = FakeError;
 
-    fn open(&self, _data: std::sync::Arc<[u8]>) -> Result<Vec<Size>, FakeError> {
+    fn open(&self, _data: Arc<[u8]>) -> Result<Vec<Size>, FakeError> {
         Err(FakeError)
     }
 
@@ -491,6 +492,7 @@ fn a_tile_prefetched_and_then_scrolled_to_is_awaited() {
 fn budget_bounds_the_cache_while_scrolling() {
     let budget = 200_000;
     let mut e = Env::new(30, Config { budget, ..config() });
+    let mut shown = Vec::new();
     for step in 0..60 {
         let vp = Rect::new(0.0, f64::from(step) * 70.0, 120.0, 100.0);
         let plan = e.viewer.set_viewport(vp);
@@ -499,13 +501,9 @@ fn budget_bounds_the_cache_while_scrolling() {
         assert!(frame.complete, "step {step}");
         assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
         assert!(e.viewer.cache_bytes() <= budget, "step {step}");
+        shown.extend(frame.tiles.iter().map(|d| Arc::downgrade(&d.tile)));
     }
-    let evicted = e.viewer.drain_evicted();
-    assert!(!evicted.is_empty());
-    let mut unique = evicted.clone();
-    unique.sort();
-    unique.dedup();
-    assert_eq!(unique.len(), evicted.len());
+    assert!(shown.iter().any(|tile| tile.upgrade().is_none()));
 }
 
 #[test]
@@ -623,19 +621,33 @@ fn device_scale_change_keeps_the_center() {
     assert!(plan.jobs.iter().all(|j| j.request.scale == 2.0));
 }
 
+/// Renders jobs until the queue is closed or nobody takes the results any more.
+fn work(fake: &Fake, doc: &Vec<Size>, queue: &JobQueue, done: &Sender<(Job, Outcome<Vec<u8>>)>) {
+    while let Some(job) = queue.pop() {
+        let outcome = match fake.render_tile(doc, &job.request, &job.cancel) {
+            Ok(Some(tile)) => job.cut(&tile),
+            Ok(None) => Outcome::Cancelled,
+            Err(e) => Outcome::Failed(e.to_string()),
+        };
+        if done.send((job, outcome)).is_err() {
+            break;
+        }
+    }
+}
+
 #[test]
 fn workers_render_until_the_view_is_complete() {
     let fake = Fake::default();
     let doc = vec![PAGE; 20];
     let queue = JobQueue::new();
     let mut viewer = Viewer::<Vec<u8>>::new(doc.clone(), config());
-    let (tx, rx) = mpsc::channel::<(Job, Outcome<Vec<u8>>)>();
+    let (tx, rx) = mpsc::channel();
 
     std::thread::scope(|s| {
         for _ in 0..2 {
             let tx = tx.clone();
             let (fake, doc, queue) = (&fake, &doc, &queue);
-            s.spawn(move || run_worker(fake, doc, queue, |job, out| tx.send((job, out)).is_ok()));
+            s.spawn(move || work(fake, doc, queue, &tx));
         }
         queue.replace(viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 100.0)).jobs);
         let mut received = 0;
@@ -870,7 +882,14 @@ fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
     );
     let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 160.0));
     e.run(&plan);
-    let old: Vec<u64> = e.viewer.frame().tiles.iter().map(|d| d.tile.id).collect();
+    let old: Vec<Weak<GpuTile<Vec<u8>>>> = e
+        .viewer
+        .frame()
+        .tiles
+        .iter()
+        .map(|d| Arc::downgrade(&d.tile))
+        .collect();
+    assert!(!old.is_empty());
 
     let plan = e.viewer.set_zoom(2.0, Point::new(60.0, 80.0));
     let vp = e.viewer.viewport();
@@ -883,6 +902,7 @@ fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
     assert!(frame.tiles.iter().any(|d| d.sharp));
     assert!(frame.tiles.iter().any(|d| !d.sharp));
     assert_eq!(tile_area(&frame, vp, None), page_area(&frame, vp));
+    drop(frame);
 
     for job in rest {
         let outcome = e.render(job);
@@ -894,8 +914,7 @@ fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
 
     // Once the new level is complete, the old one is free to go.
     e.viewer.set_budget(1);
-    let evicted = e.viewer.drain_evicted();
-    assert!(old.iter().all(|id| evicted.contains(id)));
+    assert!(old.iter().all(|tile| tile.upgrade().is_none()));
 }
 
 #[test]

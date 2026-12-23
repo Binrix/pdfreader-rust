@@ -9,8 +9,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-// ISO 32000 lets the header start anywhere in the first 1024 bytes and
-// requires `startxref`/`%%EOF` within the last 1024 bytes.
+// How far this crate looks for the header and for the last `startxref`, because files may
+// have other data around them.
 const HEADER_WINDOW: usize = 1024;
 const TAIL_WINDOW: usize = 1024;
 const STARTXREF: &[u8] = b"startxref";
@@ -102,7 +102,12 @@ impl Document {
         self.version
     }
 
-    /// Returns the byte offset of the most recent cross-reference section.
+    /// Returns the number after the last `startxref`, which tells where the most recent
+    /// cross-reference section is.
+    ///
+    /// It is returned as it stands in the file, and only known to be smaller than the
+    /// length of the file. If there is data before the header, it may count from the first
+    /// byte or from `%PDF-`; see [`header_offset`](Self::header_offset).
     pub fn startxref(&self) -> usize {
         self.startxref
     }
@@ -192,10 +197,25 @@ mod tests {
     }
 
     #[test]
-    fn tolerates_garbage_before_header() {
-        let (pdf, _) = minimal("garbage\n");
+    fn data_before_the_header_leaves_startxref_as_it_is() {
+        let (pdf, xref) = minimal("garbage\n");
         let doc = Document::open(pdf).unwrap();
-        assert_eq!(doc.header_offset(), 8);
+        assert_eq!((doc.header_offset(), doc.startxref()), (8, xref));
+        assert!(doc.bytes()[doc.startxref()..].starts_with(b"xref"));
+
+        // The data was put in front of a file that was complete before.
+        let (pdf, xref) = minimal("");
+        let doc = Document::open([b"garbage\n", &pdf[..]].concat()).unwrap();
+        assert_eq!((doc.header_offset(), doc.startxref()), (8, xref));
+        let table = doc.header_offset() + doc.startxref();
+        assert!(doc.bytes()[table..].starts_with(b"xref"));
+    }
+
+    #[test]
+    fn the_header_has_to_be_near_the_start() {
+        let start = |before: usize| Document::open([vec![b' '; before], minimal("").0].concat());
+        assert_eq!(start(1019).unwrap().header_offset(), 1019);
+        assert_eq!(start(1020).unwrap_err(), Error::NotAPdf);
     }
 
     #[test]

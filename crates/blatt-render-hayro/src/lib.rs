@@ -3,15 +3,13 @@
 //! hayro is a pure-Rust PDF rasterizer on top of vello_cpu. Its types use `Rc`
 //! internally and borrow from the parsed document, so each open document gets
 //! its own worker thread that owns hayro's caches. A new worker takes over from
-//! time to time, because these caches only ever grow. Unlike PDFium there is no process-wide state: different documents render in
-//! parallel, and a panic while rendering a broken file only takes down that
-//! document's thread.
+//! time to time, because these caches only ever grow. Unlike PDFium there is no
+//! process-wide state: different documents render in parallel, and a panic while
+//! rendering a broken file only takes down that document's thread.
 
 mod area;
 mod contents;
 mod recordings;
-#[cfg(test)]
-mod sample;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -496,77 +494,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::sample::{FULL_PAGE, a4, a4_with_image, one_page};
-    use blatt_render::DEFAULT_TILE_EDGE;
-
-    /// One A4 page with a black rectangle over the top-left quarter.
-    fn a4_with_black_corner() -> Arc<[u8]> {
-        a4("", BLACK_CORNER)
-    }
-
-    const BLACK_CORNER: &str = "0 0 0 rg 0 421 297.5 421 re f";
-
-    fn request(col: u32, row: u32) -> TileRequest {
-        TileRequest {
-            page: 0,
-            scale: 1.0,
-            edge: DEFAULT_TILE_EDGE,
-            col,
-            row,
-            priority: Priority::Visible,
-        }
-    }
-
-    fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 4] {
-        let i = ((y * tile.width + x) * 4) as usize;
-        tile.rgba[i..i + 4].try_into().unwrap()
-    }
+    use blatt_testkit::backend::{self, BLACK_CORNER, a4_with_black_corner, pixel, request};
+    use blatt_testkit::pdf::{FULL_PAGE, a4, a4_with_image, one_page};
 
     #[test]
     fn opens_and_reports_page_size() {
-        let r = HayroRenderer::new();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-        assert_eq!(r.page_count(&doc), 1);
-        assert_eq!(
-            r.page_size(&doc, 0).unwrap(),
-            Size {
-                width: 595.0,
-                height: 842.0
-            }
-        );
-        assert_eq!(
-            r.page_size(&doc, 1).unwrap_err(),
-            Error::PageOutOfRange { page: 1, count: 1 }
-        );
+        let no_page_1 = Error::PageOutOfRange { page: 1, count: 1 };
+        backend::check_page_size(&HayroRenderer::new(), &no_page_1);
     }
 
     #[test]
     fn tiles_land_at_the_right_place() {
-        let r = HayroRenderer::new();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-        let cancel = CancelToken::new();
-
-        let top_left = r
-            .render_tile(&doc, &request(0, 0), &cancel)
-            .unwrap()
-            .unwrap();
-        assert_eq!((top_left.width, top_left.height), (256, 256));
-        assert_eq!(pixel(&top_left, 10, 10), [0, 0, 0, 255]);
-
-        // At scale 1 the rectangle ends at x = 297.5, inside tile column 1.
-        let edge = r
-            .render_tile(&doc, &request(1, 0), &cancel)
-            .unwrap()
-            .unwrap();
-        assert_eq!(pixel(&edge, 10, 10), [0, 0, 0, 255]);
-        assert_eq!(pixel(&edge, 100, 10), [255, 255, 255, 255]);
-
-        let bottom_right = r
-            .render_tile(&doc, &request(2, 3), &cancel)
-            .unwrap()
-            .unwrap();
-        assert_eq!((bottom_right.width, bottom_right.height), (83, 74));
-        assert_eq!(pixel(&bottom_right, 40, 40), [255, 255, 255, 255]);
+        backend::check_tile_places(&HayroRenderer::new());
     }
 
     /// A background for other content, with enough pixels to be recorded.
@@ -580,36 +519,9 @@ mod tests {
     fn assert_tiles_match_whole_page(data: Arc<[u8]>, scale: f32, recordings: usize) {
         let r = HayroRenderer::new();
         let doc = r.open(data).unwrap();
-        let cancel = CancelToken::new();
-        let small = |col, row| TileRequest {
-            scale,
-            ..request(col, row)
-        };
-        let whole = TileRequest {
-            edge: 4096,
-            ..small(0, 0)
-        };
-        let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
-        let size = |points: f32| (points * scale).ceil() as u32;
-        assert_eq!((page.width, page.height), (size(595.0), size(842.0)));
+        let page = backend::render(&r, &doc, &backend::whole_page(scale));
         assert_eq!(doc.recordings.count(), 0);
-
-        for (col, row) in [(1, 0), (2, 3), (1, 1), (0, 1), (1, 2)] {
-            let tile = r
-                .render_tile(&doc, &small(col, row), &cancel)
-                .unwrap()
-                .unwrap();
-            for y in 0..tile.height {
-                for x in 0..tile.width {
-                    let (px, py) = (col * DEFAULT_TILE_EDGE + x, row * DEFAULT_TILE_EDGE + y);
-                    assert_eq!(
-                        pixel(&tile, x, y),
-                        pixel(&page, px, py),
-                        "tile ({col},{row}) at ({x},{y}), scale {scale}"
-                    );
-                }
-            }
-        }
+        backend::check_tiles_match(&r, &doc, &page);
         assert_eq!(doc.recordings.count(), recordings);
     }
 
@@ -662,33 +574,13 @@ mod tests {
             "/MediaBox [0 0 33.3 7.7]",
         ];
         for page in pages {
-            let doc = r
-                .open(one_page(page, "0 g -999 -999 3000 3000 re f"))
-                .unwrap();
-            let size = r.page_size(&doc, 0).unwrap();
+            let doc = r.open(one_page(page, backend::BLACK_PAGE)).unwrap();
+            let width = r.page_size(&doc, 0).unwrap().width;
             let zooms = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
             let displays = [1.0, 1.25, 1.5, 2.0];
             let steps = zooms.iter().flat_map(|zoom| displays.map(|d| zoom * d));
-            let fitted = (700..1500).step_by(35).map(|px| px as f32 / size.width);
-            for scale in steps.chain(fitted) {
-                let whole = TileRequest {
-                    scale,
-                    edge: 32_768,
-                    ..request(0, 0)
-                };
-                let tile = r.render_tile(&doc, &whole, &CancelToken::new());
-                let tile = tile.unwrap().unwrap();
-                let (right, bottom) = (tile.width - 1, tile.height - 1);
-                let across = (0..=right).flat_map(|x| [(x, 0), (x, bottom)]);
-                let down = (0..=bottom).flat_map(|y| [(0, y), (right, y)]);
-                for (x, y) in across.chain(down) {
-                    assert_eq!(
-                        pixel(&tile, x, y),
-                        [0, 0, 0, 255],
-                        "({x}, {y}) of {right} x {bottom}, {page} at {scale}"
-                    );
-                }
-            }
+            let fitted = (700..1500).step_by(35).map(|px| px as f32 / width);
+            backend::check_black_edges(&r, &doc, steps.chain(fitted));
         }
     }
 
@@ -696,9 +588,7 @@ mod tests {
     fn recorded_black_pages_are_black_up_to_every_edge() {
         let r = HayroRenderer::new();
         for extra in ["", "/Rotate 90", "/CropBox [31.37 17.61 512.913 823.457]"] {
-            let doc = r
-                .open(with_photo(extra, "0 g -999 -999 3000 3000 re f"))
-                .unwrap();
+            let doc = r.open(with_photo(extra, backend::BLACK_PAGE)).unwrap();
             let size = r.page_size(&doc, 0).unwrap();
             for scale in [1.0, 1.13, 1.25, 1.6666667, 1.8833334] {
                 let grid = TileGrid::new(size, scale);
@@ -942,21 +832,7 @@ mod tests {
 
     #[test]
     fn cancelled_and_out_of_range_requests() {
-        let r = HayroRenderer::new();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-
-        let cancel = CancelToken::new();
-        cancel.cancel();
-        assert!(
-            r.render_tile(&doc, &request(0, 0), &cancel)
-                .unwrap()
-                .is_none()
-        );
-
-        let err = r
-            .render_tile(&doc, &request(9, 9), &CancelToken::new())
-            .unwrap_err();
-        assert_eq!(err, Error::TileOutOfRange);
+        backend::check_refused_tiles(&HayroRenderer::new(), &Error::TileOutOfRange);
     }
 
     #[test]

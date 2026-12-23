@@ -1,15 +1,13 @@
-mod support;
-
 use std::sync::Arc;
 
+use blatt_testkit::pdf::{PdfBuilder, letter_page};
 use blatt_text::{Destination, Fit, Point, Target, TextDocument};
-use support::{PdfBuilder, helvetica, page};
 
 /// Four empty pages with an outline, named destinations, page labels and links.
 fn sample() -> Arc<[u8]> {
     let mut b = PdfBuilder::default();
     let pages = b.reserve();
-    let font = helvetica(&mut b);
+    let font = b.add_helvetica();
     let empty = b.add_stream("");
     let p: Vec<u32> = (0..4).map(|_| b.reserve()).collect();
     let annots = b.add(format!(
@@ -25,7 +23,7 @@ fn sample() -> Arc<[u8]> {
         } else {
             String::new()
         };
-        b.set(num, page(pages, font, empty, &extra));
+        b.set(num, letter_page(pages, font, empty, &extra));
     }
 
     let outlines = b.reserve();
@@ -169,9 +167,9 @@ fn reads_link_annotations() {
 fn documents_without_navigation_give_empty_results() {
     let mut b = PdfBuilder::default();
     let pages = b.reserve();
-    let font = helvetica(&mut b);
+    let font = b.add_helvetica();
     let empty = b.add_stream("");
-    let p = b.add(page(pages, font, empty, ""));
+    let p = b.add(letter_page(pages, font, empty, ""));
     let doc = TextDocument::open(b.finish(pages, &[p], "")).unwrap();
     assert!(doc.outline().is_empty());
     assert_eq!(doc.page_labels(), None);

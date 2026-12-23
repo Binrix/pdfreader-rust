@@ -1,7 +1,10 @@
 import { Theme, Modal } from "theme.slint";
-import { IconButton, TextButton, PageField } from "controls.slint";
+import { BottomLine, Centered, IconButton, Panel, TextButton, PageField } from "controls.slint";
 
-export component Toolbar inherits Rectangle {
+// What a button or menu entry asks the application to do; keys.rs turns it into a command.
+export enum Action { open, zoom-in, zoom-out, actual-size, fit-width, fit-page }
+
+export component Toolbar inherits Panel {
     in property <string> document-name;
     in property <bool> has-document;
     // Number or label of the current page.
@@ -15,23 +18,17 @@ export component Toolbar inherits Rectangle {
     in property <bool> sidebar-open;
     in property <bool> find-open;
 
-    callback open;
+    callback run(action: Action);
     callback about;
     callback quit;
     callback go-to(text: string);
-    callback zoom-in;
-    callback zoom-out;
-    callback actual-size;
-    callback fit-width;
-    callback fit-page;
     callback leave-page-field;
     callback toggle-sidebar;
     callback toggle-find;
 
     public function edit-page() { page-field.edit(); }
 
-    // Whole device pixels, so that everything below stays sharp.
-    height: round(54px / 1phx) * 1phx;
+    height: root.sharp(54px);
     background: Theme.chrome;
 
     HorizontalLayout {
@@ -39,15 +36,14 @@ export component Toolbar inherits Rectangle {
         padding-right: 10px;
         spacing: 6px;
 
-        VerticalLayout {
-            alignment: center;
+        Centered {
             menu := ContextMenuArea {
                 width: 40px;
                 height: 40px;
                 Menu {
                     MenuItem {
                         title: @tr("Open…");
-                        activated => { root.open(); }
+                        activated => { root.run(Action.open); }
                     }
                     MenuSeparator { }
                     MenuItem {
@@ -63,17 +59,17 @@ export component Toolbar inherits Rectangle {
                     MenuItem {
                         title: @tr("Actual size");
                         enabled: root.has-document;
-                        activated => { root.actual-size(); }
+                        activated => { root.run(Action.actual-size); }
                     }
                     MenuItem {
                         title: @tr("Fit width");
                         enabled: root.has-document;
-                        activated => { root.fit-width(); }
+                        activated => { root.run(Action.fit-width); }
                     }
                     MenuItem {
                         title: @tr("Fit page");
                         enabled: root.has-document;
-                        activated => { root.fit-page(); }
+                        activated => { root.run(Action.fit-page); }
                     }
                     MenuSeparator { }
                     // The licence of Slint asks for this entry; see docs/lizenz-slint.md.
@@ -93,8 +89,7 @@ export component Toolbar inherits Rectangle {
                 }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Sidebar");
                 shortcut: "F4";
@@ -104,13 +99,12 @@ export component Toolbar inherits Rectangle {
                 clicked => { root.toggle-sidebar(); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Open");
                 shortcut: "Ctrl+O";
                 icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
-                clicked => { root.open(); }
+                clicked => { root.run(Action.open); }
             }
         }
         Text {
@@ -124,8 +118,7 @@ export component Toolbar inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             page-field := PageField {
                 page: root.page;
                 count: root.page-count;
@@ -144,42 +137,38 @@ export component Toolbar inherits Rectangle {
             accessible-role: none;
         }
         Rectangle { width: 6px; }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 width: 34px;
                 label: @tr("Zoom out");
                 shortcut: "Ctrl+−";
                 icon: "M6 12h12";
                 enabled: root.has-document;
-                clicked => { root.zoom-out(); }
+                clicked => { root.run(Action.zoom-out); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             TextButton {
                 flat: true;
                 width: 62px;
                 text: root.has-document ? root.zoom-percent + " %" : "–";
                 label: @tr("Zoom {} percent, reset to actual size", root.zoom-percent);
                 enabled: root.has-document;
-                clicked => { root.actual-size(); }
+                clicked => { root.run(Action.actual-size); }
                 Tooltip { text: @markdown("Actual size (Ctrl+0)"); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 width: 34px;
                 label: @tr("Zoom in");
                 shortcut: "Ctrl++";
                 icon: "M6 12h12M12 6v12";
                 enabled: root.has-document;
-                clicked => { root.zoom-in(); }
+                clicked => { root.run(Action.zoom-in); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Fit width");
                 shortcut: "Ctrl+2";
@@ -187,11 +176,10 @@ export component Toolbar inherits Rectangle {
                 enabled: root.has-document;
                 checkable: true;
                 checked: root.has-document && root.fits-width;
-                clicked => { root.fit-width(); }
+                clicked => { root.run(Action.fit-width); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Fit page");
                 shortcut: "Ctrl+1";
@@ -199,11 +187,10 @@ export component Toolbar inherits Rectangle {
                 enabled: root.has-document;
                 checkable: true;
                 checked: root.has-document && root.fits-page;
-                clicked => { root.fit-page(); }
+                clicked => { root.run(Action.fit-page); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Find");
                 shortcut: "Ctrl+F";
@@ -215,9 +202,5 @@ export component Toolbar inherits Rectangle {
             }
         }
     }
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.line;
-    }
+    BottomLine { }
 }

@@ -1,11 +1,11 @@
 import { Theme, Modal } from "theme.slint";
-import { Toolbar } from "toolbar.slint";
+import { Toolbar, Action } from "toolbar.slint";
 import { DocumentView, Area } from "document-view.slint";
 import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Area, OutlineRow, SidebarTab, Theme, ThumbCell }
+export { Action, Area, OutlineRow, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -81,15 +81,10 @@ export component MainWindow inherits Window {
     out property <float> view-x: view.absolute-position.x / 1phx;
     out property <float> view-y: view.absolute-position.y / 1phx;
 
-    callback open;
+    callback run(action: Action);
     callback quit;
     callback dismiss-error;
     callback go-to(text: string);
-    callback zoom-in;
-    callback zoom-out;
-    callback actual-size;
-    callback fit-width;
-    callback fit-page;
     callback view-changed;
     callback find-edited(text: string);
     callback find-step(by: int);
@@ -171,15 +166,10 @@ export component MainWindow inherits Window {
                 zoom-percent: root.zoom-percent;
                 fits-width: root.fits-width;
                 fits-page: root.fits-page;
-                open => { root.open(); }
+                run(action) => { root.run(action); }
                 about => { Modal.open = true; }
                 quit => { root.quit(); }
                 go-to(text) => { root.go-to(text); }
-                zoom-in => { root.zoom-in(); }
-                zoom-out => { root.zoom-out(); }
-                actual-size => { root.actual-size(); }
-                fit-width => { root.fit-width(); }
-                fit-page => { root.fit-page(); }
                 leave-page-field => { view.focus(); }
                 toggle-sidebar => { root.toggle-sidebar(); }
                 toggle-find => { if root.find-open { root.close-find(); } else { root.open-find(); } }
@@ -219,7 +209,7 @@ export component MainWindow inherits Window {
                     }
                     if !root.has-document: StartView {
                         loading: root.loading;
-                        open => { root.open(); }
+                        open => { root.run(Action.open); }
                     }
                     if root.dragging-file: DropHint { }
                 }

@@ -28,14 +28,13 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 | `Job::cut(&Tile) -> Outcome` | schneidet die gerenderte Kachel in GPU-Kacheln; gehört auf den Render-Thread |
 | `finish(&Job, Outcome) -> bool` | Ergebnis eines Auftrags zurückgeben; `true`, wenn sich das Bild ändern kann |
 | `frame() -> Frame` | sichtbare Seiten, zeichenbare Kacheln in Zeichenreihenfolge, `complete` |
-| `drain_evicted() -> Vec<u64>` | IDs verdrängter GPU-Kacheln, damit die UI deren Texturen freigibt |
 | `is_awaited(&RenderKey) -> bool` | ob die Ansicht jetzt auf diese Kachel wartet; die Priorität im Auftrag sagt nur, was beim Abholen galt |
 | `coarse_key(seite)` | Schlüssel des groben Seitenbilds, etwa zur Anzeige oder für Tests |
 | `layout()`, `viewport()`, `scale()`, `cache_bytes()`, `outstanding()` | Zustand für Anzeige und Statistik |
 
 `Plan.jobs` ist die **vollständige** Liste der noch gebrauchten Aufträge, dringendste zuerst. Die UI ersetzt damit ihre Warteschlange (`JobQueue::replace`). Ein Auftrag behält seine ID, solange er gebraucht wird; die Warteschlange erkennt daran, dass er schon läuft. Nicht mehr gebrauchte Aufträge bekommen ihr `CancelToken` gesetzt und werden übersprungen, solange sie noch warten. Laufende hayro-Aufrufe laufen zu Ende; laut Spike lohnt ein Abbruch mitten im Rendern nicht.
 
-`JobQueue` und `run_worker` sind ein kleiner Baustein für die Worker-Threads (Mutex und Condvar, wie im Spike). `JobQueue::complete` ruft die UI erst **nach** `Viewer::finish` auf: Bis dahin führt der Kern den Auftrag noch als offen, und die Warteschlange muss ihn als laufend kennen, sonst würde er doppelt gerendert. Sind mehrere Seiten sichtbar, bekommt ein freier Thread zuerst eine Kachel von einer Seite, an der noch niemand arbeitet: Threads auf derselben Bildseite müssten aufeinander warten (siehe [bildseiten.md](bildseiten.md)).
+`JobQueue` ist ein kleiner Baustein für die Worker-Threads (Mutex und Condvar, wie im Spike). Die Arbeitsschleife steht in `render` (`blatt-app/src/document.rs`), weil sie nach einem Absturz des Renderers das Dokument neu öffnet. `JobQueue::complete` ruft die UI erst **nach** `Viewer::finish` auf: Bis dahin führt der Kern den Auftrag noch als offen, und die Warteschlange muss ihn als laufend kennen, sonst würde er doppelt gerendert. Sind mehrere Seiten sichtbar, bekommt ein freier Thread zuerst eine Kachel von einer Seite, an der noch niemand arbeitet: Threads auf derselben Bildseite müssten aufeinander warten (siehe [bildseiten.md](bildseiten.md)).
 
 `Viewer<P>`, `Outcome<P>` und die übrigen Typen haben den Pixelpuffer `P` als Parameter. Der Trait `PixelBuffer` verlangt davon nur zweierlei: anlegen in einer Größe und beschreibbare Bytes. So schreibt der Render-Thread gleich in den Puffer, aus dem die Oberfläche zeichnet, und der Kern weiß trotzdem nichts von ihr. In `blatt-app` ist das `Pixels`, eine Hülle um Slints `SharedPixelBuffer`; die Tests nehmen `Vec<u8>`.
 

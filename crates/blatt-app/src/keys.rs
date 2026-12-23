@@ -1,6 +1,25 @@
-//! Keyboard shortcuts.
+//! Commands, and the keys and buttons that stand for them.
 
 use slint::platform::Key;
+
+use crate::Action;
+
+/// Returns the character that `text` consists of, or `None` if it is longer or empty.
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    }
+}
+
+/// The modifier keys that are held down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
 
 /// What a key press in one of the lists in the sidebar asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,10 +37,7 @@ pub enum ListKey {
 impl ListKey {
     /// Returns the meaning of a key without modifiers, or `None` if it has none.
     pub fn from_key(text: &str) -> Option<Self> {
-        let mut chars = text.chars();
-        let (key, None) = (chars.next()?, chars.next()) else {
-            return None;
-        };
+        let key = single_char(text)?;
         let is = |k: Key| key == char::from(k);
         Some(match key {
             ' ' => Self::Activate,
@@ -37,7 +53,7 @@ impl ListKey {
     }
 }
 
-/// What a key press asks for.
+/// What the user asks for with a key, a button or the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
@@ -70,11 +86,9 @@ impl Command {
     ///
     /// `text` is what Slint reports: the typed character, or a private
     /// character for keys such as Page Down.
-    pub fn from_key(text: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Self> {
-        let mut chars = text.chars();
-        let (key, None) = (chars.next()?, chars.next()) else {
-            return None;
-        };
+    pub fn from_key(text: &str, modifiers: Modifiers) -> Option<Self> {
+        let key = single_char(text)?;
+        let Modifiers { ctrl, shift, alt } = modifiers;
         if alt {
             return None;
         }
@@ -115,16 +129,35 @@ impl Command {
     }
 }
 
+impl From<Action> for Command {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Open => Self::Open,
+            Action::ZoomIn => Self::ZoomIn,
+            Action::ZoomOut => Self::ZoomOut,
+            Action::ActualSize => Self::ActualSize,
+            Action::FitWidth => Self::FitWidth,
+            Action::FitPage => Self::FitPage,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        shift: false,
+        alt: false,
+    };
+
     fn plain(key: impl Into<char>) -> Option<Command> {
-        Command::from_key(&key.into().to_string(), false, false, false)
+        Command::from_key(&key.into().to_string(), Modifiers::default())
     }
 
     fn ctrl(key: char) -> Option<Command> {
-        Command::from_key(&key.to_string(), true, false, false)
+        Command::from_key(&key.to_string(), CTRL)
     }
 
     #[test]
@@ -149,7 +182,11 @@ mod tests {
         assert_eq!(ctrl('f'), Some(Command::Find));
         assert_eq!(plain(Key::F3), Some(Command::FindNext));
         let f3 = char::from(Key::F3).to_string();
-        let back = Command::from_key(&f3, false, true, false);
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let back = Command::from_key(&f3, shift);
         assert_eq!(back, Some(Command::FindPrevious));
         assert_eq!(plain(Key::Escape), Some(Command::Leave));
         assert_eq!(plain('f'), None);
@@ -175,8 +212,11 @@ mod tests {
 
     #[test]
     fn anything_else_is_left_alone() {
-        assert_eq!(Command::from_key("", false, false, false), None);
-        assert_eq!(Command::from_key("ab", true, false, false), None);
-        assert_eq!(Command::from_key("0", true, false, true), None);
+        assert_eq!(Command::from_key("", Modifiers::default()), None);
+        assert_eq!(Command::from_key("ab", CTRL), None);
+        assert_eq!(
+            Command::from_key("0", Modifiers { alt: true, ..CTRL }),
+            None
+        );
     }
 }

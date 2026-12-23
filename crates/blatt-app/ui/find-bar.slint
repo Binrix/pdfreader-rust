@@ -1,8 +1,8 @@
 import { Theme, Modal } from "theme.slint";
-import { IconButton, FocusRing } from "controls.slint";
+import { BottomLine, Centered, IconButton, FocusRing, Panel } from "controls.slint";
 
 // Search field with the number of matches; takes no space while closed.
-export component FindBar inherits Rectangle {
+export component FindBar inherits Panel {
     in property <bool> open;
     // What has been found so far, worded for the user.
     in property <string> status;
@@ -23,7 +23,7 @@ export component FindBar inherits Rectangle {
     }
 
     visible: root.open;
-    height: root.open ? round(48px / 1phx) * 1phx : 0px;
+    height: root.open ? root.sharp(48px) : 0px;
     background: Theme.chrome;
     accessible-role: search;
     accessible-label: @tr("Find in document");
@@ -32,8 +32,7 @@ export component FindBar inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 6px;
-        VerticalLayout {
-            alignment: center;
+        Centered {
             horizontal-stretch: 1;
             max-width: 340px;
             field := Rectangle {
@@ -103,8 +102,7 @@ export component FindBar inherits Rectangle {
             preferred-width: 90px;
             accessible-live-region: polite;
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Previous match");
                 shortcut: "Shift+F3";
@@ -113,8 +111,7 @@ export component FindBar inherits Rectangle {
                 clicked => { root.step(-1); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Next match");
                 shortcut: "F3";
@@ -123,8 +120,7 @@ export component FindBar inherits Rectangle {
                 clicked => { root.step(1); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Close search");
                 shortcut: "Esc";
@@ -134,9 +130,5 @@ export component FindBar inherits Rectangle {
             }
         }
     }
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.line;
-    }
+    BottomLine { }
 }

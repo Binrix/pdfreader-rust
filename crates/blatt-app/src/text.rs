@@ -228,43 +228,10 @@ mod tests {
 
     /// Pages that show these texts.
     fn pdf(texts: &[&str]) -> Arc<[u8]> {
-        let kids: String = (0..texts.len())
-            .map(|i| format!("{} 0 R ", 4 + 2 * i))
-            .collect();
-        let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            format!(
-                "<< /Type /Pages /Kids [{kids}] /Count {} /MediaBox [0 0 200 300] >>",
-                texts.len()
-            ),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        ];
-        for (i, text) in texts.iter().enumerate() {
-            objects.push(format!(
-                "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F 3 0 R >> >> >>",
-                5 + 2 * i
-            ));
+        blatt_testkit::pdf::document(texts.iter().map(|text| {
             let content = format!("BT /F 12 Tf 20 200 Td ({text}) Tj ET");
-            objects.push(format!(
-                "<< /Length {} >>\nstream\n{content}\nendstream",
-                content.len()
-            ));
-        }
-        let mut out = String::from("%PDF-1.7\n");
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(out.len());
-            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
-        }
-        let (xref, size) = (out.len(), objects.len() + 1);
-        out.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
-        for o in offsets {
-            out.push_str(&format!("{o:010} 00000 n \n"));
-        }
-        out.push_str(&format!(
-            "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
-        ));
-        Arc::from(out.into_bytes())
+            ("/MediaBox [0 0 200 300]", content)
+        }))
     }
 
     fn reader(data: Arc<[u8]>) -> (TextReader, Inbox) {

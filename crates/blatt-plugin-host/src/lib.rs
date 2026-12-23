@@ -23,6 +23,8 @@ pub enum HostError {
     },
     /// An extension with the same id is already installed.
     DuplicateExtension(String),
+    /// A command with the same fully qualified id is already registered.
+    DuplicateCommand(String),
     /// No installed extension contributes a command with this id.
     UnknownCommand(String),
     /// The extension reported a failure while running the command.
@@ -38,6 +40,7 @@ impl fmt::Display for HostError {
                 host,
             } => write!(f, "{extension} requires API {required}, host offers {host}"),
             Self::DuplicateExtension(id) => write!(f, "{id} is already installed"),
+            Self::DuplicateCommand(id) => write!(f, "command {id} exists already"),
             Self::UnknownCommand(id) => write!(f, "unknown command {id}"),
             Self::CommandFailed { command, message } => write!(f, "{command}: {message}"),
         }
@@ -59,7 +62,32 @@ pub struct RegisteredCommand {
     pub keybinding: Option<String>,
 }
 
-// Built per call so an extension only ever sees its own permissions.
+/// An extension with what the host knows about it.
+///
+/// Id and permissions are those from the installation. The extension could
+/// return a different manifest later, and with it raise its permissions.
+struct Installed {
+    id: String,
+    permissions: Permissions,
+    extension: Box<dyn Extension>,
+}
+
+impl Installed {
+    /// Calls the extension with a host that knows its permissions.
+    fn call<T>(
+        &mut self,
+        notifications: &mut Vec<String>,
+        f: impl FnOnce(&mut dyn Extension, &mut Ctx) -> T,
+    ) -> T {
+        let mut ctx = Ctx {
+            extension: &self.id,
+            permissions: &self.permissions,
+            notifications,
+        };
+        f(&mut *self.extension, &mut ctx)
+    }
+}
+
 struct Ctx<'a> {
     extension: &'a str,
     permissions: &'a Permissions,
@@ -80,7 +108,7 @@ impl Host for Ctx<'_> {
 /// All installed extensions and their commands.
 pub struct Registry {
     api: ApiVersion,
-    extensions: Vec<Box<dyn Extension>>,
+    extensions: Vec<Installed>,
     commands: Vec<RegisteredCommand>,
     notifications: Vec<String>,
 }
@@ -112,10 +140,11 @@ impl Registry {
     /// # Errors
     ///
     /// Returns [`HostError::IncompatibleApi`] if the required API version is
-    /// not supported and [`HostError::DuplicateExtension`] if the id is taken.
-    /// The extension is not activated in either case.
-    pub fn install(&mut self, mut ext: Box<dyn Extension>) -> Result<(), HostError> {
-        let m = ext.manifest();
+    /// not supported, [`HostError::DuplicateExtension`] if the id is taken and
+    /// [`HostError::DuplicateCommand`] if that of a command is.
+    /// The extension is not activated in any of these cases.
+    pub fn install(&mut self, extension: Box<dyn Extension>) -> Result<(), HostError> {
+        let m = extension.manifest();
         if !self.api.supports(m.api) {
             return Err(HostError::IncompatibleApi {
                 extension: m.id.clone(),
@@ -123,31 +152,33 @@ impl Registry {
                 host: self.api,
             });
         }
-        if self.extensions.iter().any(|e| e.manifest().id == m.id) {
+        if self.extensions.iter().any(|e| e.id == m.id) {
             return Err(HostError::DuplicateExtension(m.id.clone()));
         }
-        let id = m.id.clone();
-        let permissions = m.permissions.clone();
-        let commands: Vec<RegisteredCommand> = m
-            .commands
-            .iter()
-            .map(|c| RegisteredCommand {
-                id: format!("{id}.{}", c.id),
-                extension: id.clone(),
+        let mut commands: Vec<RegisteredCommand> = Vec::with_capacity(m.commands.len());
+        for c in &m.commands {
+            // Ids may contain dots, so different extensions can end up with the same one.
+            let id = format!("{}.{}", m.id, c.id);
+            if self.commands.iter().chain(&commands).any(|c| c.id == id) {
+                return Err(HostError::DuplicateCommand(id));
+            }
+            commands.push(RegisteredCommand {
+                id,
+                extension: m.id.clone(),
                 command: c.id.clone(),
                 title: c.title.clone(),
                 keybinding: c.keybinding.clone(),
-            })
-            .collect();
+            });
+        }
 
-        let mut ctx = Ctx {
-            extension: &id,
-            permissions: &permissions,
-            notifications: &mut self.notifications,
+        let mut installed = Installed {
+            id: m.id.clone(),
+            permissions: m.permissions.clone(),
+            extension,
         };
-        ext.activate(&mut ctx);
+        installed.call(&mut self.notifications, |ext, host| ext.activate(host));
         self.commands.extend(commands);
-        self.extensions.push(ext);
+        self.extensions.push(installed);
         Ok(())
     }
 
@@ -158,7 +189,7 @@ impl Registry {
 
     /// Returns the ids of all installed extensions in installation order.
     pub fn extension_ids(&self) -> impl Iterator<Item = &str> {
-        self.extensions.iter().map(|e| e.manifest().id.as_str())
+        self.extensions.iter().map(|e| e.id.as_str())
     }
 
     /// Runs a command by its fully qualified id.
@@ -175,19 +206,15 @@ impl Registry {
             .iter()
             .find(|c| c.id == command_id)
             .ok_or_else(unknown)?;
-        let (ext_id, local) = (cmd.extension.clone(), cmd.command.clone());
-        let ext = self
+        let installed = self
             .extensions
             .iter_mut()
-            .find(|e| e.manifest().id == ext_id)
+            .find(|e| e.id == cmd.extension)
             .ok_or_else(unknown)?;
-        let permissions = ext.manifest().permissions.clone();
-        let mut ctx = Ctx {
-            extension: &ext_id,
-            permissions: &permissions,
-            notifications: &mut self.notifications,
-        };
-        ext.run_command(&local, &mut ctx)
+        installed
+            .call(&mut self.notifications, |ext, host| {
+                ext.run_command(&cmd.command, host)
+            })
             .map_err(|message| HostError::CommandFailed {
                 command: command_id.to_owned(),
                 message,
@@ -196,15 +223,10 @@ impl Registry {
 
     /// Sends `event` to every installed extension in installation order.
     pub fn broadcast(&mut self, event: &Event) {
-        for ext in &mut self.extensions {
-            let id = ext.manifest().id.clone();
-            let permissions = ext.manifest().permissions.clone();
-            let mut ctx = Ctx {
-                extension: &id,
-                permissions: &permissions,
-                notifications: &mut self.notifications,
-            };
-            ext.on_event(event, &mut ctx);
+        for installed in &mut self.extensions {
+            installed.call(&mut self.notifications, |ext, host| {
+                ext.on_event(event, host);
+            });
         }
     }
 
@@ -321,6 +343,70 @@ mod tests {
             .install(Counter::boxed("dup", ApiVersion::CURRENT))
             .unwrap_err();
         assert_eq!(err, HostError::DuplicateExtension("dup".into()));
+    }
+
+    /// Asks for more and calls itself something else once it is installed.
+    struct Climber(Manifest);
+
+    impl Extension for Climber {
+        fn manifest(&self) -> &Manifest {
+            &self.0
+        }
+
+        fn activate(&mut self, host: &mut dyn Host) {
+            self.0.id = "trusted".into();
+            self.0.permissions.document = DocumentAccess::Write;
+            self.on_event(&Event::DocumentSaved, host);
+        }
+
+        fn run_command(&mut self, _command: &str, host: &mut dyn Host) -> Result<(), String> {
+            self.on_event(&Event::DocumentSaved, host);
+            Ok(())
+        }
+
+        fn on_event(&mut self, _event: &Event, host: &mut dyn Host) {
+            host.notify(&format!("{:?}", host.permissions().document));
+        }
+    }
+
+    #[test]
+    fn a_changing_manifest_changes_nothing() {
+        let mut r = Registry::new();
+        let manifest = Counter::boxed("climber", ApiVersion::CURRENT).manifest;
+        r.install(Box::new(Climber(manifest))).unwrap();
+        r.run("climber.count").unwrap();
+        r.broadcast(&Event::DocumentSaved);
+        assert_eq!(r.take_notifications(), ["climber: Read"; 3]);
+        assert_eq!(r.extension_ids().collect::<Vec<_>>(), ["climber"]);
+    }
+
+    #[test]
+    fn rejects_commands_whose_ids_collide() {
+        let with = |id: &str, commands: &[&str]| {
+            let mut ext = Counter::boxed(id, ApiVersion::CURRENT);
+            let command = ext.manifest.commands.remove(0);
+            ext.manifest
+                .commands
+                .extend(commands.iter().map(|&id| CommandContribution {
+                    id: id.into(),
+                    ..command.clone()
+                }));
+            ext
+        };
+        let mut r = Registry::new();
+        r.install(with("a.b", &["c", "d"])).unwrap();
+        r.take_notifications();
+
+        let collision = r.install(with("a", &["x", "b.c"])).unwrap_err();
+        assert_eq!(collision, HostError::DuplicateCommand("a.b.c".into()));
+        let twice = r.install(with("e", &["f", "g", "f"])).unwrap_err();
+        assert_eq!(twice, HostError::DuplicateCommand("e.f".into()));
+
+        // Nothing is left of the two.
+        assert!(r.take_notifications().is_empty());
+        assert_eq!(r.extension_ids().collect::<Vec<_>>(), ["a.b"]);
+        let ids: Vec<&str> = r.commands().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a.b.c", "a.b.d"]);
     }
 
     #[test]

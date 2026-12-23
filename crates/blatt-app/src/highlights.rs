@@ -22,9 +22,8 @@ pub struct Highlights {
     strips: Strips,
     /// Pages whose highlights are elements.
     pages: Vec<u32>,
-    places: Vec<Rect>,
     hits: Rc<VecModel<ModelRc<Area>>>,
-    place_model: Rc<VecModel<Area>>,
+    places: Rc<VecModel<Area>>,
     current: Option<Hit>,
     current_hits: Rc<VecModel<Area>>,
 }
@@ -36,16 +35,15 @@ impl Highlights {
             search: 0,
             strips: Strips::new(),
             pages: Vec::new(),
-            places: Vec::new(),
             hits: Rc::default(),
-            place_model: Rc::default(),
+            places: Rc::default(),
             current: None,
             current_hits: Rc::default(),
         };
         ui.set_hit_strips(out.strips.images());
         ui.set_hit_strip_areas(out.strips.areas());
         ui.set_hits(out.hits.clone().into());
-        ui.set_hit_pages(out.place_model.clone().into());
+        ui.set_hit_pages(out.places.clone().into());
         ui.set_current_hits(out.current_hits.clone().into());
         out
     }
@@ -57,9 +55,8 @@ impl Highlights {
             self.search = id;
             self.strips.clear();
             self.pages.clear();
-            self.places.clear();
             self.hits.clear();
-            self.place_model.clear();
+            self.places.clear();
             self.current = None;
             self.current_hits.clear();
         }
@@ -78,22 +75,21 @@ impl Highlights {
         self.strips.show(scene, &painted, search, color);
 
         let keys: Vec<u32> = shown.iter().map(|p| p.index).collect();
-        let place = |p: &PageSlot| Rect {
-            x: p.rect.x - scene.origin.x,
-            y: p.rect.y - scene.origin.y,
-            ..p.rect
+        let place = |p: &PageSlot| {
+            Area::from(Rect {
+                x: p.rect.x - scene.origin.x,
+                y: p.rect.y - scene.origin.y,
+                ..p.rect
+            })
         };
         rows::sync(&mut self.pages, &keys, |change| match change {
             Change::Remove(row) => {
-                self.places.remove(row);
                 self.hits.remove(row);
-                self.place_model.remove(row);
+                self.places.remove(row);
             }
             Change::Insert(row, page) => {
-                let at = place(&shown[row]);
-                self.places.insert(row, at);
                 // The place first: an element reads it as soon as its matches exist.
-                self.place_model.insert(row, at.into());
+                self.places.insert(row, place(&shown[row]));
                 let areas = matches(page).map_or(&[][..], |m| m.rects());
                 let size = shown[row].size;
                 let areas: Vec<Area> = areas.iter().map(|r| strips::share(r, size)).collect();
@@ -101,17 +97,13 @@ impl Highlights {
             }
         });
         for (row, page) in shown.iter().enumerate() {
-            let at = place(page);
-            if self.places[row] != at {
-                self.places[row] = at;
-                slint::Model::set_row_data(&*self.place_model, row, at.into());
-            }
+            rows::update(&self.places, row, place(page));
         }
 
         let current = search.current();
         let page = current.and_then(|hit| scene.pages.iter().find(|p| p.index == hit.page));
         if let Some(page) = page {
-            ui.set_current_hit_page(place(page).into());
+            ui.set_current_hit_page(place(page));
         }
         let current = current.filter(|_| page.is_some());
         let size = page.map(|p| p.size);

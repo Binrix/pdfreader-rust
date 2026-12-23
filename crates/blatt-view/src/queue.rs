@@ -7,10 +7,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use blatt_render::{Priority, Renderer};
+use blatt_render::Priority;
 
-use crate::gpu::PixelBuffer;
-use crate::viewer::{Job, Outcome};
+use crate::viewer::Job;
 
 /// Pending and running jobs, shared between the GUI and render threads.
 #[derive(Debug, Default)]
@@ -157,30 +156,6 @@ impl JobQueue {
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every update leaves the state consistent, so a panic elsewhere cannot corrupt it.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// Renders jobs from `queue` on the calling thread until the queue is closed
-/// or `deliver` returns `false`.
-///
-/// `deliver` should pass the job and its outcome to the GUI thread, which
-/// calls [`Viewer::finish`](crate::Viewer::finish) and then
-/// [`JobQueue::complete`].
-pub fn run_worker<R: Renderer, P: PixelBuffer>(
-    renderer: &R,
-    doc: &R::Doc,
-    queue: &JobQueue,
-    mut deliver: impl FnMut(Job, Outcome<P>) -> bool,
-) {
-    while let Some(job) = queue.pop() {
-        let outcome = match renderer.render_tile(doc, &job.request, &job.cancel) {
-            Ok(Some(tile)) => job.cut(&tile),
-            Ok(None) => Outcome::Cancelled,
-            Err(e) => Outcome::Failed(e.to_string()),
-        };
-        if !deliver(job, outcome) {
-            break;
-        }
     }
 }
 

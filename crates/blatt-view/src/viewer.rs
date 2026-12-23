@@ -452,12 +452,6 @@ impl<P> Viewer<P> {
         }
     }
 
-    /// Returns the ids of GPU tiles evicted since the last call, so the GUI
-    /// can free their textures.
-    pub fn drain_evicted(&mut self) -> Vec<u64> {
-        self.cache.drain_evicted()
-    }
-
     /// Returns `true` for keys whose results are kept: tiles of the current
     /// zoom level and coarse images of the current device scale.
     fn is_current(&self, key: &RenderKey) -> bool {

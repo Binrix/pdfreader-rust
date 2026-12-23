@@ -131,6 +131,13 @@ impl Folded {
 
     /// Ends a line before one that begins with `next`.
     fn end_line(&mut self, page: &PageText, next: char) {
+        // The word goes on after a soft hyphen, and fonts often pass off plain ones as such.
+        let before_soft = self.text.strip_suffix(OPTIONAL_HYPHEN);
+        if before_soft.is_some_and(|before| before.ends_with(char::is_alphanumeric))
+            && next.is_alphanumeric()
+        {
+            return;
+        }
         let last = self.chars.last().map(|&i| page.chars[i as usize].c);
         let last = last.filter(|_| !self.text.ends_with([BREAK, OPTIONAL_HYPHEN]));
         let before_hyphen = self.text.strip_suffix('-');
@@ -230,6 +237,34 @@ mod tests {
         assert_eq!(found(&p, "silben-trennung").len(), 1);
         assert_eq!(found(&p, "Bindestrich-Wörter").len(), 1);
         assert_eq!(found(&p, "silben trennung").len(), 0);
+    }
+
+    #[test]
+    fn a_soft_hyphen_joins_the_word_wherever_it_is() {
+        for lines in [
+            &["Silben\u{AD}", "trennung"][..],
+            &["Silben\u{AD}trennung"],
+            &["Silben\u{AD}", "tren\u{AD}", "nung"],
+        ] {
+            let p = page(lines);
+            for query in ["silbentrennung", "Silben-trennung", "Silben\u{AD}trennung"] {
+                let m = p.find(&SearchQuery::new(query).unwrap());
+                assert_eq!(m.len(), 1, "{query} in {lines:?}");
+                assert_eq!(m[0].chars, 0..p.chars.len());
+                assert_eq!(m[0].rects.len(), lines.len());
+            }
+            assert_eq!(found(&p, "silben trennung").len(), 0);
+        }
+        // Many fonts call their plain hyphen a soft one.
+        let p = page(&[
+            "1914\u{AD}",
+            "1918 oder \u{AD}",
+            "auch nicht\u{AD}",
+            "(nie)",
+        ]);
+        for query in ["1914-1918", "oder - auch", "nicht- (nie)"] {
+            assert_eq!(found(&p, query).len(), 1, "{query}");
+        }
     }
 
     #[test]

@@ -1,15 +1,13 @@
-mod support;
-
 use std::sync::Arc;
 
+use blatt_testkit::pdf::{PdfBuilder, letter_page};
 use blatt_text::{Error, PageText, Rect, SearchQuery, SearchText, TextDocument};
-use support::{PdfBuilder, helvetica, page};
 
 /// Page 0 exercises grouping and render modes, page 1 is rotated by 90 degrees.
 fn sample() -> Arc<[u8]> {
     let mut b = PdfBuilder::default();
     let pages = b.reserve();
-    let font = helvetica(&mut b);
+    let font = b.add_helvetica();
     let content = b.add_stream(
         "BT /F1 12 Tf 72 700 Td (Hello World) Tj ET\n\
          BT /F1 12 Tf 72 680 Td [(Ker) 30 (ning) -1000 (gap)] TJ ET\n\
@@ -18,9 +16,9 @@ fn sample() -> Arc<[u8]> {
          BT /F1 12 Tf 2 Tr 72 580 Td (twice) Tj ET\n\
          BT /F1 20 Tf 72 520 Td (Gr\\374\\337e) Tj ET",
     );
-    let first = b.add(page(pages, font, content, ""));
+    let first = b.add(letter_page(pages, font, content, ""));
     let rotated_content = b.add_stream("BT /F1 12 Tf 72 700 Td (Rotated) Tj ET");
-    let rotated = b.add(page(pages, font, rotated_content, "/Rotate 90"));
+    let rotated = b.add(letter_page(pages, font, rotated_content, "/Rotate 90"));
     b.finish(pages, &[first, rotated], "")
 }
 
@@ -49,7 +47,7 @@ fn a_blank_glyph_without_a_mapping_is_a_space() {
          /Encoding << /Type /Encoding /Differences [ 2 /g3 ] >> >>",
     );
     let content = b.add_stream("BT /F1 12 Tf 72 700 Td (two\\002words) Tj ET");
-    let first = b.add(page(pages, font, content, ""));
+    let first = b.add(letter_page(pages, font, content, ""));
     let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
     assert_eq!(doc.page_text(0).unwrap().text(), "two words");
 }
@@ -103,13 +101,13 @@ fn fill_and_stroke_text_is_not_duplicated() {
 fn text_of_equal_length_over_other_text_is_kept() {
     let mut b = PdfBuilder::default();
     let pages = b.reserve();
-    let font = helvetica(&mut b);
+    let font = b.add_helvetica();
     // The second line is filled and stroked, so all of its texts arrive twice.
     let content = b.add_stream(
         "BT /F1 12 Tf 72 700 Td (Total 000) Tj ET BT /F1 12 Tf 72 700 Td (Total 512) Tj ET\n\
          BT /F1 12 Tf 2 Tr 72 600 Td (_____) Tj ET BT /F1 12 Tf 2 Tr 72 600 Td (12345) Tj ET",
     );
-    let first = b.add(page(pages, font, content, ""));
+    let first = b.add(letter_page(pages, font, content, ""));
     let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
     let page = doc.page_text(0).unwrap();
     for text in ["Total 000", "Total 512", "_____", "12345"] {

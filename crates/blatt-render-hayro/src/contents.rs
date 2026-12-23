@@ -243,10 +243,10 @@ mod tests {
     use std::sync::Arc;
 
     use blatt_render::Size;
+    use blatt_testkit::pdf::{FULL_PAGE, a4, a4_with_image};
     use hayro::hayro_syntax::Pdf;
 
     use super::*;
-    use crate::sample::{FULL_PAGE, a4, a4_with_image};
 
     /// Two million pixels.
     const PHOTO: (u32, u32) = (1200, 1700);

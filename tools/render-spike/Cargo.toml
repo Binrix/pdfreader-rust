@@ -12,6 +12,7 @@ blatt-pdf.workspace = true
 blatt-render.workspace = true
 blatt-render-hayro.workspace = true
 blatt-render-pdfium.workspace = true
+blatt-testkit.workspace = true
 png.workspace = true
 
 [lints]
