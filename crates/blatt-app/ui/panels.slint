@@ -91,6 +91,39 @@ export component Banner inherits Panel {
     BottomLine { }
 }
 
+// A short message at the bottom of the document that goes away by itself.
+export component Notice inherits Rectangle {
+    in property <string> text;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-live-region: polite;
+
+    Rectangle {
+        width: min(parent.width - 32px, layout.preferred-width);
+        height: layout.preferred-height;
+        y: parent.height - self.height - 24px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Theme.line;
+        background: Theme.card;
+
+        layout := HorizontalLayout {
+            padding: 10px;
+            padding-left: 16px;
+            padding-right: 16px;
+            Text {
+                text: root.text;
+                color: Theme.ink;
+                font-size: Theme.text;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
 // Covers the view while a file is dragged over the window.
 export component DropHint inherits Rectangle {
     background: Theme.desk.with-alpha(0.85);

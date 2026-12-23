@@ -85,6 +85,10 @@ export component DocumentView inherits Rectangle {
     in property <int> current-hit-row: -1;
     in property <int> current-hit-first;
     in property <int> current-hit-end;
+    in property <MarkSet> selected;
+    in property <bool> has-selection;
+    // Changes whenever the text of a page has arrived.
+    in property <int> text-version;
     in property <float> scroll-x;
     in property <float> scroll-y;
     in property <float> share-x: 1;
@@ -93,16 +97,19 @@ export component DocumentView inherits Rectangle {
     callback wheel(dx: length, dy: length, x: length, y: length, ctrl: bool, shift: bool);
     callback scroll-to-x(position: float);
     callback scroll-to-y(position: float);
+    // The mouse button goes down, moves while it is down, and goes up.
+    callback press(x: length, y: length, extend: bool);
+    callback drag(x: length, y: length);
+    callback release;
+    // Whether there is text at a position; the other arguments tell when to ask again.
+    pure callback text-at(x: length, y: length, origin-x: float, origin-y: float, version: int) -> bool;
+    callback copy;
+    callback select-all;
 
     clip: true;
     background: Theme.desk;
     forward-focus: scope;
 
-    scope := FocusScope {
-        enabled: !Modal.open;
-        accessible-role: main;
-        accessible-label: root.page-count == 0 ? @tr("No document") : @tr("Document, page {} of {}", root.page, root.page-count);
-    }
     Rectangle {
         x: root.origin-x * 1phx;
         y: root.origin-y * 1phx;
@@ -168,13 +175,47 @@ export component DocumentView inherits Rectangle {
                 }
             }
         }
+        Highlights {
+            set: root.selected;
+            tint: Theme.selection;
+        }
     }
-    touch := TouchArea {
-        enabled: !Modal.open;
-        clicked => { scope.focus(); }
-        scroll-event(event) => {
-            root.wheel(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y, event.modifiers.control, event.modifiers.shift);
-            accept
+    ContextMenuArea {
+        enabled: !Modal.open && root.page-count > 0;
+        Menu {
+            MenuItem {
+                title: @tr("Copy");
+                enabled: root.has-selection;
+                activated => { root.copy(); }
+            }
+            MenuItem {
+                title: @tr("Select all");
+                activated => { root.select-all(); }
+            }
+        }
+        // In here, so that the menu key works as well.
+        scope := FocusScope {
+            enabled: !Modal.open;
+            accessible-role: main;
+            accessible-label: root.page-count == 0 ? @tr("No document") : @tr("Document, page {} of {}", root.page, root.page-count);
+        }
+        touch := TouchArea {
+            enabled: !Modal.open;
+            mouse-cursor: (self.pressed && root.has-selection) || root.text-at(self.mouse-x, self.mouse-y, root.origin-x, root.origin-y, root.text-version) ? MouseCursor.text : MouseCursor.default;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                    root.release();
+                } else if event.kind == PointerEventKind.move && self.pressed {
+                    root.drag(self.mouse-x, self.mouse-y);
+                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    scope.focus();
+                    root.press(self.mouse-x, self.mouse-y, event.modifiers.shift);
+                }
+            }
+            scroll-event(event) => {
+                root.wheel(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y, event.modifiers.control, event.modifiers.shift);
+                accept
+            }
         }
     }
     ScrollBar {

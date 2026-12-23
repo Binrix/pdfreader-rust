@@ -63,9 +63,11 @@ pub enum Command {
     Find,
     FindNext,
     FindPrevious,
-    /// Close the search bar and return to the document.
+    /// Leave what is going on: a copy, the selection or the search.
     Leave,
     ToggleSidebar,
+    Copy,
+    SelectAll,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -98,6 +100,8 @@ impl Command {
                 'o' => Self::Open,
                 'g' => Self::EnterPage,
                 'f' => Self::Find,
+                'c' => Self::Copy,
+                'a' => Self::SelectAll,
                 // On US keyboards plus needs Shift, and Ctrl with the bare key is what people press.
                 '+' | '=' => Self::ZoomIn,
                 '-' | '_' => Self::ZoomOut,
@@ -133,6 +137,8 @@ impl From<Action> for Command {
     fn from(action: Action) -> Self {
         match action {
             Action::Open => Self::Open,
+            Action::Copy => Self::Copy,
+            Action::SelectAll => Self::SelectAll,
             Action::ZoomIn => Self::ZoomIn,
             Action::ZoomOut => Self::ZoomOut,
             Action::ActualSize => Self::ActualSize,
@@ -207,7 +213,9 @@ mod tests {
         assert_eq!(ctrl('o'), Some(Command::Open));
         // With Caps Lock on, the letter arrives in upper case.
         assert_eq!(ctrl('O'), Some(Command::Open));
-        assert_eq!(plain('o'), None);
+        assert_eq!(ctrl('c'), Some(Command::Copy));
+        assert_eq!(ctrl('a'), Some(Command::SelectAll));
+        assert_eq!((plain('o'), plain('c'), plain('a')), (None, None, None));
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { Theme, Modal } from "theme.slint";
 import { BottomLine, Centered, IconButton, Panel, TextButton, PageField } from "controls.slint";
 
 // What a button or menu entry asks the application to do; keys.rs turns it into a command.
-export enum Action { open, zoom-in, zoom-out, actual-size, fit-width, fit-page }
+export enum Action { open, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page }
 
 export component Toolbar inherits Panel {
     in property <string> document-name;
@@ -17,6 +17,7 @@ export component Toolbar inherits Panel {
     in property <bool> fits-page;
     in property <bool> sidebar-open;
     in property <bool> find-open;
+    in property <bool> has-selection;
 
     callback run(action: Action);
     callback about;
@@ -44,6 +45,17 @@ export component Toolbar inherits Panel {
                     MenuItem {
                         title: @tr("Open…");
                         activated => { root.run(Action.open); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Copy");
+                        enabled: root.has-selection;
+                        activated => { root.run(Action.copy); }
+                    }
+                    MenuItem {
+                        title: @tr("Select all");
+                        enabled: root.has-document;
+                        activated => { root.run(Action.select-all); }
                     }
                     MenuSeparator { }
                     MenuItem {

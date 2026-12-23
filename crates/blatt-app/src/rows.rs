@@ -38,6 +38,20 @@ pub fn update<T: PartialEq + Clone + 'static>(model: &VecModel<T>, row: usize, v
     }
 }
 
+/// Gives a model new contents and touches only the rows that differ.
+pub fn replace<T: PartialEq + Clone + 'static>(model: &VecModel<T>, new: &[T]) {
+    while model.row_count() > new.len() {
+        model.remove(model.row_count() - 1);
+    }
+    let old = model.row_count();
+    for (row, value) in new[..old].iter().enumerate() {
+        update(model, row, value.clone());
+    }
+    if new.len() > old {
+        model.extend_from_slice(&new[old..]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +91,15 @@ mod tests {
         let from = [(1, None), (2, Some(5)), (3, None)];
         let to = [(1, None), (2, None), (3, Some(1))];
         assert_eq!(check(&from, &to), 4);
+    }
+
+    #[test]
+    fn a_model_takes_on_any_contents() {
+        let model = VecModel::from(vec![1, 2, 3]);
+        for new in [&[1, 5][..], &[1, 5, 6, 7], &[], &[8]] {
+            replace(&model, new);
+            assert_eq!(model.iter().collect::<Vec<_>>(), new);
+        }
     }
 
     #[test]

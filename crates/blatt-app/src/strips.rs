@@ -32,6 +32,9 @@ pub trait Marks {
     /// Returns the areas on a page, in points.
     fn areas(&self, page: u32) -> &[blatt_text::Rect];
 
+    /// Returns a number that is another one whenever [`areas`](Self::areas) are others.
+    fn version(&self, page: u32) -> u64;
+
     /// Returns which of the areas have a highlight of their own and must not get a second one.
     fn left_out(&self, page: u32) -> Range<usize>;
 
@@ -271,6 +274,7 @@ mod tests {
 
     use super::*;
     use crate::search::{Anchor, PageResult, Search};
+    use crate::selection::MarkedPages;
 
     const YELLOW: Color = Color::from_argb_u8(0x59, 0xff, 0xdc, 0);
 
@@ -543,6 +547,9 @@ mod tests {
         assert!(!pays_off::<Search>(&letter(1.0), 300));
         assert!(pays_off::<Search>(&letter(0.1), 50));
         assert!(!pays_off::<Search>(&letter(1.0), 0));
+        // Lines of selected text are painted much earlier, but a few of them never.
+        assert!(pays_off::<MarkedPages>(&letter(1.0), 60));
+        assert!(!pays_off::<MarkedPages>(&letter(1.0), 10));
         // However many there are, the memory has a limit.
         assert!(!pays_off::<Search>(&page(4000.0, 4000.0), 1_000_000));
     }

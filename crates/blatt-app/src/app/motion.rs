@@ -47,6 +47,8 @@ impl App {
             | Command::Find
             | Command::Leave
             | Command::ToggleSidebar => {}
+            Command::Copy => self.copy(),
+            Command::SelectAll => self.select_all(),
             Command::FindNext => self.find_step(1),
             Command::FindPrevious => self.find_step(-1),
             Command::ZoomIn => self.set_zoom(zoom::step(zoom, 1), None),
@@ -157,8 +159,13 @@ impl App {
         self.show();
     }
 
+    /// Returns whether something moves by itself from frame to frame.
+    pub(super) fn is_moving(&self) -> bool {
+        self.scroller.is_active() || self.sidebar.is_active() || self.scrolls_at_edge()
+    }
+
     pub(super) fn animate(&mut self) {
-        if !self.scroller.is_active() && !self.sidebar.is_active() {
+        if !self.is_moving() {
             self.animation.stop();
         } else if !self.animation.running() {
             self.last_step = Instant::now();
@@ -183,7 +190,13 @@ impl App {
         let elapsed = now.duration_since(self.last_step);
         self.last_step = now;
         self.sidebar.advance(elapsed);
-        let viewport = self.scroller.advance(document.viewer.viewport(), elapsed);
+        let mut viewport = self.scroller.advance(document.viewer.viewport(), elapsed);
+        if let Some((dx, dy)) = self.edge_step(elapsed)
+            && let Some(document) = &self.document
+        {
+            let (layout, old) = document.layout_and_viewport();
+            viewport = self.scroller.scroll_by(layout, old, dx, dy, false);
+        }
         self.move_to(viewport);
     }
 

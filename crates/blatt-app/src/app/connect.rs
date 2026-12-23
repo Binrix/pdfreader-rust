@@ -10,10 +10,12 @@ use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
 
 use super::{APP, App, view, with_app};
 use crate::backlog::Backlog;
+use crate::copy::{self, Copier};
 use crate::document::{self, Inbox, Outbox};
 use crate::highlights::Highlights;
 use crate::keys::{Command, ListKey, Modifiers};
 use crate::scroll::Scroller;
+use crate::selection::{MarkedPages, Selector};
 use crate::settings::{Settings, Tab};
 use crate::sidebar::Sidebar;
 use crate::tiles::TileList;
@@ -83,8 +85,18 @@ pub fn create(
         search: None,
         search_from: None,
         sidebar: Sidebar::new(&ui),
+        selector: Selector::default(),
+        marked: MarkedPages::default(),
+        mouse: None,
+        selection_changed: false,
+        copier: Copier::new(copy::system_clipboard()),
+        copying: None,
+        notice: Timer::default(),
         news: false,
         navigation_asked: false,
+        reads_ahead: false,
+        wanted_texts: Vec::new(),
+        text_version: 0,
         origin: Point::default(),
         settings,
         animation: Timer::default(),
@@ -114,6 +126,14 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_scroll_to_x(|position| with_app(|app| app.scroll_bar(Some(position), None)));
     ui.on_scroll_to_y(|position| with_app(|app| app.scroll_bar(None, Some(position))));
+    ui.on_press(|x, y, extend| with_app(|app| app.press((x, y), extend)));
+    ui.on_drag(|x, y| with_app(|app| app.drag((x, y))));
+    ui.on_release(|| with_app(App::release));
+    ui.on_text_at(|x, y, _, _, _| {
+        let mut found = false;
+        with_app(|app| found = app.has_text_at((x, y)));
+        found
+    });
     ui.on_find_edited(|text| with_app(|app| app.find(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));
     ui.on_find_closed(|| with_app(App::end_search));
@@ -139,7 +159,13 @@ fn connect(ui: &MainWindow) {
         match (command, weak.upgrade()) {
             (Command::EnterPage, Some(ui)) => ui.invoke_edit_page(),
             (Command::Find, Some(ui)) if ui.get_has_document() => ui.invoke_open_find(),
-            (Command::Leave, Some(ui)) => ui.invoke_close_find(),
+            (Command::Leave, Some(ui)) => {
+                let mut done = false;
+                with_app(|app| done = app.leave(ui.get_find_focused()));
+                if !done {
+                    ui.invoke_close_find();
+                }
+            }
             (Command::ToggleSidebar, Some(ui)) => ui.invoke_toggle_sidebar(),
             (Command::FindNext | Command::FindPrevious, Some(ui))
                 if ui.get_has_document() && !ui.get_find_open() =>

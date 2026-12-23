@@ -5,7 +5,7 @@ use std::time::Duration;
 use blatt_view::{Point, Rect};
 use slint::{Model, Timer};
 
-use super::{App, with_app};
+use super::{App, select, with_app};
 use crate::Area;
 use crate::scroll::Bar;
 use crate::search::Search;
@@ -68,6 +68,17 @@ impl App {
         ui.set_share_x(x.size);
         ui.set_share_y(y.size);
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        if let Some(mouse) = &self.mouse
+            && let Some(point) = mouse.point(layout, viewport, self.view.scale)
+        {
+            self.selector.move_to(point);
+        }
+        self.selector.follow(&document.page_texts);
+        self.selection_changed = false;
+        let visible = select::range(&frame.pages);
+        self.marked
+            .update(self.selector.span(), visible.clone(), &document.page_texts);
+        ui.set_has_selection(self.selector.span().is_some());
         ui.set_page(page as i32 + 1);
         ui.set_page_label(document.labels.of(page).into());
         let scene = Scene {
@@ -76,7 +87,9 @@ impl App {
             scale: layout.scale(),
             origin,
         };
-        self.highlights.show(&ui, self.search.as_ref(), &scene);
+        self.highlights
+            .show_search(&ui, self.search.as_ref(), &scene);
+        self.highlights.show_selection(&ui, &self.marked, &scene);
         let status = self.search.as_ref().map(Search::status);
         ui.set_find_status(status.unwrap_or_default().into());
         ui.set_has_match(self.search.as_ref().is_some_and(|s| s.current().is_some()));
@@ -87,6 +100,7 @@ impl App {
         ui.set_fits_width(self.zoom == ZoomMode::FitWidth);
         ui.set_fits_page(self.zoom == ZoomMode::FitPage);
         self.show_sidebar(&ui);
+        self.want_texts(visible, frame.complete);
 
         if frame.complete && !std::mem::replace(&mut self.navigation_asked, true) {
             Timer::single_shot(NAVIGATION_DELAY, || with_app(App::read_navigation));

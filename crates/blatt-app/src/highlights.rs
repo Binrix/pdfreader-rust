@@ -1,5 +1,6 @@
-//! Shows the matches of a search on the visible pages.
+//! Shows the matches of a search and the selected text on the visible pages.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -8,6 +9,7 @@ use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
 use crate::rows::{self, Change};
 use crate::search::{Hit, Search};
+use crate::selection::MarkedPages;
 use crate::strips::{self, Marks, Scene, Strips};
 use crate::ui::Theme;
 use crate::{Area, MainWindow, MarkSet};
@@ -15,13 +17,15 @@ use crate::{Area, MainWindow, MarkSet};
 /// Highlights of one color.
 ///
 /// Most pages have an element for each of their highlights. The areas of these
-/// are relative to the page and never change, so scrolling and zooming only move
+/// are relative to the page and rarely change, so scrolling and zooming only move
 /// the few pages they belong to. Pages full of highlights get [`Strips`] instead, which
 /// look the same.
 struct Layer {
     strips: Strips,
-    /// Pages whose highlights are elements.
+    /// Pages whose highlights are elements, and the version of the highlights shown.
     pages: Vec<u32>,
+    versions: Vec<u64>,
+    areas: Vec<Rc<VecModel<Area>>>,
     area_model: Rc<VecModel<ModelRc<Area>>>,
     places: Rc<VecModel<Area>>,
 }
@@ -31,6 +35,8 @@ impl Layer {
         Self {
             strips: Strips::new(),
             pages: Vec::new(),
+            versions: Vec::new(),
+            areas: Vec::new(),
             area_model: Rc::default(),
             places: Rc::default(),
         }
@@ -49,6 +55,8 @@ impl Layer {
     fn clear(&mut self) {
         self.strips.clear();
         self.pages.clear();
+        self.versions.clear();
+        self.areas.clear();
         self.area_model.clear();
         self.places.clear();
     }
@@ -69,18 +77,26 @@ impl Layer {
         let keys: Vec<u32> = shown.iter().map(|p| p.index).collect();
         rows::sync(&mut self.pages, &keys, |change| match change {
             Change::Remove(row) => {
+                self.versions.remove(row);
+                self.areas.remove(row);
                 self.area_model.remove(row);
                 self.places.remove(row);
             }
-            Change::Insert(row, _) => {
+            Change::Insert(row, page) => {
                 // The place first: an element reads it as soon as its highlights exist.
                 self.places.insert(row, place(&shown[row], scene));
+                self.versions.insert(row, marks.version(page));
                 let model = Rc::new(VecModel::from(areas(&shown[row])));
+                self.areas.insert(row, Rc::clone(&model));
                 self.area_model.insert(row, model.into());
             }
         });
         for (row, page) in shown.iter().enumerate() {
             rows::update(&self.places, row, place(page, scene));
+            let version = marks.version(page.index);
+            if std::mem::replace(&mut self.versions[row], version) != version {
+                rows::replace(&self.areas[row], &areas(page));
+            }
         }
     }
 
@@ -106,6 +122,7 @@ pub struct Highlights {
     hits: Layer,
     current: Option<Hit>,
     current_hits: Rc<VecModel<Area>>,
+    selected: Layer,
 }
 
 impl Highlights {
@@ -116,14 +133,22 @@ impl Highlights {
             hits: Layer::new(),
             current: None,
             current_hits: Rc::default(),
+            selected: Layer::new(),
         };
         ui.set_hits(out.hits.set());
         ui.set_current_hits(out.current_hits.clone().into());
+        ui.set_selected(out.selected.set());
         out
     }
 
+    /// Highlights the selected text in `scene`.
+    pub fn show_selection(&mut self, ui: &MainWindow, marked: &MarkedPages, scene: &Scene) {
+        let color = ui.global::<Theme>().get_selection();
+        self.selected.show(scene, marked, color);
+    }
+
     /// Highlights the matches of `search` in `scene`.
-    pub fn show(&mut self, ui: &MainWindow, search: Option<&Search>, scene: &Scene) {
+    pub fn show_search(&mut self, ui: &MainWindow, search: Option<&Search>, scene: &Scene) {
         let id = search.map_or(0, |s| s.id);
         if id != self.search {
             self.search = id;
@@ -157,7 +182,7 @@ impl Highlights {
         }
     }
 
-    /// Returns whether strips and whether elements are shown.
+    /// Returns whether strips and whether elements are shown for the matches.
     #[cfg(feature = "pixel-check")]
     pub fn forms(&self) -> [bool; 2] {
         self.hits.forms()
@@ -169,6 +194,11 @@ impl Marks for Search {
 
     fn areas(&self, page: u32) -> &[blatt_text::Rect] {
         self.matches(page).map_or(&[], |m| m.rects())
+    }
+
+    fn version(&self, _: u32) -> u64 {
+        // The matches on a page arrive all at once and stay the same.
+        0
     }
 
     fn left_out(&self, page: u32) -> Range<usize> {
@@ -183,5 +213,38 @@ impl Marks for Search {
         current
             .filter(|_| areas.any(|r| strips::on_pixels(r, page).intersects(&strip)))
             .map_or(0, |hit| hit.index as u64 + 1)
+    }
+}
+
+impl Marks for MarkedPages {
+    // A line of text covers far more of the page than a match, and elements that large take
+    // longer to draw. Painting is faster from about 20 lines on a page at 100 % on.
+    const PIXELS_PER_MARK: f64 = 65_536.0;
+
+    fn areas(&self, page: u32) -> &[blatt_text::Rect] {
+        self.areas(page)
+    }
+
+    fn version(&self, page: u32) -> u64 {
+        self.version(page)
+    }
+
+    fn left_out(&self, _: u32) -> Range<usize> {
+        0..0
+    }
+
+    fn strip_version(&self, page: &PageSlot, strip: Rect) -> u64 {
+        // While the mouse drags, only the strip under it changes, so the areas count
+        // and not the version of the page.
+        let mut hasher = DefaultHasher::new();
+        for r in self.areas(page.index) {
+            let (top, bottom) = (f64::from(r.y0), f64::from(r.y1));
+            // A pixel more than enough, because the edges are rounded.
+            if bottom * page.scale_y + 1.0 >= strip.y && top * page.scale_y - 1.0 <= strip.bottom()
+            {
+                [r.x0, r.y0, r.x1, r.y1].map(f32::to_bits).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
     }
 }
