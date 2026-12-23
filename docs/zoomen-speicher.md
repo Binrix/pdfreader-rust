@@ -49,7 +49,7 @@ Deshalb wechselt nicht der Speicher, sondern der ganze Arbeiter-Thread des Dokum
 - Nach 30 Kacheln übernimmt ein neuer Arbeiter die nächste Kachel, die **nicht** sichtbar ist. Sie wärmt seinen Speicher auf, bevor wieder etwas Sichtbares kommt.
 - Der alte gibt seinen Speicher auf seinem eigenen Thread frei. Darauf wartet niemand.
 - Braucht ein Dokument nur sichtbare Kacheln, etwa eine einzelne Seite, wechselt der Arbeiter nach 120.
-- Das geöffnete Dokument teilen sich beide, es wird nicht neu gelesen.
+- Das geöffnete Dokument teilen sich beide, es wird nicht neu gelesen. Auch die Aufzeichnungen von [Bildseiten](bildseiten.md) überstehen den Wechsel.
 
 Alle 1.593 verglichenen Kacheln aus dem Corpus sind Pixel für Pixel gleich wie vorher, auch über Wechsel hinweg.
 
@@ -123,7 +123,7 @@ Derselbe Ablauf, Zoomschritte in eine neue Stufe, Median in ms:
 
 „–“: Der nächste Schritt kam, bevor alles scharf war.
 
-Bei Text gewinnt jeder Schritt. Bei der Zeitung und beim Scan bestimmt das Entpacken der Bilder die Zeit, daran ändert sich hier nichts (Paket 7). **Etwas langsamer** ist die Zeitung: in den ersten beiden Schritten regelmäßig um 16 bis 18 ms, in der schnellen Folge um 8 bis 9 ms. Beim Zoomen im Scrollen sind es 29 ms, dort schwankte aber auch die alte Fassung zwischen zwei Messreihen von 209 bis 241 ms. Rund die Hälfte des Verlusts in den ersten Schritten erklärt der Segment-Heap. Der Rest ist vermutlich die Lage des Codes in der Programmdatei: Zwei Builds mit praktisch gleichem Code lagen bei derselben Messung ohne Fenster bis zu 25 ms auseinander.
+Bei Text gewinnt jeder Schritt. Bei der Zeitung und beim Scan bestimmt das Entpacken der Bilder die Zeit, daran ändert sich hier nichts. Das hat erst [bildseiten.md](bildseiten.md) beschleunigt, die Werte für beide Dateien sind dort neuer. **Etwas langsamer** ist die Zeitung: in den ersten beiden Schritten regelmäßig um 16 bis 18 ms, in der schnellen Folge um 8 bis 9 ms. Beim Zoomen im Scrollen sind es 29 ms, dort schwankte aber auch die alte Fassung zwischen zwei Messreihen von 209 bis 241 ms. Rund die Hälfte des Verlusts in den ersten Schritten erklärt der Segment-Heap. Der Rest ist vermutlich die Lage des Codes in der Programmdatei: Zwei Builds mit praktisch gleichem Code lagen bei derselben Messung ohne Fenster bis zu 25 ms auseinander.
 
 ### Viele Zoomschritte
 
