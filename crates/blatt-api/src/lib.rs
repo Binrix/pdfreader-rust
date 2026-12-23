@@ -112,7 +112,7 @@ pub trait Host {
 
 /// An extension, either built in or loaded as a plugin.
 pub trait Extension: Send {
-    /// Returns the manifest. Must return the same manifest for the lifetime of the extension.
+    /// Returns the manifest. The host reads it once, before [`activate`](Self::activate).
     fn manifest(&self) -> &Manifest;
 
     /// Called once after installation.
