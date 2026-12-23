@@ -15,6 +15,9 @@ use crate::copy::{Copied, CopyError};
 use crate::edge_scroll::EdgeScroll;
 use crate::selection::Span;
 
+/// How long the view has to rest before the text in it is read ahead, so that pages
+/// that only pass by are not read.
+const REST: Duration = Duration::from_millis(100);
 /// How long copying may take before the user is told about it.
 const PATIENCE: Duration = Duration::from_millis(300);
 /// How long a notice stays, enough to read a sentence.
@@ -221,11 +224,22 @@ impl App {
         let Some(document) = &self.document else {
             return;
         };
+        let view = document.viewer.viewport();
+        if view != self.last_view {
+            self.last_view = view;
+            self.is_resting = false;
+            self.rest.start(TimerMode::SingleShot, REST, || {
+                with_app(|app| {
+                    app.is_resting = true;
+                    app.show();
+                });
+            });
+        }
         let span = self.selector.span();
         let is_selected = |page| span.is_some_and(|s| s.on_page(page).is_some());
         let is_needed = self.selector.is_held() || visible.clone().any(is_selected);
         let mut pages: Vec<u32> = self.selector.awaited().collect();
-        if is_needed || self.reads_ahead && is_sharp && !self.is_moving() {
+        if is_needed || self.reads_ahead && is_sharp && self.is_resting {
             pages.extend(visible.clone());
         }
         if is_needed && document.page_texts.has_room() {
@@ -254,8 +268,16 @@ impl App {
         let first = in_view.next().unwrap_or(0);
         let in_view = first..in_view.last().unwrap_or(first) + 1;
         let is_in_view = in_view.contains(&page);
-        document.page_texts.insert(page, text, in_view);
+        document.page_texts.insert(page, text, in_view.clone());
         document.page_reader.arrived(page);
+        #[cfg(feature = "bench")]
+        {
+            let mut in_view = in_view;
+            let is_complete = in_view.all(|page| document.page_texts.get(page).is_some());
+            if let Some(bench) = self.bench.as_mut().filter(|_| is_complete) {
+                bench.text_shown(true);
+            }
+        }
         self.text_version = self.text_version.wrapping_add(1);
         if let Some(ui) = self.ui.upgrade() {
             ui.set_text_version(self.text_version);

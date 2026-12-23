@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use blatt_render::Priority;
-use blatt_view::{Config, Point};
+use blatt_view::{Config, Point, Rect};
 use slint::{ComponentHandle, Timer, VecModel};
 
 use crate::backlog::{Backlog, PIXELS_PER_FRAME};
@@ -76,6 +76,10 @@ pub struct App {
     navigation_asked: bool,
     /// Whether the text of the pages in view is read before anybody selects it.
     reads_ahead: bool,
+    /// The view when it last moved, and whether it has rested since.
+    last_view: Rect,
+    is_resting: bool,
+    rest: Timer,
     /// Pages whose text has been asked for.
     wanted_texts: Vec<u32>,
     /// Counts the texts that have arrived.

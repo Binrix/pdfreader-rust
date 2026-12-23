@@ -4,7 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-use blatt_view::Point;
+use blatt_view::{Point, Rect};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
 
@@ -95,6 +95,9 @@ pub fn create(
         news: false,
         navigation_asked: false,
         reads_ahead: false,
+        last_view: Rect::default(),
+        is_resting: false,
+        rest: Timer::default(),
         wanted_texts: Vec::new(),
         text_version: 0,
         origin: Point::default(),
