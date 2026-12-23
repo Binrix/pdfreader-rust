@@ -11,7 +11,7 @@ use std::thread;
 
 use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
-use blatt_view::{Config, Job, JobQueue, Rect};
+use blatt_view::{Config, Job, JobQueue, Layout, Rect};
 
 use crate::labels::Labels;
 use crate::outline::Outline;
@@ -83,10 +83,7 @@ impl From<io::Error> for OpenError {
 /// `generation` tells which opening it belongs to; everything from an older
 /// one is outdated.
 pub enum Message {
-    Opened {
-        generation: u64,
-        document: Box<Opened>,
-    },
+    Opened(Box<Opened>),
     Failed {
         generation: u64,
         name: String,
@@ -109,11 +106,16 @@ pub enum Message {
         result: PageResult,
     },
     /// The document's text cannot be read at all.
-    Unsearchable { generation: u64, search: u64 },
+    Unsearchable {
+        generation: u64,
+        search: u64,
+    },
 }
 
 /// A document that is open and already rendering its first page.
 pub struct Opened {
+    /// Number of the opening, as in [`Message`].
+    pub generation: u64,
     pub name: String,
     pub viewer: Viewer,
     pub queue: RenderQueue,
@@ -122,6 +124,13 @@ pub struct Opened {
     /// `None` until it has been read.
     pub outline: Option<Outline>,
     pub labels: Labels,
+}
+
+impl Opened {
+    /// Returns where the pages are and which part of them is in view.
+    pub fn layout_and_viewport(&self) -> (&Layout, Rect) {
+        (self.viewer.layout(), self.viewer.viewport())
+    }
 }
 
 /// The job queue of one document; dropping it ends the document's render threads.
@@ -341,18 +350,16 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
-    let opened = Message::Opened {
+    let opened = Message::Opened(Box::new(Opened {
         generation,
-        document: Box::new(Opened {
-            name,
-            viewer,
-            queue: RenderQueue(Arc::clone(&queue)),
-            thumbs,
-            text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
-            outline: None,
-            labels: Labels::default(),
-        }),
-    };
+        name,
+        viewer,
+        queue: RenderQueue(Arc::clone(&queue)),
+        thumbs,
+        text: TextReader::new(Arc::clone(&data), generation, outbox.clone()),
+        outline: None,
+        labels: Labels::default(),
+    }));
     // Sent before any tile, so the UI knows the document when the first one arrives.
     if !outbox.send(opened) {
         return;
@@ -503,13 +510,10 @@ mod tests {
                 .recv_timeout(Duration::from_secs(20))
                 .expect("no message")
         };
-        let Message::Opened {
-            generation: 7,
-            document,
-        } = wait()
-        else {
+        let Message::Opened(document) = wait() else {
             panic!("the document comes first");
         };
+        assert_eq!(document.generation, 7);
         let Opened {
             mut viewer, queue, ..
         } = *document;

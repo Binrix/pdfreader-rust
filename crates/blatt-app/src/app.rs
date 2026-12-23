@@ -42,8 +42,7 @@ pub struct App {
     inbox: Inbox,
     /// Number of the latest opening; results of earlier ones are outdated.
     latest: u64,
-    /// The open document and the number of its opening.
-    document: Option<(u64, Opened)>,
+    document: Option<Opened>,
     /// Finished jobs of the open document.
     backlog: Backlog,
     zoom: ZoomMode,
@@ -172,11 +171,8 @@ impl App {
         let count = messages.len();
         for message in messages {
             match message {
-                Message::Opened {
-                    generation,
-                    document,
-                } if generation == self.latest => {
-                    self.opened(generation, *document);
+                Message::Opened(document) if document.generation == self.latest => {
+                    self.opened(*document);
                 }
                 Message::Failed {
                     generation,
@@ -238,7 +234,7 @@ impl App {
                         self.news = true;
                     }
                 }
-                Message::Opened { .. } | Message::Failed { .. } => {}
+                Message::Opened(_) | Message::Failed { .. } => {}
             }
         }
         #[cfg(feature = "bench")]
@@ -258,8 +254,7 @@ impl App {
     fn document_of(&mut self, generation: u64) -> Option<&mut Opened> {
         self.document
             .as_mut()
-            .filter(|(g, _)| *g == generation)
-            .map(|(_, document)| document)
+            .filter(|document| document.generation == generation)
     }
 
     /// Shows new search results, thumbnails and the outline.
@@ -276,7 +271,7 @@ impl App {
 
     /// Hands finished jobs to the viewer core, up to `budget` pixels of visible tiles.
     fn finish_jobs(&mut self, mut budget: u64) {
-        let Some((_, document)) = &mut self.document else {
+        let Some(document) = &mut self.document else {
             return;
         };
         let mut changed = false;
@@ -292,7 +287,7 @@ impl App {
         }
     }
 
-    fn opened(&mut self, generation: u64, document: Opened) {
+    fn opened(&mut self, document: Opened) {
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_document_name(document.name.as_str().into());
         ui.set_page_count(document.viewer.layout().pages().len() as i32);
@@ -305,7 +300,7 @@ impl App {
         self.set_search(None);
         self.search_from = None;
         self.navigation_asked = false;
-        if let Some(old) = self.document.replace((generation, document)) {
+        if let Some(old) = self.document.replace(document) {
             free(old);
         }
         self.show_labels();
@@ -315,7 +310,7 @@ impl App {
     }
 
     fn show_labels(&self) {
-        if let (Some(ui), Some((_, document))) = (self.ui.upgrade(), &self.document) {
+        if let (Some(ui), Some(document)) = (self.ui.upgrade(), &self.document) {
             ui.set_labelled(!document.labels.is_plain());
         }
     }
@@ -323,7 +318,7 @@ impl App {
     /// Reads outline and labels, and repeats the search if the search bar is still open.
     fn read_navigation(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if let Some((_, document)) = &self.document {
+        if let Some(document) = &self.document {
             document.text.read_navigation();
         }
         if ui.get_find_open() && self.search.is_none() {
@@ -388,7 +383,7 @@ impl App {
     /// Returns the viewer core of the open document.
     #[cfg(feature = "bench")]
     pub fn viewer(&self) -> Option<&Viewer> {
-        self.document.as_ref().map(|(_, d)| &d.viewer)
+        self.document.as_ref().map(|d| &d.viewer)
     }
 
     /// Asks for a frame even if nothing has changed.

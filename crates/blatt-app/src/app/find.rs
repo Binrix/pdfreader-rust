@@ -13,7 +13,7 @@ impl App {
             return self.end_search();
         };
         let anchor = self.search_anchor();
-        let Some((_, document)) = &mut self.document else {
+        let Some(document) = &mut self.document else {
             return;
         };
         let id = document.text.search(query, anchor.page);
@@ -30,10 +30,10 @@ impl App {
         {
             return anchor;
         }
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return Anchor::default();
         };
-        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let (layout, viewport) = document.layout_and_viewport();
         let top = layout.to_page(Point::new(viewport.x, viewport.y));
         let page = top.map_or(0, |p| p.page);
         // Nothing of the page may be left in view.
@@ -63,7 +63,7 @@ impl App {
     }
 
     pub(super) fn end_search(&mut self) {
-        if let Some((_, document)) = &self.document {
+        if let Some(document) = &self.document {
             document.text.stop_search();
         }
         self.set_search(None);
@@ -78,7 +78,7 @@ impl App {
 
     /// Scrolls to the current match unless it is in view.
     pub(super) fn reveal_match(&mut self) {
-        let (Some((_, document)), Some(search)) = (&self.document, &self.search) else {
+        let (Some(document), Some(search)) = (&self.document, &self.search) else {
             return;
         };
         self.search_from = Some(search.next_anchor());
@@ -91,10 +91,8 @@ impl App {
                 f64::from(area.width()),
                 f64::from(area.height()),
             );
-            let viewer = &document.viewer;
-            let moved = self
-                .scroller
-                .reveal(viewer.layout(), viewer.viewport(), hit.page, area);
+            let (layout, viewport) = document.layout_and_viewport();
+            let moved = self.scroller.reveal(layout, viewport, hit.page, area);
             self.move_to(moved);
         } else {
             self.show();

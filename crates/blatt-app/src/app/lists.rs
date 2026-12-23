@@ -14,8 +14,8 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut Sidebar, sidebar::Contents) -> T,
     ) -> Option<T> {
-        let (_, document) = self.document.as_mut()?;
-        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let document = self.document.as_mut()?;
+        let (layout, viewport) = document.layout_and_viewport();
         let contents = sidebar::Contents {
             outline: document.outline.as_ref(),
             page: self.scroller.current_page(layout, viewport).unwrap_or(0),
@@ -31,7 +31,7 @@ impl App {
             self.sidebar.pin(None);
         }
         let jobs = self.with_sidebar(|sidebar, contents| sidebar.show(ui, contents));
-        if let (Some(jobs), Some((_, document))) = (jobs, &self.document) {
+        if let (Some(jobs), Some(document)) = (jobs, &self.document) {
             document.queue.replace_spare(jobs);
         }
     }
@@ -50,17 +50,18 @@ impl App {
     }
 
     pub(super) fn list_key(&mut self, key: ListKey) {
-        let Some((_, document)) = &mut self.document else {
+        let Some(document) = &mut self.document else {
             return;
         };
-        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let (layout, viewport) = document.layout_and_viewport();
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        let pages = layout.pages().len() as u32;
         let goal = self.sidebar.key(
             key,
             document.outline.as_mut(),
             &document.thumbs,
             page,
-            layout.pages().len() as u32,
+            pages,
         );
         match goal {
             Some(Goal::Page(page)) => self.go_to_page(page),
@@ -70,7 +71,7 @@ impl App {
     }
 
     pub(super) fn toggle_entry(&mut self, entry: u32) {
-        if let Some((_, document)) = &mut self.document
+        if let Some(document) = &mut self.document
             && let Some(outline) = &mut document.outline
         {
             self.sidebar.toggle(entry, outline);
@@ -80,7 +81,7 @@ impl App {
 
     /// Goes where an entry of the outline leads; one that leads nowhere opens or closes.
     pub(super) fn go_to_entry(&mut self, entry: u32) {
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
         let place = document
@@ -91,10 +92,10 @@ impl App {
         let Some(place) = place else {
             return self.toggle_entry(entry);
         };
-        let viewer = &document.viewer;
-        let moved =
-            self.scroller
-                .go_to_place(viewer.layout(), viewer.viewport(), place.page, place.at);
+        let (layout, viewport) = document.layout_and_viewport();
+        let moved = self
+            .scroller
+            .go_to_place(layout, viewport, place.page, place.at);
         self.sidebar.pin(Some(entry));
         self.search_from = None;
         self.move_to(moved);

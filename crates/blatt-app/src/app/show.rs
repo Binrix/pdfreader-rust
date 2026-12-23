@@ -23,7 +23,7 @@ impl App {
     /// Brings the window in line with the viewer core.
     pub(super) fn show(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let Some((_, document)) = &mut self.document else {
+        let Some(document) = &mut self.document else {
             return;
         };
         let viewer = &mut document.viewer;

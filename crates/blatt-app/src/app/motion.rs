@@ -31,11 +31,11 @@ impl App {
         if command == Command::Open {
             return self.choose_file();
         }
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
-        let viewer = &document.viewer;
-        let (layout, viewport) = (viewer.layout(), viewer.viewport());
+        let zoom = document.viewer.zoom();
+        let (layout, viewport) = document.layout_and_viewport();
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
         let paged = self.zoom == ZoomMode::FitPage && scroll::page_fits(layout, viewport, page);
         let line = LINE * f64::from(self.view.scale);
@@ -49,8 +49,8 @@ impl App {
             | Command::ToggleSidebar => {}
             Command::FindNext => self.find_step(1),
             Command::FindPrevious => self.find_step(-1),
-            Command::ZoomIn => self.set_zoom(zoom::step(viewer.zoom(), 1), None),
-            Command::ZoomOut => self.set_zoom(zoom::step(viewer.zoom(), -1), None),
+            Command::ZoomIn => self.set_zoom(zoom::step(zoom, 1), None),
+            Command::ZoomOut => self.set_zoom(zoom::step(zoom, -1), None),
             Command::ActualSize => self.set_zoom(ZoomMode::Percent(100), None),
             Command::FitWidth => self.set_zoom(ZoomMode::FitWidth, None),
             Command::FitPage => self.set_zoom(ZoomMode::FitPage, None),
@@ -71,7 +71,7 @@ impl App {
 
     /// Goes to the page whose label or number the user typed; anything else changes nothing.
     pub fn go_to(&mut self, text: &str) {
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
         let count = document.viewer.layout().pages().len() as u32;
@@ -81,16 +81,14 @@ impl App {
     }
 
     pub(super) fn go_to_page(&mut self, page: u32) {
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
-        let viewer = &document.viewer;
-        if page as usize >= viewer.layout().pages().len() {
+        let (layout, viewport) = document.layout_and_viewport();
+        if page as usize >= layout.pages().len() {
             return;
         }
-        let moved = self
-            .scroller
-            .go_to_page(viewer.layout(), viewer.viewport(), page);
+        let moved = self.scroller.go_to_page(layout, viewport, page);
         self.sidebar.pin(None);
         self.search_from = None;
         self.move_to(moved);
@@ -101,7 +99,7 @@ impl App {
         if ctrl {
             let steps = self.wheel_zoom.add(delta.1);
             if steps != 0
-                && let Some((_, document)) = &self.document
+                && let Some(document) = &self.document
             {
                 let mode = zoom::step(document.viewer.zoom(), steps);
                 let anchor = Point::new(f64::from(at.0 * scale), f64::from(at.1 * scale));
@@ -121,21 +119,19 @@ impl App {
 
     /// Scrolls by a distance in device pixels.
     pub fn scroll_by(&mut self, dx: f64, dy: f64, smooth: bool) {
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
-        let viewer = &document.viewer;
-        let moved = self
-            .scroller
-            .scroll_by(viewer.layout(), viewer.viewport(), dx, dy, smooth);
+        let (layout, viewport) = document.layout_and_viewport();
+        let moved = self.scroller.scroll_by(layout, viewport, dx, dy, smooth);
         self.move_to(moved);
     }
 
     pub(super) fn scroll_bar(&mut self, x: Option<f32>, y: Option<f32>) {
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
-        let (layout, viewport) = (document.viewer.layout(), document.viewer.viewport());
+        let (layout, viewport) = document.layout_and_viewport();
         let to = Point::new(
             x.map_or(viewport.x, |p| {
                 Bar::offset(p, viewport.width, layout.width())
@@ -151,7 +147,7 @@ impl App {
     /// Follows up on a call to the scroller: shows the new viewport or starts the animation.
     pub(super) fn move_to(&mut self, viewport: Option<Rect>) {
         if let Some(viewport) = viewport
-            && let Some((_, document)) = &mut self.document
+            && let Some(document) = &mut self.document
         {
             let plan = document.viewer.set_viewport(viewport);
             document.queue.replace(plan.jobs);
@@ -180,7 +176,7 @@ impl App {
     }
 
     pub(super) fn step(&mut self) {
-        let Some((_, document)) = &self.document else {
+        let Some(document) = &self.document else {
             return;
         };
         let now = Instant::now();
@@ -196,7 +192,7 @@ impl App {
         self.zoom = mode;
         self.settings.zoom = mode;
         self.scroller.stop();
-        let Some((_, document)) = &mut self.document else {
+        let Some(document) = &mut self.document else {
             return;
         };
         let viewer = &mut document.viewer;
@@ -255,7 +251,7 @@ impl App {
 
     /// Gives the document the current size of the view.
     pub(super) fn fit_view(&mut self) {
-        let Some((_, document)) = &mut self.document else {
+        let Some(document) = &mut self.document else {
             return;
         };
         let viewer = &mut document.viewer;

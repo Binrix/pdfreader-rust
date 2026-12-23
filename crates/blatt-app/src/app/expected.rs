@@ -13,7 +13,7 @@ impl App {
         const SCROLL_BAR: f64 = 14.0;
 
         let ui = self.ui.upgrade()?;
-        let (_, document) = self.document.as_mut()?;
+        let document = self.document.as_mut()?;
         let rgb = |c: slint::Color| [c.red(), c.green(), c.blue()];
         let theme = ui.global::<crate::ui::Theme>();
         let size = ui.window().size();
