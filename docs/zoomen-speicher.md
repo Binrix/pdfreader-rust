@@ -18,7 +18,7 @@ Kurzfassung: Beim Zoomen und Scrollen fallen praktisch keine Bilder mehr aus (Me
 
 Fehlt eine scharfe Kachel, geht der Kern die alten Zoomstufen von der besten zur schlechtesten durch und hört nach der ersten auf, die die Lücke allein füllt. Vorher nahm er alle. Unter der besten waren sie unsichtbar, wurden aber hochgeladen und durften nicht verdrängt werden. Nach vielen Zoomschritten waren das über 1.000 Texturen in einem Bild.
 
-**Keine neuen Löcher:** Im Versuch der Bewertung galt eine Lücke schon als gefüllt, wenn bis zu Breite plus Höhe an Quadratpixeln fehlten. Damit wären kleine weiße Löcher möglich gewesen; ein Test stellt so einen Fall nach. Jetzt darf nur am rechten und unteren Seitenrand weniger als ein Pixel fehlen, weil Seitengrößen je Stufe aufgerundet werden. Die Oberfläche rundet Ersatzkacheln dort ohnehin nach außen. Ein Zufallstest vergleicht 400 Ansichten Pixel für Pixel mit „alle Stufen zeichnen“ und findet keinen Unterschied.
+**Keine neuen Löcher:** Im Versuch der Bewertung galt eine Lücke schon als gefüllt, wenn bis zu Breite plus Höhe an Quadratpixeln fehlten. Damit wären kleine weiße Löcher möglich gewesen; ein Test stellt so einen Fall nach. Jetzt darf nichts fehlen. Die Ausnahme von weniger als einem Pixel am rechten und unteren Seitenrand, die es hier zuerst gab, ist mit dem [Strecken der Seiten](seitenrand.md) entfallen. Ein Zufallstest vergleicht 400 Ansichten Pixel für Pixel mit „alle Stufen zeichnen“ und findet keinen Unterschied.
 
 ## Hochlade-Grenze
 
