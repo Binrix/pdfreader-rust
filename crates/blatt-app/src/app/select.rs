@@ -248,12 +248,11 @@ impl App {
             pages.extend(visible.start.checked_sub(1));
         }
         pages.retain(|&page| document.page_texts.get(page).is_none());
-        #[cfg(feature = "bench")]
-        if let Some(bench) = &mut self.bench {
-            let has_text = |page| document.page_texts.get(page).is_some();
-            bench.text_shown(!is_sharp || visible.clone().all(has_text));
-        }
         if pages != self.wanted_texts {
+            #[cfg(feature = "bench")]
+            if let Some(bench) = self.bench.as_mut().filter(|_| !pages.is_empty()) {
+                bench.text_wanted();
+            }
             document.page_reader.want(&pages);
             self.wanted_texts = pages;
         }
@@ -268,15 +267,11 @@ impl App {
         let first = in_view.next().unwrap_or(0);
         let in_view = first..in_view.last().unwrap_or(first) + 1;
         let is_in_view = in_view.contains(&page);
-        document.page_texts.insert(page, text, in_view.clone());
+        document.page_texts.insert(page, text, in_view);
         document.page_reader.arrived(page);
         #[cfg(feature = "bench")]
-        {
-            let mut in_view = in_view;
-            let is_complete = in_view.all(|page| document.page_texts.get(page).is_some());
-            if let Some(bench) = self.bench.as_mut().filter(|_| is_complete) {
-                bench.text_shown(true);
-            }
+        if let Some(bench) = &mut self.bench {
+            bench.text_arrived();
         }
         self.text_version = self.text_version.wrapping_add(1);
         if let Some(ui) = self.ui.upgrade() {

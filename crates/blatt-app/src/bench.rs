@@ -96,7 +96,7 @@ enum Act {
     FindStep(i32),
     /// Goes to the middle of the document.
     Middle,
-    /// Waits until the text of the pages in view is there and reports how long that took.
+    /// Waits for the text that has been asked for and reports how long each time took.
     TextReady,
     /// Drags the mouse between two places, in shares of the size of the view.
     Drag {
@@ -188,9 +188,9 @@ pub struct Bench {
     /// Start of the search and the time until its first match.
     search: Option<(Instant, Option<f64>)>,
     search_finished: bool,
-    /// When the pages came into view whose text is awaited.
-    unread_since: Option<Instant>,
-    /// How long it took each time until their text was there, in milliseconds.
+    /// When the text was asked for that has not arrived yet.
+    text_since: Option<Instant>,
+    /// How long it took each time from asking for text until a page of it was there, in milliseconds.
     text_delays: Vec<f64>,
     copy_finished: bool,
     /// Private memory before the copy, in megabytes.
@@ -368,6 +368,7 @@ fn select_script() -> VecDeque<Act> {
     script.extend([
         Act::Zoom("with a selection", ZOOMS[0]),
         Act::Wait(0.3),
+        Act::TextReady,
         Act::Phase("copy everything"),
         Act::Copy,
         Act::Wait(0.3),
@@ -502,7 +503,7 @@ impl Bench {
             notches: 0,
             search: None,
             search_finished: false,
-            unread_since: None,
+            text_since: None,
             text_delays: Vec::new(),
             copy_finished: false,
             memory_before: 0,
@@ -606,11 +607,14 @@ impl Bench {
         }
     }
 
-    /// Notes whether the text of every page in view is there.
-    pub fn text_shown(&mut self, is_there: bool) {
-        if !is_there {
-            self.unread_since.get_or_insert_with(Instant::now);
-        } else if let Some(since) = self.unread_since.take() {
+    /// Notes that the text of a page has been asked for.
+    pub fn text_wanted(&mut self) {
+        self.text_since.get_or_insert_with(Instant::now);
+    }
+
+    /// Notes that the text of a page is there.
+    pub fn text_arrived(&mut self) {
+        if let Some(since) = self.text_since.take() {
             self.text_delays
                 .push(since.elapsed().as_secs_f64() * 1000.0);
         }
@@ -709,12 +713,12 @@ impl Bench {
                 }
                 Act::FindStep(by) => Some(Order::FindStep(by)),
                 Act::Middle => Some(Order::Middle),
-                Act::TextReady if self.unread_since.is_some() => return Order::Nothing,
+                Act::TextReady if self.text_since.is_some() => return Order::Nothing,
                 Act::TextReady => {
                     let delays = Spread::of(std::mem::take(&mut self.text_delays).into_iter());
                     if !delays.0.is_empty() {
                         println!(
-                            "TEXT in view {} times after p50 {:.0} | max {:.0} ms",
+                            "TEXT {} times after p50 {:.1} | max {:.1} ms",
                             delays.0.len(),
                             delays.at(0.5),
                             delays.at(1.0)
