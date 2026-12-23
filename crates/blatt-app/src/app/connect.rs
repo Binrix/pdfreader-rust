@@ -105,7 +105,7 @@ pub fn create(
         animation: Timer::default(),
         last_step: Instant::now(),
         frames_announced,
-        choosing_file: false,
+        open_dialog: None,
         #[cfg(feature = "bench")]
         bench: None,
         #[cfg(feature = "pixel-check")]

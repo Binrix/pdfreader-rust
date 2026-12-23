@@ -25,6 +25,7 @@ use crate::backlog::{Backlog, PIXELS_PER_FRAME};
 use crate::copy::Copier;
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
 use crate::highlights::Highlights;
+use crate::open_dialog::{self, OpenDialog};
 #[cfg(feature = "bench")]
 use crate::pixels::Viewer;
 use crate::scroll::Scroller;
@@ -91,7 +92,8 @@ pub struct App {
     last_step: Instant,
     /// Whether the renderer announces its frames; without OpenGL it does not.
     frames_announced: bool,
-    choosing_file: bool,
+    /// The dialog that has asked for a file last.
+    open_dialog: Option<OpenDialog>,
     #[cfg(feature = "bench")]
     pub bench: Option<crate::bench::Bench>,
     #[cfg(feature = "pixel-check")]
@@ -159,29 +161,19 @@ impl App {
 
     fn choose_file(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.choosing_file {
+        if self.open_dialog.as_ref().is_some_and(OpenDialog::is_open) {
             return;
         }
-        self.choosing_file = true;
-        let dialog = rfd::AsyncFileDialog::new()
-            .set_parent(&ui.window().window_handle())
-            .set_title("Open PDF")
-            .add_filter("PDF documents", &["pdf"])
-            .add_filter("All files", &["*"])
-            .pick_file();
-        // The dialog runs on a thread of its own, so the window behind it stays alive.
-        let waiting = slint::spawn_local(async {
-            let file = dialog.await;
-            with_app(|app| {
-                app.choosing_file = false;
-                if let Some(file) = file {
-                    app.open(file.path().to_owned());
-                }
-            });
-        });
-        if waiting.is_err() {
-            self.choosing_file = false;
+        match open_dialog::show(ui.window()) {
+            Ok(dialog) => self.open_dialog = Some(dialog),
+            Err(e) => self.show_error("Cannot ask for a file", &e.to_string()),
         }
+    }
+
+    /// Opens the file that the user has chosen in the dialog.
+    pub fn chosen(&mut self, path: PathBuf) {
+        self.open_dialog = None;
+        self.open(path);
     }
 
     /// Takes in what the background threads have finished.

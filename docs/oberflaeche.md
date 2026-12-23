@@ -64,12 +64,27 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 | Crate | Grund | Geprüft |
 | --- | --- | --- |
 | `slint`, `slint-build` 1.19.1 | Oberfläche | nur FemtoVG und Software-Renderer; keine Skia-Bindings im Abhängigkeitsbaum |
-| `rfd` 0.18.0 | nativer Dateidialog; eigener COM-Code scheidet wegen `unsafe_code = deny` aus | MIT; nutzt unter Windows nur Crates, die Slint schon mitbringt |
+| `rfd` 0.18.0 | Meldungen des Systems, außerhalb von Windows auch der Dateidialog | MIT; nutzt unter Windows nur Crates, die Slint schon mitbringt |
+| `windows`, `windows-core` 0.62.2 | Dateidialog unter Windows, siehe [unten](#dateidialog) | MIT/Apache; dieselben Versionen, die Slint schon mitbringt |
 | `memory-stats` 1.2.0 | Speichermessung | nur mit Feature `bench` |
 
 `tiny-skia` im Baum ist eine reine Rust-Bibliothek und kam mit Slints SVG-Unterstützung; mit Skia hat sie nur den Namen gemeinsam. Die Versionen von hayro und vello_cpu sind gleich geblieben. `blatt-app` braucht wegen Slint Rust 1.95, die übrigen Crates bleiben bei 1.92.
 
 Slint 1.19 meldet unter Windows keine abgelegten Dateien. Das übernimmt winit über das Feature `unstable-winit-030`, das von Semver ausgenommen ist. Deshalb ist die Slint-Version exakt festgelegt.
+
+## Dateidialog
+
+Auf dem Entwicklungsrechner verschwindet der Windows-Dialog nach „Öffnen“ oder „Abbrechen“ sofort, kehrt aber erst nach 5,1 Sekunden zum Programm zurück. Das trifft jedes Programm, auch den Dialog von .NET in PowerShell. In den Dialog klinken sich dort Google Drive und Dropbox ein; ob eines davon der Grund ist, ist nicht nachgewiesen. `rfd` wartet auf die Rückkehr, deshalb erschien ein so geöffnetes Dokument erst nach 5,2 Sekunden.
+
+`blatt-dialog` lässt sich die Datei stattdessen schon beim Klick auf „Öffnen“ melden (`IFileDialogEvents::OnFileOk`). Den Rest wartet ein eigener Thread ab, und nach „Abbrechen“ lässt sich gleich ein neuer Dialog öffnen. Ein Dokument steht so 48 bis 77 ms nach dem Klick im Fenster (drei Dateien, Release-Build). Dafür ist `unsafe` nötig, das im übrigen Workspace verboten bleibt.
+
+Zwei Tests bedienen einen echten Dialog und laufen deshalb nur auf Anforderung:
+
+```powershell
+cargo test -p blatt-dialog -- --ignored
+```
+
+Außerhalb von Windows zeigt weiterhin `rfd` den Dialog. Dieser Weg wurde hier nur übersetzt, nicht ausprobiert.
 
 ## Messwerte
 

@@ -25,6 +25,7 @@ mod highlights;
 mod keys;
 mod labels;
 mod list;
+mod open_dialog;
 mod outline;
 mod page_texts;
 mod pixels;
