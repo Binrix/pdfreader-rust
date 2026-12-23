@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
-    COARSE_MAX_EDGE, Config, Frame, Job, JobQueue, Outcome, Plan, Point, Rect, Viewer, run_worker,
+    COARSE_MAX_EDGE, Config, Drawable, Frame, Job, JobQueue, Outcome, Plan, Point, Rect, Viewer,
+    run_worker,
 };
 
 const PAGE: Size = Size {
@@ -447,7 +448,7 @@ fn a_small_hole_in_the_best_level_is_noticed() {
 
 #[test]
 fn stand_ins_reach_the_edge_of_pages_whose_size_was_rounded_up() {
-    // 100.3 x 140.7 pixels become 101 x 141 at zoom 1, and at zoom 2 the page ends at 100.5.
+    // 100.3 x 140.7 pixels become 101 x 141 at zoom 1, but 201 x 282 at zoom 2.
     let page = Size {
         width: 100.3,
         height: 140.7,
@@ -456,8 +457,16 @@ fn stand_ins_reach_the_edge_of_pages_whose_size_was_rounded_up() {
     let everything = Rect::new(0.0, 0.0, 400.0, 500.0);
     let mut e = zoomed_from(vec![page], &[(0.5, everything), (2.0, everything)], vp);
     let frame = e.viewer.frame();
-    assert_eq!(levels(&frame), [2.0], "the missing half pixel is no gap");
-    assert!(tile_area(&frame, vp, None) < page_area(&frame, vp));
+    assert_eq!(levels(&frame), [2.0]);
+    let open = page_area(&frame, vp) - tile_area(&frame, vp, None);
+    assert!(open.abs() < 1e-6, "{open} square pixels");
+    // The last pixels of the old tiles end up in the last pixels of the page.
+    let last = |d: &&Drawable<Vec<u8>>| (d.tile.x + d.tile.width, d.tile.y + d.tile.height);
+    let corner = frame.tiles.iter().max_by_key(last).unwrap();
+    assert_eq!(last(&corner), (201, 282));
+    let page = frame.pages[0].rect;
+    assert!((corner.dst.right() - page.right()).abs() < 1e-9);
+    assert!((corner.dst.bottom() - page.bottom()).abs() < 1e-9);
     assert_no_holes(&frame, vp);
 }
 

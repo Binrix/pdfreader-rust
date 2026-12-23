@@ -111,13 +111,16 @@ fn fill<P>(
     let Some((first, _)) = level.first() else {
         return false;
     };
-    let f = cur / f64::from(first.scale());
+    // Not the ratio of the scales: at each of them the page is stretched to whole pixels.
+    let grid = TileGrid::with_edge(slot.size, first.scale(), first.edge);
+    let fx = slot.rect.width / f64::from(grid.width_px);
+    let fy = slot.rect.height / f64::from(grid.height_px);
     let place = |x: u32, y: u32, width: u32, height: u32| {
         Rect::new(
-            slot.rect.x + f64::from(x) * f,
-            slot.rect.y + f64::from(y) * f,
-            f64::from(width) * f,
-            f64::from(height) * f,
+            slot.rect.x + f64::from(x) * fx,
+            slot.rect.y + f64::from(y) * fy,
+            f64::from(width) * fx,
+            f64::from(height) * fy,
         )
     };
     let rank = quality(f64::from(first.scale()), cur);
@@ -144,10 +147,10 @@ fn fill<P>(
             covered += dst.width * dst.height;
             if draw {
                 let src = Rect::new(
-                    (dst.x - full.x) / f,
-                    (dst.y - full.y) / f,
-                    dst.width / f,
-                    dst.height / f,
+                    (dst.x - full.x) / fx,
+                    (dst.y - full.y) / fy,
+                    dst.width / fx,
+                    dst.height / fy,
                 );
                 let drawable = Drawable {
                     tile: Arc::clone(t),
@@ -162,16 +165,7 @@ fn fill<P>(
             out.in_use.insert(**key);
         }
     }
-    // Page sizes round up to whole pixels at every scale, so the page can end up to a
-    // pixel earlier in this level. Anything else that is missing is a hole.
-    let grid = TileGrid::with_edge(slot.size, first.scale(), first.edge);
-    let page = place(0, 0, grid.width_px, grid.height_px);
-    let reaches = |end: f64, page_end: f64| end - page_end < 1.0;
-    reaches(clip.right(), page.right())
-        && reaches(clip.bottom(), page.bottom())
-        && page
-            .intersection(&clip)
-            .is_some_and(|needed| covered > needed.width * needed.height - ROUNDING)
+    covered > clip.width * clip.height - ROUNDING
 }
 
 #[cfg(test)]
@@ -273,13 +267,15 @@ mod tests {
             let drawn = pixels(cover.drawables.iter().map(|(_, d)| d.dst), clip);
             let mut every_level = Vec::new();
             for (key, tiles) in cache.iter() {
-                let f = f64::from(cur) / f64::from(key.scale());
+                let grid = TileGrid::with_edge(size, key.scale(), EDGE);
+                let fx = page.width / f64::from(grid.width_px);
+                let fy = page.height / f64::from(grid.height_px);
                 every_level.extend(tiles.iter().filter_map(|t| {
                     Rect::new(
-                        page.x + f64::from(t.x) * f,
-                        page.y + f64::from(t.y) * f,
-                        f64::from(t.width) * f,
-                        f64::from(t.height) * f,
+                        page.x + f64::from(t.x) * fx,
+                        page.y + f64::from(t.y) * fy,
+                        f64::from(t.width) * fx,
+                        f64::from(t.height) * fy,
                     )
                     .intersection(&clip)
                 }));

@@ -12,6 +12,10 @@ pub struct PageSlot {
     pub size: Size,
     /// Page area in document device pixels; always whole pixels.
     pub rect: Rect,
+    /// Device pixels per point across the page, see [`TileGrid::scale_x`].
+    pub scale_x: f64,
+    /// Device pixels per point down the page, see [`TileGrid::scale_y`].
+    pub scale_y: f64,
 }
 
 /// A position on a page in PDF points, relative to its top-left corner.
@@ -43,27 +47,24 @@ impl Layout {
     pub fn new(sizes: &[Size], scale: f32, gap: f64) -> Self {
         // Whole-pixel positions keep tiles aligned 1:1 with device pixels.
         let gap = gap.max(0.0).round();
-        let dims: Vec<(f64, f64)> = sizes
-            .iter()
-            .map(|&s| {
-                let g = TileGrid::new(s, scale);
-                (f64::from(g.width_px), f64::from(g.height_px))
-            })
-            .collect();
-        let widest = dims.iter().map(|d| d.0).fold(0.0, f64::max);
+        let grids: Vec<TileGrid> = sizes.iter().map(|&s| TileGrid::new(s, scale)).collect();
+        let widest = f64::from(grids.iter().map(|g| g.width_px).max().unwrap_or(0));
         let width = widest + 2.0 * gap;
         let mut y = gap;
         let pages = sizes
             .iter()
-            .zip(&dims)
+            .zip(&grids)
             .enumerate()
-            .map(|(i, (&size, &(w, h)))| {
+            .map(|(i, (&size, grid))| {
+                let (w, h) = (f64::from(grid.width_px), f64::from(grid.height_px));
                 let rect = Rect::new(((width - w) / 2.0).floor(), y, w, h);
                 y += h + gap;
                 PageSlot {
                     index: i as u32,
                     size,
                     rect,
+                    scale_x: grid.scale_x,
+                    scale_y: grid.scale_y,
                 }
             })
             .collect();
@@ -76,6 +77,9 @@ impl Layout {
     }
 
     /// Returns the scale in device pixels per PDF point.
+    ///
+    /// Pages are stretched to whole pixels. Use [`PageSlot::scale_x`] and
+    /// [`PageSlot::scale_y`] to convert positions on them.
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -119,19 +123,20 @@ impl Layout {
             .partition_point(|s| s.rect.y <= p.y)
             .saturating_sub(1);
         let slot = self.pages.get(i)?;
-        let s = f64::from(self.scale);
         Some(PagePoint {
             page: slot.index,
-            x: (p.x - slot.rect.x) / s,
-            y: (p.y - slot.rect.y) / s,
+            x: (p.x - slot.rect.x) / slot.scale_x,
+            y: (p.y - slot.rect.y) / slot.scale_y,
         })
     }
 
     /// Converts a page position back to document device pixels.
     pub fn from_page(&self, p: PagePoint) -> Option<Point> {
         let slot = self.page(p.page)?;
-        let s = f64::from(self.scale);
-        Some(Point::new(slot.rect.x + p.x * s, slot.rect.y + p.y * s))
+        Some(Point::new(
+            slot.rect.x + p.x * slot.scale_x,
+            slot.rect.y + p.y * slot.scale_y,
+        ))
     }
 
     /// Moves `viewport` so it stays inside the document.
@@ -208,6 +213,25 @@ mod tests {
         let b = Layout::new(&[A4; 3], 2.0, 20.0);
         let q = b.from_page(p).unwrap();
         assert_eq!(b.to_page(q), Some(p));
+    }
+
+    #[test]
+    fn corners_of_a_page_stay_its_corners_at_every_scale() {
+        let size = Size {
+            width: 595.276,
+            height: 841.89,
+        };
+        for scale in [0.3, 1.0, 1.6666667, 2.93] {
+            let l = Layout::new(&[size; 2], scale, 10.0);
+            let page = l.pages()[1].rect;
+            let end = PagePoint {
+                page: 1,
+                x: f64::from(size.width),
+                y: f64::from(size.height),
+            };
+            let p = l.from_page(end).unwrap();
+            assert!((p.x - page.right()).abs() < 1e-9 && (p.y - page.bottom()).abs() < 1e-9);
+        }
     }
 
     #[test]

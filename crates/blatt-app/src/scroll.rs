@@ -100,10 +100,9 @@ impl Scroller {
         let origin = page_origin(layout, viewport, page)?;
         let slot = layout.page(page)?;
         let (x, y) = at.map_or((0.0, 0.0), |(x, y)| (f64::from(x), f64::from(y)));
-        let scale = f64::from(layout.scale());
         // Destinations can lie outside the page; its edges are as close as it gets.
-        let across = (x * scale).clamp(0.0, slot.rect.width);
-        let down = (y * scale).clamp(0.0, slot.rect.height);
+        let across = (x * slot.scale_x).clamp(0.0, slot.rect.width);
+        let down = (y * slot.scale_y).clamp(0.0, slot.rect.height);
         let to = Point::new(
             if slot.rect.width > viewport.width {
                 origin.x + across
@@ -116,7 +115,7 @@ impl Scroller {
         self.pinned = Some(PagePoint {
             page,
             x,
-            y: y + viewport.height * ABOVE_MATCH / scale,
+            y: y + viewport.height * ABOVE_MATCH / slot.scale_y,
         });
         moved
     }
@@ -217,11 +216,11 @@ impl Scroller {
         if let Some(place) = self.pinned.filter(|p| p.page == page) {
             return Some(place);
         }
-        let top = layout.page(page)?.rect.y;
+        let slot = layout.page(page)?;
         Some(PagePoint {
             page,
             x: 0.0,
-            y: (probe(layout, viewport) - top) / f64::from(layout.scale()),
+            y: (probe(layout, viewport) - slot.rect.y) / slot.scale_y,
         })
     }
 }

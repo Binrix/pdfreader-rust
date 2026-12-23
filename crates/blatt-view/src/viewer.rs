@@ -124,8 +124,8 @@ pub struct Drawable<P> {
     pub src: Rect,
     /// Target area in document device pixels.
     ///
-    /// A stand-in can end less than a pixel before the right or lower edge of
-    /// its page; round it outwards.
+    /// The borders between stand-ins rarely lie on whole pixels; round them
+    /// outwards, or gaps as fine as a hair stay open.
     pub dst: Rect,
     /// `false` for a stand-in from another scale, which the GUI may filter smoothly.
     pub sharp: bool,
