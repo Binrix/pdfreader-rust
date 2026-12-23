@@ -169,12 +169,13 @@ pub fn share(r: &blatt_text::Rect, page: Size) -> Area {
 ///
 /// This is the same calculation as in `Hit` in `document-view.slint`, down to
 /// the types: rounded differently, highlights would jump when a page changes
-/// from elements to strips.
+/// from elements to strips. Slint multiplies with 64 bits and rounds with 32.
 pub fn on_pixels(r: &blatt_text::Rect, page: &PageSlot) -> Rect {
     let r = share(r, page.size);
     let (x, y) = (f64::from(r.x), f64::from(r.y));
-    let across = |share: f64| (share * page.rect.width).round();
-    let down = |share: f64| (share * page.rect.height).round();
+    let round = |pixels: f64| f64::from((pixels as f32).round());
+    let across = |share: f64| round(share * page.rect.width);
+    let down = |share: f64| round(share * page.rect.height);
     let (left, top) = (across(x), down(y));
     Rect::new(
         left,
@@ -340,7 +341,7 @@ mod tests {
             let r = share(r, page.size);
             let edges = |start: f32, length: f32, pixels: f64| {
                 let (start, length) = (f64::from(start), f64::from(length));
-                [start, start + length].map(|share| (share * pixels).round())
+                [start, start + length].map(|share| f64::from(((share * pixels) as f32).round()))
             };
             let [left, right] = edges(r.x, r.width, page.rect.width);
             let [top, bottom] = edges(r.y, r.height, page.rect.height);
@@ -405,6 +406,14 @@ mod tests {
             let page = page(scale);
             assert_eq!(on_pixels(&a, &page).right(), on_pixels(&b, &page).x);
         }
+    }
+
+    #[test]
+    fn halves_of_pixels_are_rounded_as_slint_does() {
+        // 425.8 points down at 2.5 pixels each are 1064.5 pixels, and a little less with 64 bits.
+        let page = pages_at(2.5, 1, 595.0, 842.0)[0];
+        let line = on_pixels(&rect(90.0, 425.8, 289.0, 439.8), &page);
+        assert_eq!((line.y, line.height), (1065.0, 35.0));
     }
 
     #[test]
