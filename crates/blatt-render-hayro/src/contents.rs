@@ -122,6 +122,7 @@ impl Contents {
             .filter(move |image| image.on(grid).overlaps(area))
     }
 
+    /// Reads the content of a page or a form that is drawn with `transform`.
     fn follow(
         &mut self,
         mut operations: TypedIter<'_>,

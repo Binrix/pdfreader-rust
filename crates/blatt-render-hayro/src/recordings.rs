@@ -201,6 +201,19 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_leaves_the_scene_to_the_next_one() {
+        let recordings = Recordings::default();
+        let recording = recordings.get(&request(0, 1.0), &tile(0), BLOCK);
+        let broken = Arc::clone(&recording);
+        let drawing = thread::spawn(move || {
+            let _scene = broken.scene(&CancelToken::new()).unwrap();
+            panic!("a broken page");
+        });
+        assert!(drawing.join().is_err());
+        assert!(recording.scene(&CancelToken::new()).unwrap().is_none());
+    }
+
+    #[test]
     fn zooming_frees_the_old_recordings() {
         let recordings = Recordings::default();
         for page in 0..3 {
