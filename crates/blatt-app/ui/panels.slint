@@ -124,6 +124,31 @@ export component Notice inherits Rectangle {
     }
 }
 
+// Where the link under the mouse leads, in the lower left corner of the document.
+export component LinkTarget inherits Rectangle {
+    in property <string> text;
+    in property <length> widest;
+
+    visible: root.text != "";
+    width: min(root.widest, layout.preferred-width);
+    height: layout.preferred-height;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card;
+
+    layout := HorizontalLayout {
+        padding: 2px;
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            color: Theme.ink;
+            font-size: Theme.small;
+            overflow: elide;
+        }
+    }
+}
+
 // Covers the view while a file is dragged over the window.
 export component DropHint inherits Rectangle {
     background: Theme.desk.with-alpha(0.85);

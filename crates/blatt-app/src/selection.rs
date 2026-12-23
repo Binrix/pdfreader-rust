@@ -14,9 +14,9 @@ use blatt_view::PagePoint;
 use crate::page_texts::PageCache;
 
 /// Longest time between two clicks that belong together, the default of Windows.
-const CLICK_PAUSE: Duration = Duration::from_millis(500);
+pub const CLICK_PAUSE: Duration = Duration::from_millis(500);
 /// Farthest the mouse may move between them, in logical pixels.
-const CLICK_DISTANCE: f32 = 4.0;
+pub const CLICK_DISTANCE: f32 = 4.0;
 
 /// A place between two characters of the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,10 +101,7 @@ impl Selector {
     /// there selects words, a third one lines. With `extend`, what is selected
     /// stays and grows or shrinks to `point`.
     pub fn press(&mut self, at: (f32, f32), now: Instant, point: PagePoint, extend: bool) {
-        let again = self.last_press.filter(|p| {
-            now.duration_since(p.time) <= CLICK_PAUSE
-                && (p.at.0 - at.0).hypot(p.at.1 - at.1) <= CLICK_DISTANCE
-        });
+        let again = self.last_press.filter(|_| self.is_repeated(at, now));
         let clicks = again.map_or(1, |p| p.clicks + 1);
         self.last_press = Some(Press {
             at,
@@ -127,6 +124,14 @@ impl Selector {
             pointer: point,
             is_held: true,
         });
+    }
+
+    /// Returns whether a press now at `at` makes the last click a double or triple one.
+    pub fn is_repeated(&self, at: (f32, f32), now: Instant) -> bool {
+        self.last_press.is_some_and(|p| {
+            now.duration_since(p.time) <= CLICK_PAUSE
+                && (p.at.0 - at.0).hypot(p.at.1 - at.1) <= CLICK_DISTANCE
+        })
     }
 
     /// Notes where the mouse is while its button is held.

@@ -35,6 +35,7 @@ impl App {
         let origin = self.origin;
 
         let frame = viewer.frame();
+        let is_complete = frame.complete;
         let _uploads = self.tiles.show(&frame, origin);
         #[cfg(feature = "bench")]
         if let Some(bench) = &mut self.bench {
@@ -101,8 +102,9 @@ impl App {
         ui.set_fits_page(self.zoom == ZoomMode::FitPage);
         self.show_sidebar(&ui);
         self.want_texts(visible, frame.complete);
+        self.update_hover();
 
-        if frame.complete && !std::mem::replace(&mut self.navigation_asked, true) {
+        if is_complete && !std::mem::replace(&mut self.navigation_asked, true) {
             Timer::single_shot(NAVIGATION_DELAY, || with_app(App::read_navigation));
         }
     }

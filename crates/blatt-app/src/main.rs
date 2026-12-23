@@ -42,6 +42,7 @@ mod text;
 mod texts;
 mod thumbs;
 mod tiles;
+mod trail;
 mod zoom;
 
 use std::process::ExitCode;
@@ -55,7 +56,7 @@ use crate::settings::Settings;
 mod ui {
     slint::include_modules!();
 }
-use ui::{Action, Area, MainWindow, MarkSet, OutlineRow, SidebarTab, ThumbCell};
+use ui::{Action, Area, MainWindow, MarkSet, OutlineRow, PointedAt, SidebarTab, ThumbCell};
 
 fn main() -> ExitCode {
     #[cfg(feature = "bench")]

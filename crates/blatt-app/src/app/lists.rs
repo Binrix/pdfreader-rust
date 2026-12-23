@@ -92,13 +92,7 @@ impl App {
         let Some(place) = place else {
             return self.toggle_entry(entry);
         };
-        let (layout, viewport) = document.layout_and_viewport();
-        let moved = self
-            .scroller
-            .go_to_place(layout, viewport, place.page, place.at);
-        self.sidebar.pin(Some(entry));
-        self.search_from = None;
-        self.move_to(moved);
+        self.jump_to(place, Some(entry));
     }
 
     /// Shows a tab of the sidebar, or hides the sidebar.

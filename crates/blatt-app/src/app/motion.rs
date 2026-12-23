@@ -49,6 +49,8 @@ impl App {
             | Command::ToggleSidebar => {}
             Command::Copy => self.copy(),
             Command::SelectAll => self.select_all(),
+            Command::Back => self.go_back(),
+            Command::Forward => self.go_forward(),
             Command::FindNext => self.find_step(1),
             Command::FindPrevious => self.find_step(-1),
             Command::ZoomIn => self.set_zoom(zoom::step(zoom, 1), None),
@@ -78,10 +80,11 @@ impl App {
         };
         let count = document.viewer.layout().pages().len() as u32;
         if let Some(page) = document.labels.find(text, count) {
-            self.go_to_page(page);
+            self.jump_to_page(page);
         }
     }
 
+    /// Turns to a page; unlike after a jump, there is no going back.
     pub(super) fn go_to_page(&mut self, page: u32) {
         let Some(document) = &self.document else {
             return;

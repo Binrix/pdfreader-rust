@@ -91,6 +91,9 @@ fn for_system(text: String) -> String {
     }
 }
 
+/// A text for the clipboard, or `None` if nobody wants it any more.
+type Gathered = Result<Option<(String, Copied)>, CopyError>;
+
 /// Copies one passage at a time.
 pub struct Copier {
     clipboard: Clipboard,
@@ -120,6 +123,28 @@ impl Copier {
         known: Vec<KnownPage>,
         outbox: Outbox,
     ) -> u64 {
+        self.start(outbox, move |is_wanted| {
+            gather(&source, span, &known, LIMIT, is_wanted)
+        })
+    }
+
+    /// Copies a text that is at hand; otherwise the same as [`copy`](Self::copy).
+    pub fn copy_text(&mut self, text: String, outbox: Outbox) -> u64 {
+        let done = Copied {
+            is_mostly_unknown: false,
+            failed: 0,
+        };
+        self.start(outbox, move |_| Ok(Some((text, done))))
+    }
+
+    /// Runs `gather` and puts its text into the clipboard, both on a thread of their own.
+    ///
+    /// `gather` gets a function that tells whether anybody still wants the text.
+    fn start(
+        &mut self,
+        outbox: Outbox,
+        gather: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Gathered + Send + 'static,
+    ) -> u64 {
         self.next += 1;
         let id = self.next;
         self.latest.store(id, Ordering::Relaxed);
@@ -128,8 +153,7 @@ impl Copier {
         let answer = outbox.clone();
         let copying = thread::Builder::new().name("copy".into()).spawn(move || {
             let is_wanted = || latest.load(Ordering::Relaxed) == id;
-            let result = gather(&source, span, &known, LIMIT, &is_wanted);
-            let result = match result {
+            let result = match gather(&is_wanted) {
                 Ok(Some((text, copied))) => {
                     let mut write = clipboard.lock().unwrap_or_else(PoisonError::into_inner);
                     // Checked under the lock, so that an older copy never replaces a newer one.
@@ -165,7 +189,7 @@ fn gather(
     known: &[KnownPage],
     limit: usize,
     is_wanted: &(dyn Fn() -> bool + Sync),
-) -> Result<Option<(String, Copied)>, CopyError> {
+) -> Gathered {
     let first = span.start.page;
     let count = (span.end.page - first) as usize + 1;
     let excerpts: Vec<OnceLock<Excerpt>> = vec![OnceLock::new(); count];
@@ -399,6 +423,17 @@ mod tests {
         drop(held);
         assert_eq!(answer(&inbox), None);
         assert!(written.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_text_at_hand_is_copied_as_it_is() {
+        let (clipboard, written) = clipboard();
+        let (outbox, inbox) = document::channel(|| {});
+        let mut copier = Copier::new(clipboard);
+        let id = copier.copy_text("https://example.org/".into(), outbox);
+        let (copied, result) = answer(&inbox).unwrap();
+        assert!(copied == id && result.is_ok());
+        assert_eq!(*written.lock().unwrap(), ["https://example.org/"]);
     }
 
     #[test]
