@@ -74,9 +74,7 @@ pub struct View {
 
 /// Returns the core zoom at which `points` fill `pixels` minus the gap on both sides.
 fn fit(points: f32, pixels: f64, view: View) -> f32 {
-    // Page sizes round up to whole pixels; the small deduction keeps float
-    // noise from adding a pixel, which would make the page scroll.
-    let available = pixels - 2.0 * view.gap - 0.01;
+    let available = pixels - 2.0 * view.gap;
     let zoom = available / f64::from(points.max(1.0)) / f64::from(view.scale);
     (zoom as f32).clamp(MIN_ZOOM, MAX_ZOOM)
 }
@@ -212,7 +210,7 @@ mod tests {
 
     #[test]
     fn fitted_width_fills_the_view_exactly() {
-        for width in [640.0, 1001.0, 1250.0, 2543.0] {
+        for width in (300..3000).map(f64::from) {
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 let v = view(width, 900.0, scale);
                 let zoom = ZoomMode::FitWidth.zoom(A4, v);

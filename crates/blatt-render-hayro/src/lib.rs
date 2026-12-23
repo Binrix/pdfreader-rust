@@ -323,7 +323,7 @@ impl<'a> Painter<'a> {
         // Shift the page so this tile's top-left corner lands at the origin.
         let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
         let transform = Affine::translate((offset(req.col), offset(req.row)))
-            * Affine::scale(f64::from(req.scale))
+            * Affine::scale_non_uniform(grid.scale_x, grid.scale_y)
             * page.initial_transform(true).to_kurbo();
 
         // Every context starts a thread pool of its own, which takes about 0.5 ms. In
@@ -390,12 +390,17 @@ mod tests {
 
     /// One A4 page with `extra` entries, showing `content`; `/F` is Helvetica.
     fn a4(extra: &str, content: &str) -> Arc<[u8]> {
+        one_page(&format!("/MediaBox [0 0 595 842] {extra}"), content)
+    }
+
+    /// The same with `entries` that also tell the size of the page.
+    fn one_page(entries: &str, content: &str) -> Arc<[u8]> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R \
-                 /Resources << /Font << /F 5 0 R >> >> {extra} >>"
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R \
+                 /Resources << /Font << /F 5 0 R >> >> {entries} >>"
             ),
             format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -488,20 +493,25 @@ mod tests {
     }
 
     /// Compares some tiles with the same pixels of the page rendered in one piece.
-    fn assert_tiles_match_whole_page(data: Arc<[u8]>) {
+    fn assert_tiles_match_whole_page(data: Arc<[u8]>, scale: f32) {
         let r = HayroRenderer::new();
         let doc = r.open(data).unwrap();
         let cancel = CancelToken::new();
+        let small = |col, row| TileRequest {
+            scale,
+            ..request(col, row)
+        };
         let whole = TileRequest {
-            edge: 1024,
-            ..request(0, 0)
+            edge: 4096,
+            ..small(0, 0)
         };
         let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
-        assert_eq!((page.width, page.height), (595, 842));
+        let size = |points: f32| (points * scale).ceil() as u32;
+        assert_eq!((page.width, page.height), (size(595.0), size(842.0)));
 
         for (col, row) in [(1, 0), (2, 3), (1, 1), (0, 1), (1, 2)] {
             let tile = r
-                .render_tile(&doc, &request(col, row), &cancel)
+                .render_tile(&doc, &small(col, row), &cancel)
                 .unwrap()
                 .unwrap();
             for y in 0..tile.height {
@@ -510,7 +520,7 @@ mod tests {
                     assert_eq!(
                         pixel(&tile, x, y),
                         pixel(&page, px, py),
-                        "tile ({col},{row}) at ({x},{y})"
+                        "tile ({col},{row}) at ({x},{y}), scale {scale}"
                     );
                 }
             }
@@ -519,24 +529,78 @@ mod tests {
 
     #[test]
     fn whole_page_matches_small_tiles() {
-        assert_tiles_match_whole_page(a4_with_black_corner());
+        for scale in [1.0, 1.13, 1.6666667] {
+            assert_tiles_match_whole_page(a4_with_black_corner(), scale);
+        }
     }
 
     #[test]
     fn letters_on_tile_borders_match_the_whole_page() {
         // Around both borders, at every quarter and eighth of a pixel: halves are where the
         // baseline is rounded, odd eighths where the position along the line is.
-        let mut content = String::from("BT /F 14 Tf\n");
-        for border in [256.0, 512.0] {
-            for i in 0..32 {
-                let baseline = 842.0 - border + f64::from(i % 16) * 0.25 - 2.0;
-                let x = 8.0 + f64::from(i) * 18.0;
-                content += &format!("1 0 0 1 {x} {baseline} Tm (g) Tj\n");
-                let (x, y) = (border - 4.0 + f64::from(i % 8) * 0.125, 20 + i * 22);
-                content += &format!("1 0 0 1 {x} {y} Tm (m) Tj\n");
+        for scale in [1.0, 1.13, 1.3333334, 1.6666667] {
+            let size = Size {
+                width: 595.0,
+                height: 842.0,
+            };
+            // At all but the first scale, the page is stretched.
+            let grid = TileGrid::new(size, scale);
+            let mut content = String::from("BT /F 14 Tf\n");
+            for border in [256.0, 512.0] {
+                for i in 0..32 {
+                    let baseline = (border - f64::from(i % 16) * 0.25 + 2.0) / grid.scale_y;
+                    let (x, y) = (8.0 + f64::from(i) * 18.0, 842.0 - baseline);
+                    content += &format!("1 0 0 1 {x} {y} Tm (g) Tj\n");
+                    let x = (border - 4.0 + f64::from(i % 8) * 0.125) / grid.scale_x;
+                    content += &format!("1 0 0 1 {x} {} Tm (m) Tj\n", 20 + i * 22);
+                }
+            }
+            assert_tiles_match_whole_page(a4("", &(content + "ET")), scale);
+        }
+    }
+
+    #[test]
+    fn black_pages_are_black_up_to_every_edge() {
+        let r = HayroRenderer::new();
+        let pages = [
+            "/MediaBox [0 0 595.276 841.89]",
+            "/MediaBox [0 0 612 792]",
+            "/MediaBox [0 0 595.276 841.89] /Rotate 90",
+            "/MediaBox [0 0 595.276 841.89] /Rotate 180",
+            "/MediaBox [0 0 595.276 841.89] /Rotate 270",
+            "/MediaBox [0 0 700 900] /CropBox [31.37 17.61 612.913 823.457]",
+            "/MediaBox [-30.5 0 700 900] /CropBox [-20.13 17.61 612.9 823.4] /Rotate 90",
+            "/MediaBox [0 0 33.3 7.7]",
+        ];
+        for page in pages {
+            let doc = r
+                .open(one_page(page, "0 g -999 -999 3000 3000 re f"))
+                .unwrap();
+            let size = r.page_size(&doc, 0).unwrap();
+            let zooms = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+            let displays = [1.0, 1.25, 1.5, 2.0];
+            let steps = zooms.iter().flat_map(|zoom| displays.map(|d| zoom * d));
+            let fitted = (700..1500).step_by(35).map(|px| px as f32 / size.width);
+            for scale in steps.chain(fitted) {
+                let whole = TileRequest {
+                    scale,
+                    edge: 32_768,
+                    ..request(0, 0)
+                };
+                let tile = r.render_tile(&doc, &whole, &CancelToken::new());
+                let tile = tile.unwrap().unwrap();
+                let (right, bottom) = (tile.width - 1, tile.height - 1);
+                let across = (0..=right).flat_map(|x| [(x, 0), (x, bottom)]);
+                let down = (0..=bottom).flat_map(|y| [(0, y), (right, y)]);
+                for (x, y) in across.chain(down) {
+                    assert_eq!(
+                        pixel(&tile, x, y),
+                        [0, 0, 0, 255],
+                        "({x}, {y}) of {right} x {bottom}, {page} at {scale}"
+                    );
+                }
             }
         }
-        assert_tiles_match_whole_page(a4("", &(content + "ET")));
     }
 
     #[test]

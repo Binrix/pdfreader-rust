@@ -1,6 +1,6 @@
 # Viewer-Kern (`blatt-view`)
 
-Stand 22.12.2026 · Schritte 4 und 9 aus dem [Fahrplan](fahrplan.md), seither geändert in [zoomen-speicher.md](zoomen-speicher.md)
+Stand 22.12.2026 · Schritte 4 und 9 aus dem [Fahrplan](fahrplan.md), seither geändert in [zoomen-speicher.md](zoomen-speicher.md) und [seitenrand.md](seitenrand.md)
 
 Die Crate `crates/blatt-view` übernimmt, was sich in den Kachel-Spikes ([spike-gui-2.md](spike-gui-2.md), [spike-gui-3.md](spike-gui-3.md)) bewährt hat, als Bibliothek ohne Oberfläche. Sie hängt nur von `blatt-render` ab, besitzt keine Threads und blockiert nie. Die Oberfläche ruft sie auf dem UI-Thread auf und verteilt die Render-Aufträge selbst auf Worker-Threads. `Viewer` ist `Send` und kann deshalb auch auf einem anderen Thread entstehen und die erste Seite planen.
 
@@ -39,7 +39,7 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 
 `Viewer<P>`, `Outcome<P>` und die übrigen Typen haben den Pixelpuffer `P` als Parameter. Der Trait `PixelBuffer` verlangt davon nur zweierlei: anlegen in einer Größe und beschreibbare Bytes. So schreibt der Render-Thread gleich in den Puffer, aus dem die Oberfläche zeichnet, und der Kern weiß trotzdem nichts von ihr. In `blatt-app` ist das `Pixels`, eine Hülle um Slints `SharedPixelBuffer`; die Tests nehmen `Vec<u8>`.
 
-Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige ID), einen Quellbereich `src` in Kachelpixeln und ein Ziel `dst` in Dokumentpixeln. `sharp == false` kennzeichnet Ersatzkacheln, die die UI weich filtern kann. Sie können weniger als ein Pixel vor dem rechten oder unteren Seitenrand enden, die UI rundet sie deshalb nach außen.
+Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige ID), einen Quellbereich `src` in Kachelpixeln und ein Ziel `dst` in Dokumentpixeln. `sharp == false` kennzeichnet Ersatzkacheln, die die UI weich filtern kann. Die Grenzen zwischen ihnen liegen selten auf ganzen Pixeln, die UI rundet sie deshalb nach außen.
 
 ## So ruft die Oberfläche den Kern auf
 
@@ -56,7 +56,7 @@ Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige
 
 ## Bausteine
 
-1. **Layout** (`Layout`): Seiten untereinander, waagerecht zentriert, mit Abstand (`page_gap` in logischen Pixeln × Geräteskalierung, also unabhängig vom Zoom). Alle Positionen sind ganze Geräte-Pixel, die Seitengröße kommt aus `TileGrid` und passt damit genau zu den gerenderten Pixeln. Gerendert wird in Skalierung = Zoom × Geräteskalierung, also bei 125 % Windows-Skalierung in echter Bildschirmauflösung. `pages_in` findet die Seiten eines Bereichs per Binärsuche.
+1. **Layout** (`Layout`): Seiten untereinander, waagerecht zentriert, mit Abstand (`page_gap` in logischen Pixeln × Geräteskalierung, also unabhängig vom Zoom). Alle Positionen sind ganze Geräte-Pixel, die Seitengröße kommt aus `TileGrid` und passt damit genau zu den gerenderten Pixeln. Die Seite wird je Achse auf diese ganzen Pixel gestreckt. Wer zwischen Punkt und Pixel umrechnet, nimmt deshalb `PageSlot::scale_x` und `scale_y`, nicht `Layout::scale` (siehe [seitenrand.md](seitenrand.md)). Gerendert wird in Skalierung = Zoom × Geräteskalierung, also bei 125 % Windows-Skalierung in echter Bildschirmauflösung. `pages_in` findet die Seiten eines Bereichs per Binärsuche.
 2. **Planer**: Reihenfolge eines Plans:
    1. grobe Seitenbilder für sichtbare Seiten ohne Abdeckung (siehe 5), nächste Seite zuerst;
    2. sichtbare Render-Kacheln (`Priority::Visible`), von der Bildmitte aus – laut Spike wird die Mitte so 11–34 ms früher scharf;
@@ -77,7 +77,7 @@ Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige
 
 - **Koordinaten** sind `f64` in Geräte-Pixeln. Mit `f32` wäre ein langes Dokument bei hohem Zoom (Millionen Pixel hoch) nicht mehr pixelgenau.
 - **Cache-Schlüssel** enthalten die Skalierung als exakte `f32`-Bits und die Kantenlänge des Rasters. Gleiche Zoomstufen treffen den Cache also nur, wenn der Zoom exakt reproduzierbar ist (feste Stufen). Kacheln einer falsch geratenen Skalierung gelten nie als scharf; sie dienen nur als Ersatz, und späte Ergebnisse dafür werden verworfen.
-- **Abdeckung statt „keinerlei Abdeckung“**: Die grobe Stufe wird schon angefordert, wenn eine sichtbare Lücke von keiner einzelnen vorhandenen Stufe ganz gefüllt wird, nicht erst, wenn die Seite gar keine Kachel hat. Sonst bliebe nach einem Zoom hinaus bei knappem Budget ein weißer Rand neben den alten Kacheln. Weniger als ein Pixel Fehlbetrag am rechten und unteren Seitenrand gilt als gedeckt, weil Seitengrößen je Stufe auf ganze Pixel gerundet werden. Jedes andere Loch zählt, auch ein kleines. Bei vorhandener scharfer Vorausladung entsteht kein zusätzlicher Aufruf.
+- **Abdeckung statt „keinerlei Abdeckung“**: Die grobe Stufe wird schon angefordert, wenn eine sichtbare Lücke von keiner einzelnen vorhandenen Stufe ganz gefüllt wird, nicht erst, wenn die Seite gar keine Kachel hat. Sonst bliebe nach einem Zoom hinaus bei knappem Budget ein weißer Rand neben den alten Kacheln. Jedes Loch zählt, auch ein kleines. Eine Ausnahme für den Seitenrand ist nicht mehr nötig, weil jede Stufe die Seite genau füllt. Bei vorhandener scharfer Vorausladung entsteht kein zusätzlicher Aufruf.
 - **Grobe Stufe nur für sichtbare Seiten**: Der Spike forderte sie für alle Seiten im Vorausladefenster an und hielt sie außerhalb des Budgets. Hier zählt sie zum Budget, wird aber erst nach den nicht gebrauchten Kacheln verdrängt.
 - **Budgetgekürztes Vorausladen**: Der Planer fordert Vorausladekacheln nur an, solange sie zusammen mit den sichtbaren Kacheln, den Ersatzkacheln in Gebrauch und den groben Seitenbildern ins Budget passen. Sonst würde jede neue Kachel eine ältere verdrängen, die sofort wieder angefordert wird.
 - **Vorausladefenster auch waagerecht**: Der Spike lud im Band über und unter dem Viewport alle Spalten; der Kern erweitert den Viewport in beide Richtungen um eine Viewport-Größe. Bei Seiten, die ins Fenster passen, ist das gleich; bei 293 % Zoom fallen ferne Spalten weg.

@@ -168,18 +168,17 @@ fn whole(d: &Drawable, page: Option<&PageSlot>) -> Rect {
     let (fx, fy) = (d.dst.width / d.src.width, d.dst.height / d.src.height);
     let x = d.dst.x - d.src.x * fx;
     let y = d.dst.y - d.src.y * fy;
-    // Page sizes round up at every zoom level, so an enlarged tile can reach past the page.
-    let (page_right, page_bottom) =
-        page.map_or((f64::MAX, f64::MAX), |p| (p.rect.right(), p.rect.bottom()));
-    let right = (x + f64::from(d.tile.width) * fx).min(page_right);
-    let bottom = (y + f64::from(d.tile.height) * fy).min(page_bottom);
     // Whole pixels, rounded outwards: otherwise neighbors leave hairline gaps.
-    Rect::new(
-        x.floor(),
-        y.floor(),
-        right.ceil() - x.floor(),
-        bottom.ceil() - y.floor(),
-    )
+    let (left, top) = (x.floor(), y.floor());
+    let area = Rect::new(
+        left,
+        top,
+        (x + f64::from(d.tile.width) * fx).ceil() - left,
+        (y + f64::from(d.tile.height) * fy).ceil() - top,
+    );
+    // The edges of the page are whole pixels already; float noise must not add one.
+    page.and_then(|p| area.intersection(&p.rect))
+        .unwrap_or(area)
 }
 
 /// Marks the longest run of present values that is already in ascending order.
@@ -376,8 +375,14 @@ mod tests {
                 height: 4.0,
             },
             rect: Rect::new(10.0, 10.0, 5.0, 4.0),
+            scale_x: 1.0,
+            scale_y: 1.0,
         };
-        let inside = Rect::new(10.0, 10.0, 5.0, 4.0);
-        assert_eq!(whole(&d, Some(&page)), inside, "not past the page");
+        assert_eq!(whole(&d, Some(&page)), page.rect, "not past the page");
+        let noise = Drawable {
+            dst: Rect::new(10.0 - 1e-12, 10.0 - 1e-12, 5.0, 4.0),
+            ..d
+        };
+        assert_eq!(whole(&noise, Some(&page)), page.rect, "on no side");
     }
 }

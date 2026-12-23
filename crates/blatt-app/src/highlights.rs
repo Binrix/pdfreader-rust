@@ -14,8 +14,8 @@ use crate::{Area, MainWindow};
 /// The highlights in the document view.
 ///
 /// Most pages have an element for each of their highlights. The areas of these
-/// are in points and never change, so scrolling and zooming only move the few
-/// pages they belong to. Pages full of highlights get [`Strips`] instead, which
+/// are relative to the page and never change, so scrolling and zooming only move
+/// the few pages they belong to. Pages full of highlights get [`Strips`] instead, which
 /// look the same.
 pub struct Highlights {
     search: u64,
@@ -95,7 +95,8 @@ impl Highlights {
                 // The place first: an element reads it as soon as its matches exist.
                 self.place_model.insert(row, at.into());
                 let areas = matches(page).map_or(&[][..], |m| m.rects());
-                let areas: Vec<Area> = areas.iter().map(|&r| r.into()).collect();
+                let size = shown[row].size;
+                let areas: Vec<Area> = areas.iter().map(|r| strips::share(r, size)).collect();
                 self.hits.insert(row, Rc::new(VecModel::from(areas)).into());
             }
         });
@@ -113,6 +114,7 @@ impl Highlights {
             ui.set_current_hit_page(place(page).into());
         }
         let current = current.filter(|_| page.is_some());
+        let size = page.map(|p| p.size);
         let row = current.and_then(|hit| self.pages.binary_search(&hit.page).ok());
         ui.set_current_hit_row(row.map_or(-1, |row| row as i32));
         if current != self.current {
@@ -121,9 +123,11 @@ impl Highlights {
             let range = range.unwrap_or_default();
             ui.set_current_hit_first(range.start as i32);
             ui.set_current_hit_end(range.end as i32);
-            let areas = current.map_or(&[][..], |_| search.current_rects());
-            self.current_hits
-                .set_vec(areas.iter().map(|&r| r.into()).collect::<Vec<Area>>());
+            let areas = size.map(|size| {
+                let areas = search.current_rects().iter();
+                areas.map(|r| strips::share(r, size)).collect::<Vec<_>>()
+            });
+            self.current_hits.set_vec(areas.unwrap_or_default());
         }
     }
 
@@ -131,16 +135,5 @@ impl Highlights {
     #[cfg(feature = "pixel-check")]
     pub fn forms(&self) -> [bool; 2] {
         [!self.strips.is_empty(), !self.pages.is_empty()]
-    }
-}
-
-impl From<blatt_text::Rect> for Area {
-    fn from(r: blatt_text::Rect) -> Self {
-        Self {
-            x: r.x0,
-            y: r.y0,
-            width: r.width(),
-            height: r.height(),
-        }
     }
 }

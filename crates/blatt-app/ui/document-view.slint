@@ -7,14 +7,15 @@ export struct Area { x: float, y: float, width: float, height: float }
 
 // A highlight; its edges sit on whole device pixels, so neighbors do not overlap.
 component Hit inherits Rectangle {
+    // In shares of the size of the page.
     in property <Area> area;
-    in property <float> scale;
-    property <float> left: round(self.area.x * self.scale);
-    property <float> top: round(self.area.y * self.scale);
+    in property <Area> page;
+    property <float> left: round(self.area.x * self.page.width);
+    property <float> top: round(self.area.y * self.page.height);
     x: self.left * 1phx;
     y: self.top * 1phx;
-    width: (round((self.area.x + self.area.width) * self.scale) - self.left) * 1phx;
-    height: (round((self.area.y + self.area.height) * self.scale) - self.top) * 1phx;
+    width: (round((self.area.x + self.area.width) * self.page.width) - self.left) * 1phx;
+    height: (round((self.area.y + self.area.height) * self.page.height) - self.top) * 1phx;
 }
 
 export component DocumentView inherits Rectangle {
@@ -32,8 +33,8 @@ export component DocumentView inherits Rectangle {
     // Pages with very many matches of a search come as images of all of them.
     in property <[image]> hit-strips;
     in property <[Area]> hit-strip-areas;
-    // The matches in points for each of the other pages that has any. Apart from
-    // the positions of these pages, which change more often.
+    // The matches for each of the other pages that has any, in shares of the size
+    // of the page. Apart from the positions of these pages, which change more often.
     in property <[[Area]]> hits;
     in property <[Area]> hit-pages;
     in property <[Area]> current-hits;
@@ -42,8 +43,6 @@ export component DocumentView inherits Rectangle {
     in property <int> current-hit-row: -1;
     in property <int> current-hit-first;
     in property <int> current-hit-end;
-    // Device pixels per point.
-    in property <float> page-scale;
     in property <float> scroll-x;
     in property <float> scroll-y;
     in property <float> share-x: 1;
@@ -114,7 +113,7 @@ export component DocumentView inherits Rectangle {
             clip: true;
             for hit[n] in page-hits: Hit {
                 area: hit;
-                scale: root.page-scale;
+                page: root.hit-pages[i];
                 // Two colors on top of each other would leave little of the text.
                 visible: i != root.current-hit-row || n < root.current-hit-first || n >= root.current-hit-end;
                 background: Theme.hit;
@@ -128,7 +127,7 @@ export component DocumentView inherits Rectangle {
             clip: true;
             for hit in root.current-hits: Hit {
                 area: hit;
-                scale: root.page-scale;
+                page: root.current-hit-page;
                 background: Theme.current-hit;
                 // Around the text, not on it.
                 Rectangle {

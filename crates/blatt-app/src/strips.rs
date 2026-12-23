@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use blatt_render::Size;
 use blatt_view::{PageSlot, PixelBuffer, Point, Rect};
 use slint::{Color, Image, ModelRc, VecModel};
 
@@ -96,12 +97,9 @@ impl Strips {
             self.look = look;
         }
         let keys = keys(scene, pages, search);
-        let page = |key: Key| {
-            let page = pages.iter().find(|p| p.index == key.page);
-            page.map_or(Rect::default(), |p| p.rect)
-        };
+        let page = |key: Key| pages.iter().find(|p| p.index == key.page);
         let place = |key: Key, area: Rect| {
-            let page = page(key);
+            let page = page(key).map_or(Rect::default(), |p| p.rect);
             Area::from(Rect {
                 x: page.x + area.x - scene.origin.x,
                 y: page.y + area.y - scene.origin.y,
@@ -116,7 +114,7 @@ impl Strips {
                 self.area_model.remove(row);
             }
             Change::Insert(row, key) => {
-                let marks = marks(search, key, page(key), scene.scale);
+                let marks = page(key).map_or(Vec::new(), |page| marks(search, key, page));
                 let area = marks.iter().copied().reduce(Rect::union);
                 let area = area.unwrap_or_default();
                 self.areas.insert(row, area);
@@ -154,20 +152,35 @@ pub fn pays_off(page: &PageSlot, marks: usize) -> bool {
     pixels <= MAX_PIXELS && pixels <= marks as f64 * PIXELS_PER_MARK
 }
 
+/// Returns the area of a highlight in shares of the `page` size.
+///
+/// Unlike points, they need no scale. The picture of a page is stretched to
+/// whole pixels, so there would be two, and they differ from page to page.
+pub fn share(r: &blatt_text::Rect, page: Size) -> Area {
+    Area {
+        x: r.x0 / page.width,
+        y: r.y0 / page.height,
+        width: r.width() / page.width,
+        height: r.height() / page.height,
+    }
+}
+
 /// Returns the area of a highlight in whole device pixels, relative to its page.
 ///
 /// This is the same calculation as in `Hit` in `document-view.slint`, down to
-/// the type: rounded differently, highlights would jump when a page changes
+/// the types: rounded differently, highlights would jump when a page changes
 /// from elements to strips.
-pub fn on_pixels(r: &blatt_text::Rect, scale: f32) -> Rect {
-    let edge = |points: f64| (points * f64::from(scale)).round();
-    let (x, y) = (f64::from(r.x0), f64::from(r.y0));
-    let (left, top) = (edge(x), edge(y));
+pub fn on_pixels(r: &blatt_text::Rect, page: &PageSlot) -> Rect {
+    let r = share(r, page.size);
+    let (x, y) = (f64::from(r.x), f64::from(r.y));
+    let across = |share: f64| (share * page.rect.width).round();
+    let down = |share: f64| (share * page.rect.height).round();
+    let (left, top) = (across(x), down(y));
     Rect::new(
         left,
         top,
-        edge(x + f64::from(r.width())) - left,
-        edge(y + f64::from(r.height())) - top,
+        across(x + f64::from(r.width)) - left,
+        down(y + f64::from(r.height)) - top,
     )
 }
 
@@ -182,7 +195,7 @@ fn keys(scene: &Scene, pages: &[PageSlot], search: &Search) -> Vec<Key> {
         let current = search.current().filter(|hit| hit.page == page.index);
         let current_areas: Vec<Rect> = current.map_or(Vec::new(), |_| {
             let areas = search.current_rects().iter();
-            areas.map(|r| on_pixels(r, scene.scale)).collect()
+            areas.map(|r| on_pixels(r, page)).collect()
         });
         let visible = strips(Rect {
             y: visible.y - page.rect.y,
@@ -202,19 +215,24 @@ fn keys(scene: &Scene, pages: &[PageSlot], search: &Search) -> Vec<Key> {
 }
 
 /// Returns the highlights in a strip of `page`, cut off at its edges.
-fn marks(search: &Search, key: Key, page: Rect, scale: f32) -> Vec<Rect> {
+fn marks(search: &Search, key: Key, page: &PageSlot) -> Vec<Rect> {
     let Some(matches) = search.matches(key.page) else {
         return Vec::new();
     };
     let top = f64::from(key.strip) * HEIGHT;
-    let strip = Rect::new(0.0, top, page.width, HEIGHT.min(page.height - top));
+    let strip = Rect::new(
+        0.0,
+        top,
+        page.rect.width,
+        HEIGHT.min(page.rect.height - top),
+    );
     let left_out = key
         .left_out
         .map_or(0..0, |index| matches.match_range(index));
     let marks = matches.rects().iter().enumerate();
     marks
         .filter(|(i, _)| !left_out.contains(i))
-        .filter_map(|(_, r)| on_pixels(r, scale).intersection(&strip))
+        .filter_map(|(_, r)| on_pixels(r, page).intersection(&strip))
         .collect()
 }
 
@@ -244,7 +262,7 @@ fn paint(marks: &[Rect], area: Rect, color: Color) -> Pixels {
 
 #[cfg(test)]
 mod tests {
-    use blatt_render::Size;
+    use blatt_view::Layout;
     use slint::Model;
 
     use super::*;
@@ -271,17 +289,15 @@ mod tests {
         out
     }
 
-    /// Pages of `width` × `height` pixels, one below the other without a gap.
-    fn pages(count: u32, width: f64, height: f64) -> Vec<PageSlot> {
-        let page = |index| PageSlot {
-            index,
-            size: Size {
-                width: width as f32,
-                height: height as f32,
-            },
-            rect: Rect::new(0.0, f64::from(index) * height, width, height),
-        };
-        (0..count).map(page).collect()
+    /// Pages of `width` × `height` points at `scale`, one below the other without a gap.
+    fn pages_at(scale: f32, count: usize, width: f32, height: f32) -> Vec<PageSlot> {
+        let sizes = vec![Size { width, height }; count];
+        Layout::new(&sizes, scale, 0.0).pages().to_vec()
+    }
+
+    /// The same with pixels as large as points.
+    fn pages(count: usize, width: f32, height: f32) -> Vec<PageSlot> {
+        pages_at(1.0, count, width, height)
     }
 
     fn scene(pages: &[PageSlot], viewport: Rect, scale: f32) -> Scene<'_> {
@@ -315,20 +331,19 @@ mod tests {
     }
 
     /// The same made of elements, each laid on by itself.
-    fn elements(
-        search: &Search,
-        page: &PageSlot,
-        width: usize,
-        height: usize,
-        scale: f32,
-        paper: u8,
-    ) -> Vec<[u8; 3]> {
+    fn elements(search: &Search, page: &PageSlot, paper: u8) -> Vec<[u8; 3]> {
+        let (width, height) = (page.rect.width as usize, page.rect.height as usize);
         let mut out = vec![[paper; 3]; width * height];
         let matches = search.matches(page.index).unwrap();
         for r in matches.rects().iter().skip(1) {
-            let round = |v: f32| (f64::from(v) * f64::from(scale)).round();
-            let (left, right) = (round(r.x0), round(r.x1));
-            let (top, bottom) = (round(r.y0), round(r.y1));
+            // As in `Hit`, which only knows the shares.
+            let r = share(r, page.size);
+            let edges = |start: f32, length: f32, pixels: f64| {
+                let (start, length) = (f64::from(start), f64::from(length));
+                [start, start + length].map(|share| (share * pixels).round())
+            };
+            let [left, right] = edges(r.x, r.width, page.rect.width);
+            let [top, bottom] = edges(r.y, r.height, page.rect.height);
             for (i, below) in out.iter_mut().enumerate() {
                 let (x, y) = ((i % width) as f64, (i / width) as f64);
                 if x >= left && x < right && y >= top && y < bottom {
@@ -356,15 +371,14 @@ mod tests {
         }
         let search = search(&[&marks]);
         for scale in [1.0_f32, 1.25, 1.5, 2.037, 3.3] {
-            let (width, height) = ((80.0 * scale).ceil(), (225.0 * scale).ceil());
-            let pages = pages(1, width.into(), height.into());
+            let pages = pages_at(scale, 1, 80.0, 225.0);
             let mut strips = Strips::new();
             let scene = scene(&pages, pages[0].rect, scale);
             strips.show(&scene, &pages, &search, YELLOW);
-            let (width, height) = (width as usize, height as usize);
+            let (width, height) = (pages[0].rect.width as usize, pages[0].rect.height as usize);
             for paper in [0, 100, 255] {
                 let shown = picture(&strips, width, height, paper);
-                let expected = elements(&search, &pages[0], width, height, scale, paper);
+                let expected = elements(&search, &pages[0], paper);
                 let mut marked = 0;
                 for (i, (a, b)) in shown.iter().zip(&expected).enumerate() {
                     let (x, y) = (i % width, i / width);
@@ -381,13 +395,31 @@ mod tests {
 
     #[test]
     fn highlights_get_the_same_edges_as_elements() {
+        let page = |scale| pages_at(scale, 1, 64.0, 128.0)[0];
         let r = rect(0.5, 1.0, 1.5, 2.2);
-        assert_eq!(on_pixels(&r, 1.0), Rect::new(1.0, 1.0, 1.0, 1.0));
-        assert_eq!(on_pixels(&r, 3.0), Rect::new(2.0, 3.0, 3.0, 4.0));
+        assert_eq!(on_pixels(&r, &page(1.0)), Rect::new(1.0, 1.0, 1.0, 1.0));
+        assert_eq!(on_pixels(&r, &page(3.0)), Rect::new(2.0, 3.0, 3.0, 4.0));
         // Neighbors share an edge.
         let (a, b) = (rect(0.3, 0.0, 7.77, 9.0), rect(7.77, 0.0, 12.0, 9.0));
         for scale in [0.4166_f32, 1.1, 1.875, 2.7] {
-            assert_eq!(on_pixels(&a, scale).right(), on_pixels(&b, scale).x);
+            let page = page(scale);
+            assert_eq!(on_pixels(&a, &page).right(), on_pixels(&b, &page).x);
+        }
+    }
+
+    #[test]
+    fn highlights_stay_on_the_text_of_stretched_pages() {
+        let (width, height) = (595.276, 841.89);
+        for scale in (1..400).map(|i| i as f32 * 0.013) {
+            let page = pages_at(scale, 1, width, height)[0];
+            // The last letter of a page is where the stretch adds up.
+            let mark = on_pixels(&rect(590.0, 830.0, width, height), &page);
+            assert_eq!(
+                (mark.right(), mark.bottom()),
+                (page.rect.width, page.rect.height)
+            );
+            let start = (590.0 * page.scale_x, 830.0 * page.scale_y);
+            assert!((mark.x - start.0).abs() < 0.501 && (mark.y - start.1).abs() < 0.501);
         }
     }
 
@@ -487,7 +519,7 @@ mod tests {
 
     #[test]
     fn dense_pages_are_painted_and_huge_ones_are_not() {
-        let page = |width, height| pages(1, width, height)[0];
+        let page = |width: f64, height: f64| pages(1, width as f32, height as f32)[0];
         // A letter page with the matches of “e” in dense text, at several zooms.
         let letter = |zoom: f64| page((1020.0 * zoom).ceil(), (1320.0 * zoom).ceil());
         for zoom in [0.1, 0.25, 0.5, 1.0, 2.0] {

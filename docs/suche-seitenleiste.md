@@ -63,7 +63,7 @@ Nennt das Dokument seine Seiten anders als 1, 2, 3, etwa „iv“ oder „A-3“
 - **Zweites Parsen:** Die Render-Dokumente geben ihren Text nicht heraus. `text` öffnet deshalb ein `TextDocument` auf denselben Daten, aber erst auf die erste Anfrage hin. Gliederung und Seitennamen werden 50 ms nach dem ersten vollständigen Bild angefragt.
 - **Suche:** Die Hälfte der Hardware-Threads, höchstens 8, zieht Seiten aus einem gemeinsamen Zähler, beginnend bei der aktuellen. Jede Seite wird einzeln gemeldet. Eine neue Suche erhöht eine Nummer, an der die alten Threads vor der nächsten Seite aufhören. Dafür nimmt `TextDocument::for_each_page_text` jetzt eine beliebige Folge von Seiten statt eines Bereichs.
 - **Behaltener Suchtext:** Aus jeder gelesenen Seite entsteht ein `SearchText`. Die nächste Suche nimmt fertige Seiten von dort und liest nur die fehlenden, auch wenn die vorige abgebrochen wurde. Näheres [unten](#suchtext).
-- **Hervorhebungen** sind meist Elemente und liegen in PDF-Punkten je Seite. Beim Scrollen und Zoomen ändern sich nur die Positionen der Seiten und ein Faktor, nicht die einzelnen Treffer. Seiten mit sehr vielen Treffern bekommen stattdessen gemalte Bilder, siehe [unten](#viele-treffer).
+- **Hervorhebungen** sind meist Elemente und liegen in Anteilen der Seitengröße. Beim Scrollen und Zoomen ändern sich nur Lage und Größe der Seiten, nicht die einzelnen Treffer. Seiten mit sehr vielen Treffern bekommen stattdessen gemalte Bilder, siehe [unten](#viele-treffer).
 - **Miniaturen** sind Zusatzaufträge der `JobQueue` (`replace_spare`). Sie beginnen nur, wenn kein Auftrag der Hauptansicht wartet, und immer nur einer zugleich: Ein laufender Auftrag lässt sich nicht abbrechen, die übrigen Render-Threads bleiben so frei. Gerendert werden die sichtbaren und einige daneben. Die Grenze beträgt 32 MB, das sind bei 125 % Skalierung etwa 250 Seiten. Nachbarn werden nur vorbereitet, soweit sie hineinpassen; sonst würden Miniaturen endlos verworfen und neu gerendert.
 - **Lange Listen:** Im Fenster gibt es nur die sichtbaren Zeilen, auch bei 5.000 Seiten.
 - Der UI-Thread liest, parst und rendert weiterhin nichts.
@@ -138,6 +138,8 @@ Das Lesen der Pixel braucht `unsafe`. Es steckt hinter dem Feature `pixel-check`
 | Streifen absichtlich um ein Pixel verschoben, `irs-p17-2023` | 275 von 1638 (279 davon mit Streifen) |
 
 Seit den gemalten Hervorhebungen wechselt der Ablauf auch über die Grenze zwischen Elementen und Streifen und schaltet auf beiden Seiten Treffer weiter. Das Testdokument hat dafür überlappende Zeilen und Text über den Seitenrand hinaus. Beide Arten werden mit demselben erwarteten Bild verglichen, und der Test schlägt fehl, wenn eine davon nicht vorkam.
+
+Ein zweites Dokument hat schwarze Seiten. Dort darf kein Bild am Seitenrand hellere Pixel zeigen als direkt daneben (Zeile `EDGES`, siehe [seitenrand.md](seitenrand.md)).
 
 Der Test hat zwei Fehler gefunden, die vor diesem Schritt schon da waren. Beide sind behoben:
 

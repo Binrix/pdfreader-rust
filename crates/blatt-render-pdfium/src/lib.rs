@@ -314,8 +314,8 @@ fn render(
         width: page.width().value,
         height: page.height().value,
     };
-    let (width, height) =
-        TileGrid::with_edge(size, req.scale, req.edge).tile_size(req.col, req.row);
+    let grid = TileGrid::with_edge(size, req.scale, req.edge);
+    let (width, height) = grid.tile_size(req.col, req.row);
     if width == 0 || height == 0 {
         return Err(Error::TileOutOfRange);
     }
@@ -324,7 +324,8 @@ fn render(
     // A negative origin shifts the page so that only this tile lands in the
     // tile-sized bitmap. Unlike clipping or matrix transforms it keeps form fields.
     let config = PdfRenderConfig::new()
-        .scale_page_by_factor(req.scale)
+        .scale_page_width_by_factor(grid.scale_x as f32)
+        .scale_page_height_by_factor(grid.scale_y as f32)
         .set_origin(
             -px(req.col.saturating_mul(req.edge))?,
             -px(req.row.saturating_mul(req.edge))?,
@@ -369,11 +370,15 @@ mod tests {
 
     /// One A4 page with a black rectangle over the top-left quarter.
     fn a4_with_black_corner() -> Arc<[u8]> {
-        let content = "0 0 0 rg 0 421 297.5 421 re f";
+        one_page("0 0 595 842", "0 0 0 rg 0 421 297.5 421 re f")
+    }
+
+    /// One page with this `/MediaBox`, showing `content`.
+    fn one_page(media_box: &str, content: &str) -> Arc<[u8]> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [{media_box}] /Contents 4 0 R >>"),
             format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
                 content.len()
@@ -492,6 +497,32 @@ mod tests {
                         "tile ({col},{row}) at ({x},{y})"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
+    fn black_pages_are_black_up_to_every_edge() {
+        let r = renderer();
+        let doc = r
+            .open(one_page("0 0 595.276 841.89", "0 g -9 -9 999 999 re f"))
+            .unwrap();
+        for scale in (10..60).map(|i| i as f32 * 0.043) {
+            let whole = TileRequest {
+                scale,
+                edge: 4096,
+                ..request(0, 0)
+            };
+            let tile = r.render_tile(&doc, &whole, &CancelToken::new());
+            let tile = tile.unwrap().unwrap();
+            for (x, y) in [
+                (0, 50),
+                (50, 0),
+                (tile.width - 1, 50),
+                (50, tile.height - 1),
+            ] {
+                assert_eq!(pixel(&tile, x, y), [0, 0, 0, 255], "({x}, {y}) at {scale}");
             }
         }
     }

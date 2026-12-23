@@ -13,6 +13,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Tile edge length in pixels used by [`TileGrid::new`].
 pub const DEFAULT_TILE_EDGE: u32 = 256;
 
+/// Share of its length by which a page may shrink rather than need one more pixel.
+///
+/// Page sizes and scales are `f32`. A page that is to be 596 pixels wide comes
+/// out as 596.00003, and without the tolerance its last column would hold
+/// nothing. Up to five roundings are involved: the size of the page, the zoom,
+/// the constant for its real size, the scale of the display and the product.
+/// This allows for eight. The error grows with the length, and so must the
+/// tolerance: at the largest zoom of the viewer, no fixed part of a pixel is enough.
+///
+/// Nothing is cut off, because the page is fitted to the pixels it gets.
+const TOLERANCE: f64 = 4.0 * f32::EPSILON as f64;
+
 /// Page size in PDF points (1/72 inch).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Size {
@@ -36,6 +48,8 @@ pub enum Priority {
 pub struct TileRequest {
     pub page: u32,
     /// Pixels per PDF point; 1.0 is 72 dpi.
+    ///
+    /// The page is stretched to whole pixels, see [`TileGrid::scale_x`].
     pub scale: f32,
     /// Edge length of the tile grid in pixels, as in [`TileGrid::edge`].
     pub edge: u32,
@@ -124,12 +138,22 @@ pub trait Renderer: Send + Sync {
 }
 
 /// Tile layout of a page at a given scale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A page rarely ends on a whole pixel. Its size is rounded up, and the page is
+/// stretched to it: otherwise its last row and column would be covered only in
+/// part, and white would show through at the edges of dark pages. Whoever
+/// converts between points and pixels has to use [`scale_x`](Self::scale_x) and
+/// [`scale_y`](Self::scale_y) instead of the scale the grid was made for.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TileGrid {
     pub cols: u32,
     pub rows: u32,
     pub width_px: u32,
     pub height_px: u32,
+    /// Pixels per PDF point across the page, for a page of exactly `width_px`.
+    pub scale_x: f64,
+    /// Pixels per PDF point down the page, for a page of exactly `height_px`.
+    pub scale_y: f64,
     /// Edge length of a full tile in pixels.
     pub edge: u32,
 }
@@ -155,14 +179,16 @@ impl TileGrid {
     /// The grid always has at least one tile, even for zero or invalid scales
     /// and edges.
     pub fn with_edge(page: Size, scale: f32, edge: u32) -> Self {
-        let width_px = (page.width * scale).ceil().max(1.0) as u32;
-        let height_px = (page.height * scale).ceil().max(1.0) as u32;
+        let (width_px, scale_x) = whole_pixels(page.width, scale);
+        let (height_px, scale_y) = whole_pixels(page.height, scale);
         let edge = edge.max(1);
         Self {
             cols: width_px.div_ceil(edge),
             rows: height_px.div_ceil(edge),
             width_px,
             height_px,
+            scale_x,
+            scale_y,
             edge,
         }
     }
@@ -199,6 +225,19 @@ impl TileGrid {
         };
         (span(self.width_px, col), span(self.height_px, row))
     }
+}
+
+/// Returns the length of a side in pixels and the pixels per point that fill it exactly.
+fn whole_pixels(points: f32, scale: f32) -> (u32, f64) {
+    // The product of two `f32` is exact in `f64`, so only the inputs are inaccurate.
+    let (points, scale) = (f64::from(points), f64::from(scale));
+    let pixels = (points * scale * (1.0 - TOLERANCE)).ceil().max(1.0) as u32;
+    let stretched = if points > 0.0 {
+        f64::from(pixels) / points
+    } else {
+        scale
+    };
+    (pixels, stretched)
 }
 
 #[cfg(test)]
@@ -243,6 +282,58 @@ mod tests {
         let g = TileGrid::whole_page(A4, 2.0);
         assert_eq!(g.count(), 1);
         assert_eq!(g.tile_size(0, 0), (1190, 1684));
+    }
+
+    #[test]
+    fn fitted_pages_have_no_superfluous_column() {
+        for points in [595.0, 595.276, 612.0, 841.89, 14_400.0, 0.7] {
+            let page = Size {
+                width: points,
+                height: points,
+            };
+            for display in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 8.0] {
+                // The last ones are what the largest zoom makes of an A0 page.
+                for px in (1..3000).chain(860_000..860_400) {
+                    let zoom = (f64::from(px) / f64::from(points) / f64::from(display)) as f32;
+                    let g = TileGrid::new(page, zoom * display);
+                    assert_eq!(g.width_px, px, "{points} points at {zoom} x {display}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pages_end_on_whole_pixels() {
+        for (width, height) in [(595.276, 841.89), (612.0, 792.0), (3.3, 2.7), (0.4, 9000.0)] {
+            let page = Size { width, height };
+            for i in 1..500 {
+                let scale = i as f32 * 0.037;
+                let g = TileGrid::new(page, scale);
+                for (points, pixels, stretched) in [
+                    (width, g.width_px, g.scale_x),
+                    (height, g.height_px, g.scale_y),
+                ] {
+                    let exact = f64::from(points) * f64::from(scale);
+                    let end = f64::from(pixels);
+                    assert!((stretched * f64::from(points) - end).abs() < 1e-9 * end);
+                    assert!(
+                        (-TOLERANCE * exact..1.0).contains(&(end - exact)),
+                        "{points} points at {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pages_without_a_size_keep_the_scale() {
+        let nothing = Size {
+            width: 0.0,
+            height: 0.0,
+        };
+        let g = TileGrid::new(nothing, 2.0);
+        assert_eq!((g.width_px, g.height_px), (1, 1));
+        assert_eq!((g.scale_x, g.scale_y), (2.0, 2.0));
     }
 
     #[test]
