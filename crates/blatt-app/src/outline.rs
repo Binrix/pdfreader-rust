@@ -25,14 +25,23 @@ pub struct Entry {
     end: u32,
 }
 
+/// Where a section starts.
+#[derive(Debug)]
+struct Heading {
+    page: u32,
+    /// Distance from the top of the page in points.
+    y: f32,
+    entry: u32,
+}
+
 /// The outline of a document. Entries are numbered from top to bottom.
 #[derive(Debug, Default)]
 pub struct Outline {
     entries: Vec<Entry>,
     /// Entries whose parents are all open.
     rows: Vec<u32>,
-    /// Page, height on it and entry, in reading order.
-    places: Vec<(u32, f32, u32)>,
+    /// In reading order.
+    headings: Vec<Heading>,
 }
 
 impl Outline {
@@ -40,19 +49,24 @@ impl Outline {
     pub fn new(items: Vec<OutlineItem>, page_count: usize) -> Self {
         let mut entries = Vec::new();
         flatten(items, 0, None, page_count, &mut entries);
-        let mut places: Vec<(u32, f32, u32)> = entries
+        let mut headings: Vec<Heading> = entries
             .iter()
             .zip(0..)
-            .filter_map(|(e, i)| {
+            .filter_map(|(e, entry)| {
                 let place = e.place?;
-                Some((place.page, place.at.map_or(0.0, |(_, y)| y), i))
+                Some(Heading {
+                    page: place.page,
+                    y: place.at.map_or(0.0, |(_, y)| y),
+                    entry,
+                })
             })
             .collect();
-        places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        // Entries that lead to the same place stay in their order.
+        headings.sort_by(|a, b| a.page.cmp(&b.page).then(a.y.total_cmp(&b.y)));
         let mut out = Self {
             entries,
             rows: Vec::new(),
-            places,
+            headings,
         };
         out.update_rows();
         out
@@ -112,9 +126,9 @@ impl Outline {
         // Destinations are often rounded up a little from the heading.
         const SLACK: f32 = 1.0;
         let after = self
-            .places
-            .partition_point(|p| (p.0 < page) || (p.0 == page && p.1 <= y + SLACK));
-        Some(self.places[after.checked_sub(1)?].2)
+            .headings
+            .partition_point(|h| h.page < page || (h.page == page && h.y <= y + SLACK));
+        Some(self.headings[after.checked_sub(1)?].entry)
     }
 
     fn update_rows(&mut self) {
