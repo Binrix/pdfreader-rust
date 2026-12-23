@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("--- links on page {page} ---");
     for link in doc.links(page)? {
-        println!("{:?} -> {:?}", link.rect, link.target);
+        println!("{:?} -> {:?}", link.areas, link.target);
     }
     Ok(())
 }
