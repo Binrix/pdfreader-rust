@@ -24,6 +24,8 @@ const TOLERANCE: u8 = 4;
 const BLOCK: usize = 32;
 /// Difference of block averages that no filter explains. Black instead of a page is 200 and more.
 const BLOCK_TOLERANCE: u32 = 40;
+/// What counts as light on a dark page, and the same as in the measurements in `docs/`.
+const LIGHT: u8 = 60;
 /// Pictures written per run; one bad frame usually explains the others.
 const MAX_PICTURES: usize = 3;
 
@@ -43,6 +45,8 @@ pub struct Expected {
     height: usize,
     rgb: Vec<[u8; 3]>,
     known: Vec<Known>,
+    /// Visible part of each page.
+    pages: Vec<Rect>,
 }
 
 impl Expected {
@@ -53,6 +57,7 @@ impl Expected {
             height,
             rgb: vec![[0; 3]; width * height],
             known: vec![Known::No; width * height],
+            pages: Vec::new(),
         }
     }
 
@@ -67,6 +72,12 @@ impl Expected {
     /// Fills `area` with a color.
     pub fn fill(&mut self, area: Rect, clip: Rect, color: [u8; 3]) {
         self.paint(area, clip, |_, _, _| (color, Known::Exactly));
+    }
+
+    /// Puts an empty page at `area`.
+    pub fn page(&mut self, area: Rect, clip: Rect) {
+        self.fill(area, clip, [255; 3]);
+        self.pages.push(area);
     }
 
     /// Lays a translucent color over `area`.
@@ -146,6 +157,40 @@ impl Expected {
         }
     }
 
+    /// Counts light pixels at the edges of pages next to dark ones further inside.
+    ///
+    /// This looks at the screen alone. Tiles that are too light at their edges are not
+    /// wrong for [`compare`](Self::compare).
+    fn light_edges(&self, screen: &[u8]) -> usize {
+        let light = |x: usize, y: usize| {
+            let i = y * self.width + x;
+            let color = &screen[i * 4..i * 4 + 3];
+            (self.known[i] != Known::No).then(|| color.iter().any(|&c| c > LIGHT))
+        };
+        let differs = |edge: (usize, usize), inside: (usize, usize)| {
+            light(edge.0, edge.1) == Some(true) && light(inside.0, inside.1) == Some(false)
+        };
+        let window = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        let mut out = 0;
+        for page in &self.pages {
+            let Some([columns, rows]) = self.pixels(*page, window) else {
+                continue;
+            };
+            let (right, bottom) = (page.right() as usize, page.bottom() as usize);
+            for y in rows.clone().filter(|_| columns.len() > 2) {
+                let (x0, x1) = (columns.start, columns.end - 1);
+                out += usize::from(page.x >= 0.0 && differs((x0, y), (x0 + 1, y)));
+                out += usize::from(columns.end == right && differs((x1, y), (x1 - 1, y)));
+            }
+            for x in columns.filter(|_| rows.len() > 2) {
+                let (y0, y1) = (rows.start, rows.end - 1);
+                out += usize::from(page.y >= 0.0 && differs((x, y0), (x, y0 + 1)));
+                out += usize::from(rows.end == bottom && differs((x, y1), (x, y1 - 1)));
+            }
+        }
+        out
+    }
+
     /// Compares with the RGBA pixels on screen.
     fn compare(&self, screen: &[u8]) -> Difference {
         let mut out = Difference::default();
@@ -206,6 +251,8 @@ pub struct PixelCheck {
     frames: usize,
     /// Frames with highlights painted into strips, and with highlights made of elements.
     highlighted: [usize; 2],
+    /// Frames with light pixels at the edges of dark pages, and the most in one of them.
+    light_edges: (usize, usize),
     wrong: Vec<(usize, Difference)>,
     folder: PathBuf,
 }
@@ -218,6 +265,7 @@ impl PixelCheck {
             screen: Vec::new(),
             frames: 0,
             highlighted: [0; 2],
+            light_edges: (0, 0),
             wrong: Vec::new(),
             folder,
         }
@@ -238,6 +286,9 @@ impl PixelCheck {
         if !self.read_screen(api, expected.width, expected.height) {
             return;
         }
+        let light = expected.light_edges(&self.screen);
+        self.light_edges.0 += usize::from(light > 0);
+        self.light_edges.1 = self.light_edges.1.max(light);
         let difference = expected.compare(&self.screen);
         if difference.pixels == 0 {
             return;
@@ -312,6 +363,8 @@ impl PixelCheck {
         println!("CHECK {} of {} frames wrong", self.wrong.len(), self.frames);
         let [strips, elements] = self.highlighted;
         println!("HIGHLIGHTS in strips {strips} | in elements {elements} frames");
+        let (frames, most) = self.light_edges;
+        println!("EDGES light in {frames} frames | at most {most} pixels");
         for (frame, d) in self.wrong.iter().take(10) {
             println!(
                 "  frame {frame}: {} pixels within {:?}",
@@ -366,6 +419,25 @@ mod tests {
             dst: Rect::new(0.0, 0.0, size, size),
             sharp,
         }
+    }
+
+    #[test]
+    fn light_edges_of_dark_pages_are_counted() {
+        let mut e = Expected::new(10, 10);
+        let page = Rect::new(2.0, 3.0, 6.0, 5.0);
+        e.page(page, ALL);
+        let inside = |x, y| (2..8).contains(&x) && (3..8).contains(&y);
+        let on_desk = |shade: &dyn Fn(usize, usize) -> u8| {
+            screen(10, 10, |x, y| {
+                [if inside(x, y) { shade(x, y) } else { 200 }; 3]
+            })
+        };
+        assert_eq!(e.light_edges(&on_desk(&|_, _| 0)), 0);
+        assert_eq!(e.light_edges(&on_desk(&|_, _| 255)), 0, "a light page");
+        assert_eq!(e.light_edges(&on_desk(&|x, _| (x == 7) as u8 * 255)), 5);
+        assert_eq!(e.light_edges(&on_desk(&|_, y| (y == 3) as u8 * 255)), 6);
+        e.ignore(Rect::new(7.0, 0.0, 1.0, 9.0));
+        assert_eq!(e.light_edges(&on_desk(&|x, _| (x == 7) as u8 * 255)), 0);
     }
 
     #[test]

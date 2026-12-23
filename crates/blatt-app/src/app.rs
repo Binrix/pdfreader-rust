@@ -1140,7 +1140,7 @@ impl App {
         out.fill(clip, clip, rgb(theme.get_desk()));
         for page in &frame.pages {
             out.ignore(in_window(page.rect.inflate(shadow, shadow)));
-            out.fill(in_window(page.rect), clip, [255; 3]);
+            out.page(in_window(page.rect), clip);
         }
         for tile in &frame.tiles {
             out.tile(tile, in_window(tile.dst), clip);

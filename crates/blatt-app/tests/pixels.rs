@@ -12,23 +12,9 @@ use std::process::Command;
 /// Pages of changing size full of bars, so that every misplaced tile shows, with
 /// some text to search for. A few lines overlap, and some reach past the page.
 fn striped_pdf(pages: usize) -> String {
-    let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
-    let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        format!(
-            "<< /Type /Pages /Kids [{kids}] /Count {pages} /Resources << /Font << /F {} 0 R >> >> >>",
-            3 + 2 * pages
-        ),
-    ];
-    for page in 0..pages {
-        let (width, height) = [(595, 842), (842, 595), (420, 595)][page % 3];
-        let rotate = if page % 4 == 3 { 90 } else { 0 };
-        objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Rotate {rotate} \
-             /Contents {} 0 R >>",
-            4 + 2 * page
-        ));
-        let bars: String = (0..height / 9)
+    let sizes = [(595.0, 842.0), (842.0, 595.0), (420.0, 595.0)];
+    pdf(pages, sizes, |page, width, height| {
+        let bars: String = (0..height as usize / 9)
             .map(|i| {
                 let shade = (i * 7 + page) % 10;
                 let start = 20 + (i * 13) % 60;
@@ -39,18 +25,56 @@ fn striped_pdf(pages: usize) -> String {
                 )
             })
             .collect();
-        let lines: String = (1..12)
-            .map(|i| {
-                format!(
-                    "1 0 0 1 90 {} Tm (Here the {i}th line meets the bars) Tj\n",
-                    i * 45
-                )
-            })
-            .collect();
-        let odd_lines: String = [(90, 408), (90, 401), (width - 60, 300), (-30, 200)]
+        let odd_lines: String = [(90.0, 408), (90.0, 401), (width - 60.0, 300), (-30.0, 200)]
             .map(|(x, y)| format!("1 0 0 1 {x} {y} Tm (These letters are elsewhere) Tj\n"))
             .concat();
-        let content = format!("{bars}BT 0 g /F 14 Tf\n{lines}{odd_lines}ET");
+        format!("{bars}BT 0 g /F 14 Tf\n{}{odd_lines}ET", lines())
+    })
+}
+
+/// Black pages of sizes that are no whole pixels at any zoom, with text away from the edges.
+fn black_pdf(pages: usize) -> String {
+    let sizes = [(595.276, 841.89), (841.89, 595.276), (419.53, 595.276)];
+    pdf(pages, sizes, |_, _, _| {
+        format!("0 g -9 -9 999 999 re f BT 0.1 g /F 14 Tf\n{}ET", lines())
+    })
+}
+
+/// Lines of text that end well inside every page.
+fn lines() -> String {
+    (1..12)
+        .map(|i| {
+            format!(
+                "1 0 0 1 90 {} Tm (Here the {i}th line meets the bars) Tj\n",
+                i * 45
+            )
+        })
+        .collect()
+}
+
+/// A document with pages of `sizes` in turn; `content` gets the page and its size.
+fn pdf(
+    pages: usize,
+    sizes: [(f64, f64); 3],
+    content: impl Fn(usize, f64, f64) -> String,
+) -> String {
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {pages} /Resources << /Font << /F {} 0 R >> >> >>",
+            3 + 2 * pages
+        ),
+    ];
+    for page in 0..pages {
+        let (width, height) = sizes[page % 3];
+        let rotate = if page % 4 == 3 { 90 } else { 0 };
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Rotate {rotate} \
+             /Contents {} 0 R >>",
+            4 + 2 * page
+        ));
+        let content = content(page, width, height);
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
@@ -71,8 +95,8 @@ fn striped_pdf(pages: usize) -> String {
     out + &format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
 }
 
-/// Runs the check with settings that start at a zoom of `percent`.
-fn check(folder: &Path, pdf: &Path, percent: u32) {
+/// Runs the check with settings that start at a zoom of `percent` and returns its report.
+fn check(folder: &Path, pdf: &Path, percent: u32) -> String {
     // Where the settings are on Windows, macOS and Linux.
     for place in ["Blatt", "Library/Application Support/Blatt", "blatt"] {
         let place = folder.join(place);
@@ -99,6 +123,7 @@ fn check(folder: &Path, pdf: &Path, percent: u32) {
         matches!(counts[..], [strips, elements] if strips > 50 && elements > 50),
         "start at {percent} %: {report}"
     );
+    report.into_owned()
 }
 
 #[test]
@@ -112,5 +137,10 @@ fn every_frame_shows_what_the_viewer_core_asked_for() {
     for percent in [100, 220] {
         check(&folder, &pdf, percent);
     }
+
+    let pdf = folder.join("black.pdf");
+    std::fs::write(&pdf, black_pdf(60)).unwrap();
+    let report = check(&folder, &pdf, 100);
+    assert!(report.contains("EDGES light in 0 frames"), "{report}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
