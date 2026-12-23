@@ -8,10 +8,11 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 /// Pages of changing size full of bars, so that every misplaced tile shows, with
 /// some text to search for. A few lines overlap, and some reach past the page.
-fn striped_pdf(pages: usize) -> String {
+fn striped_pdf(pages: usize) -> Arc<[u8]> {
     let sizes = [(595.0, 842.0), (842.0, 595.0), (420.0, 595.0)];
     pdf(pages, sizes, |page, width, height| {
         let bars: String = (0..height as usize / 9)
@@ -33,7 +34,7 @@ fn striped_pdf(pages: usize) -> String {
 }
 
 /// Black pages of sizes that are no whole pixels at any zoom, with text away from the edges.
-fn black_pdf(pages: usize) -> String {
+fn black_pdf(pages: usize) -> Arc<[u8]> {
     let sizes = [(595.276, 841.89), (841.89, 595.276), (419.53, 595.276)];
     pdf(pages, sizes, |_, _, _| {
         format!("0 g -9 -9 999 999 re f BT 0.1 g /F 14 Tf\n{}ET", lines())
@@ -57,42 +58,13 @@ fn pdf(
     pages: usize,
     sizes: [(f64, f64); 3],
     content: impl Fn(usize, f64, f64) -> String,
-) -> String {
-    let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
-    let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        format!(
-            "<< /Type /Pages /Kids [{kids}] /Count {pages} /Resources << /Font << /F {} 0 R >> >> >>",
-            3 + 2 * pages
-        ),
-    ];
-    for page in 0..pages {
+) -> Arc<[u8]> {
+    blatt_testkit::pdf::document((0..pages).map(|page| {
         let (width, height) = sizes[page % 3];
         let rotate = if page % 4 == 3 { 90 } else { 0 };
-        objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Rotate {rotate} \
-             /Contents {} 0 R >>",
-            4 + 2 * page
-        ));
-        let content = content(page, width, height);
-        objects.push(format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        ));
-    }
-    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
-    let mut out = String::from("%PDF-1.7\n");
-    let mut offsets = Vec::new();
-    for (i, body) in objects.iter().enumerate() {
-        offsets.push(out.len());
-        out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
-    }
-    let (xref, size) = (out.len(), objects.len() + 1);
-    out.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
-    for o in offsets {
-        out.push_str(&format!("{o:010} 00000 n \n"));
-    }
-    out + &format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+        let entries = format!("/MediaBox [0 0 {width} {height}] /Rotate {rotate}");
+        (entries, content(page, width, height))
+    }))
 }
 
 /// Runs the check with settings that start at a zoom of `percent` and returns its report.

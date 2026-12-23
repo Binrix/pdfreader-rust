@@ -517,6 +517,7 @@ version = "0.1.0"
 dependencies = [
  "blatt-render",
  "blatt-render-hayro",
+ "blatt-testkit",
  "blatt-text",
  "blatt-view",
  "glow",
@@ -552,6 +553,7 @@ name = "blatt-render-hayro"
 version = "0.1.0"
 dependencies = [
  "blatt-render",
+ "blatt-testkit",
  "hayro",
  "vello_cpu",
 ]
@@ -561,13 +563,22 @@ name = "blatt-render-pdfium"
 version = "0.1.0"
 dependencies = [
  "blatt-render",
+ "blatt-testkit",
  "pdfium-render",
+]
+
+[[package]]
+name = "blatt-testkit"
+version = "0.1.0"
+dependencies = [
+ "blatt-render",
 ]
 
 [[package]]
 name = "blatt-text"
 version = "0.1.0"
 dependencies = [
+ "blatt-testkit",
  "hayro-interpret",
 ]
 
@@ -4019,6 +4030,7 @@ dependencies = [
  "blatt-render",
  "blatt-render-hayro",
  "blatt-render-pdfium",
+ "blatt-testkit",
  "png",
 ]
 

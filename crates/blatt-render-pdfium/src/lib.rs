@@ -353,7 +353,7 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blatt_render::{DEFAULT_TILE_EDGE, Priority};
+    use blatt_testkit::{backend, pdf::one_page};
     use std::sync::OnceLock;
 
     const NEEDS_PDFIUM: &str =
@@ -368,183 +368,41 @@ mod tests {
         })
     }
 
-    /// One A4 page with a black rectangle over the top-left quarter.
-    fn a4_with_black_corner() -> Arc<[u8]> {
-        one_page("0 0 595 842", "0 0 0 rg 0 421 297.5 421 re f")
-    }
-
-    /// One page with this `/MediaBox`, showing `content`.
-    fn one_page(media_box: &str, content: &str) -> Arc<[u8]> {
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [{media_box}] /Contents 4 0 R >>"),
-            format!(
-                "<< /Length {} >>\nstream\n{content}\nendstream",
-                content.len()
-            ),
-        ];
-        let mut pdf = String::from("%PDF-1.7\n");
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
-        }
-        let xref = pdf.len();
-        pdf.push_str(&format!(
-            "xref\n0 {}\n0000000000 65535 f \n",
-            objects.len() + 1
-        ));
-        for o in offsets {
-            pdf.push_str(&format!("{o:010} 00000 n \n"));
-        }
-        pdf.push_str(&format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        ));
-        Arc::from(pdf.into_bytes())
-    }
-
-    fn request(col: u32, row: u32) -> TileRequest {
-        TileRequest {
-            page: 0,
-            scale: 1.0,
-            edge: DEFAULT_TILE_EDGE,
-            col,
-            row,
-            priority: Priority::Visible,
-        }
-    }
-
-    fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 4] {
-        let i = ((y * tile.width + x) * 4) as usize;
-        tile.rgba[i..i + 4].try_into().unwrap()
-    }
-
     #[test]
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn opens_and_reports_page_size() {
-        let r = renderer();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-        assert_eq!(r.page_count(&doc), 1);
-        assert_eq!(
-            r.page_size(&doc, 0).unwrap(),
-            Size {
-                width: 595.0,
-                height: 842.0
-            }
-        );
-        assert_eq!(
-            r.page_size(&doc, 1).unwrap_err(),
-            Error::PageOutOfRange { page: 1, count: 1 }
-        );
+        let no_page_1 = Error::PageOutOfRange { page: 1, count: 1 };
+        backend::check_page_size(renderer(), &no_page_1);
     }
 
     #[test]
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn tiles_land_at_the_right_place() {
-        let r = renderer();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-        let cancel = CancelToken::new();
-
-        let top_left = r
-            .render_tile(&doc, &request(0, 0), &cancel)
-            .unwrap()
-            .unwrap();
-        assert_eq!((top_left.width, top_left.height), (256, 256));
-        assert_eq!(pixel(&top_left, 10, 10), [0, 0, 0, 255]);
-
-        // At scale 1 the rectangle ends at x = 297.5, inside tile column 1.
-        let edge = r
-            .render_tile(&doc, &request(1, 0), &cancel)
-            .unwrap()
-            .unwrap();
-        assert_eq!(pixel(&edge, 10, 10), [0, 0, 0, 255]);
-        assert_eq!(pixel(&edge, 100, 10), [255, 255, 255, 255]);
-
-        let bottom_right = r
-            .render_tile(&doc, &request(2, 3), &cancel)
-            .unwrap()
-            .unwrap();
-        assert_eq!((bottom_right.width, bottom_right.height), (83, 74));
-        assert_eq!(pixel(&bottom_right, 40, 40), [255, 255, 255, 255]);
+        backend::check_tile_places(renderer());
     }
 
     #[test]
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn whole_page_matches_small_tiles() {
         let r = renderer();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-        let cancel = CancelToken::new();
-        let whole = TileRequest {
-            edge: 1024,
-            ..request(0, 0)
-        };
-        let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
-        assert_eq!((page.width, page.height), (595, 842));
-
-        for (col, row) in [(1, 0), (2, 3), (1, 1)] {
-            let tile = r
-                .render_tile(&doc, &request(col, row), &cancel)
-                .unwrap()
-                .unwrap();
-            for y in 0..tile.height {
-                for x in 0..tile.width {
-                    let (px, py) = (col * DEFAULT_TILE_EDGE + x, row * DEFAULT_TILE_EDGE + y);
-                    assert_eq!(
-                        pixel(&tile, x, y),
-                        pixel(&page, px, py),
-                        "tile ({col},{row}) at ({x},{y})"
-                    );
-                }
-            }
-        }
+        let doc = r.open(backend::a4_with_black_corner()).unwrap();
+        let page = backend::render(r, &doc, &backend::whole_page(1.0));
+        backend::check_tiles_match(r, &doc, &page);
     }
 
     #[test]
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn black_pages_are_black_up_to_every_edge() {
         let r = renderer();
-        let doc = r
-            .open(one_page("0 0 595.276 841.89", "0 g -9 -9 999 999 re f"))
-            .unwrap();
-        for scale in (10..60).map(|i| i as f32 * 0.043) {
-            let whole = TileRequest {
-                scale,
-                edge: 4096,
-                ..request(0, 0)
-            };
-            let tile = r.render_tile(&doc, &whole, &CancelToken::new());
-            let tile = tile.unwrap().unwrap();
-            for (x, y) in [
-                (0, 50),
-                (50, 0),
-                (tile.width - 1, 50),
-                (50, tile.height - 1),
-            ] {
-                assert_eq!(pixel(&tile, x, y), [0, 0, 0, 255], "({x}, {y}) at {scale}");
-            }
-        }
+        let data = one_page("/MediaBox [0 0 595.276 841.89]", backend::BLACK_PAGE);
+        let doc = r.open(data).unwrap();
+        backend::check_black_edges(r, &doc, (10..60).map(|i| i as f32 * 0.043));
     }
 
     #[test]
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn cancelled_and_out_of_range_requests() {
-        let r = renderer();
-        let doc = r.open(a4_with_black_corner()).unwrap();
-
-        let cancel = CancelToken::new();
-        cancel.cancel();
-        assert!(
-            r.render_tile(&doc, &request(0, 0), &cancel)
-                .unwrap()
-                .is_none()
-        );
-
-        let err = r
-            .render_tile(&doc, &request(9, 9), &CancelToken::new())
-            .unwrap_err();
-        assert_eq!(err, Error::TileOutOfRange);
+        backend::check_refused_tiles(renderer(), &Error::TileOutOfRange);
     }
 
     #[test]

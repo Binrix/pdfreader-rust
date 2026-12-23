@@ -12,5 +12,8 @@ blatt-render.workspace = true
 hayro.workspace = true
 vello_cpu.workspace = true
 
+[dev-dependencies]
+blatt-testkit.workspace = true
+
 [lints]
 workspace = true

@@ -11,5 +11,8 @@ publish.workspace = true
 blatt-render.workspace = true
 pdfium-render.workspace = true
 
+[dev-dependencies]
+blatt-testkit.workspace = true
+
 [lints]
 workspace = true

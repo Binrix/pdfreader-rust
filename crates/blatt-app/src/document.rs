@@ -449,31 +449,8 @@ mod tests {
         }
     }
 
-    fn pdf(kids: usize) -> Vec<u8> {
-        let refs: String = (0..kids).map(|i| format!("{} 0 R ", i + 3)).collect();
-        let mut objects = vec![
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            format!("<< /Type /Pages /Kids [{refs}] /Count {kids} >>"),
-        ];
-        for _ in 0..kids {
-            objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".into());
-        }
-        let mut out = String::from("%PDF-1.7\n");
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(out.len());
-            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
-        }
-        let xref = out.len();
-        let size = objects.len() + 1;
-        out.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
-        for o in offsets {
-            out.push_str(&format!("{o:010} 00000 n \n"));
-        }
-        out.push_str(&format!(
-            "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
-        ));
-        out.into_bytes()
+    fn empty_pages(count: usize) -> Arc<[u8]> {
+        blatt_testkit::pdf::document(vec![("/MediaBox [0 0 200 300]", ""); count])
     }
 
     fn load_error(path: &Path) -> OpenError {
@@ -500,7 +477,7 @@ mod tests {
 
     #[test]
     fn opening_delivers_the_document_and_then_its_first_page() {
-        let file = TempFile::new("two.pdf", &pdf(2));
+        let file = TempFile::new("two.pdf", &empty_pages(2));
         let (outbox, inbox) = channel(|| {});
         open(file.0.clone(), 7, VIEW, outbox);
 
@@ -534,7 +511,7 @@ mod tests {
 
     #[test]
     fn closing_a_document_ends_its_threads() {
-        let file = TempFile::new("close.pdf", &pdf(1));
+        let file = TempFile::new("close.pdf", &empty_pages(1));
         let (outbox, inbox) = channel(|| {});
         open(file.0.clone(), 1, VIEW, outbox);
         // Dropping the messages drops the document; the channel then loses its last sender.

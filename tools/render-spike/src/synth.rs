@@ -6,6 +6,9 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+
+use blatt_testkit::pdf::document;
 
 use crate::Result;
 
@@ -41,60 +44,19 @@ pub fn write_all(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build(pages: u32, kind: Kind) -> Vec<u8> {
-    // Fixed numbering: 1 catalog, 2 page tree, 3 font, then a page and its content stream per page.
-    let page_obj = |i: u32| 4 + 2 * i;
-    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", page_obj(i))).collect();
-
-    let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        format!(
-            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
-            kids.join(" ")
-        ),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-    ];
-    for i in 0..pages {
+fn build(pages: u32, kind: Kind) -> Arc<[u8]> {
+    document((0..pages).map(|i| {
         let content = match kind {
             Kind::Text => text_page(i, pages),
             Kind::Vector => vector_page(i),
         };
-        objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
-             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
-            page_obj(i) + 1
-        ));
-        objects.push(format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        ));
-    }
-    assemble(&objects)
-}
-
-fn assemble(objects: &[String]) -> Vec<u8> {
-    let mut pdf = String::from("%PDF-1.7\n");
-    let mut offsets = Vec::with_capacity(objects.len());
-    for (i, body) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        let _ = write!(pdf, "{} 0 obj\n{body}\nendobj\n", i + 1);
-    }
-    let xref = pdf.len();
-    let _ = write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for o in offsets {
-        let _ = writeln!(pdf, "{o:010} 00000 n ");
-    }
-    let _ = write!(
-        pdf,
-        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-        objects.len() + 1
-    );
-    pdf.into_bytes()
+        ("/MediaBox [0 0 595 842]", content)
+    }))
 }
 
 fn text_page(index: u32, total: u32) -> String {
     let mut s = format!(
-        "BT /F1 22 Tf 56 770 Td (Page {} of {total}) Tj ET\nBT /F1 10.5 Tf 56 740 Td 14 TL\n",
+        "BT /F 22 Tf 56 770 Td (Page {} of {total}) Tj ET\nBT /F 10.5 Tf 56 740 Td 14 TL\n",
         index + 1
     );
     // Deterministic pseudo-random words, so every run measures identical files.
@@ -137,7 +99,7 @@ mod tests {
 
     #[test]
     fn synthetic_files_open_with_blatt_pdf() {
-        for (_, pages, kind) in [(0, 2, Kind::Text), (0, 1, Kind::Vector)] {
+        for (pages, kind) in [(2, Kind::Text), (1, Kind::Vector)] {
             let bytes = build(pages, kind);
             let doc = blatt_pdf::Document::open(bytes).unwrap();
             assert_eq!(doc.version().to_string(), "1.7");
