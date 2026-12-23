@@ -1,6 +1,6 @@
 # Fahrplan
 
-Stand: 22. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
+Stand: 23. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
 
 Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte „wartet auf“ zeigt, was vorher fertig sein muss.
 
@@ -17,15 +17,32 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 6 | Oberfläche | `blatt-app` öffnet, scrollt und zoomt PDFs in einem Slint-Fenster. Erste Seite scharf nach 0,42 s, Scrollen mit 120 Hz. [oberflaeche.md](oberflaeche.md) |
 | 7 | Suche, Miniaturen, Gliederungsleiste | Suche mit erstem Treffer nach etwa 10 ms, Seitenleiste mit Gliederung und Miniaturen, Pixeltest für jedes gezeichnete Bild. Start und Bildrate unverändert. [suche-seitenleiste.md](suche-seitenleiste.md) |
 
+### Code-Bewertung
+
+Nach Schritt 7 wurde der Code in drei Sitzungen bewertet: Viewer-Kern, Renderer und Suche, Lesbarkeit. Alle empfohlenen Vorschläge sind umgesetzt, in acht Paketen. Die Werte sind Mediane auf dem Entwicklungsrechner.
+
+| Paket | Ergebnis |
+|---|---|
+| 1 Fehler und Grundlagen | Kleine Fehler behoben, Rust-Version, Formatierung und Lizenztexte festgelegt |
+| 2 Suchtext behalten | In 5.000 Seiten ist jede weitere Suche nach etwa 25 ms fertig. [suche-seitenleiste.md](suche-seitenleiste.md) |
+| 3 Schneller Start | Erste Seite scharf nach 251 statt 419 ms. [schneller-start.md](schneller-start.md) |
+| 4 Zoomen und Speicher | Nach 48 Zoomschritten scharf nach 23 statt 132 ms, 525 statt 1.266 MB. [zoomen-speicher.md](zoomen-speicher.md) |
+| 5 Viele Suchtreffer | 120 statt 90 bis 98 Bilder/s bei tausenden Treffern. [suche-seitenleiste.md](suche-seitenleiste.md) |
+| 6 Dunkle Seiten | Keine helle Linie mehr am rechten und unteren Rand. [seitenrand.md](seitenrand.md) |
+| 7 Bildlastige Seiten | JPEG-2000-Seite nach dem Zoomen scharf nach 226 statt 507 ms. [bildseiten.md](bildseiten.md) |
+| 8 Aufräumen | `app.rs` aufgeteilt, gemeinsame Test-Werkzeuge in `blatt-testkit`, Suche über weiche Trennstriche am Zeilenende |
+
+Zurückgestellt sind weitere Lints, das Zusammenlegen von `History` und Zustand in `blatt-doc` (beim Anbinden des Bearbeitens) und eine erweiterbare Plugin-API (vor API 1.0).
+
 ## Entschieden: FemtoVG als Slint-Renderer
 
-`blatt-app` nutzt FemtoVG. Skia zeigt die erste Seite zwar gut 0,1 s früher, lädt beim Build aber vorkompilierte Bibliotheken von GitHub, und das ist nicht gewünscht. `require_opengl()` wird nicht gesetzt: Es spart nur rund 30 ms, und ohne OpenGL würde Slint dann nicht mehr auf den Software-Renderer ausweichen. Die erste Seite ist so nach etwa 0,43 s scharf.
+`blatt-app` nutzt FemtoVG. Skia zeigte die erste Seite im Vergleich zwar gut 0,1 s früher, lädt beim Build aber vorkompilierte Bibliotheken von GitHub, und das ist nicht gewünscht. `require_opengl()` wird nicht gesetzt: Es spart nur rund 30 ms, und ohne OpenGL würde Slint dann nicht mehr auf den Software-Renderer ausweichen. Seit der eigenen Kopie von FemtoVG ist die erste Seite nach etwa 0,25 s scharf, siehe [schneller-start.md](schneller-start.md).
 
 ## Viewer 0.1
 
 Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
-Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Text markieren und kopieren, anklickbare Links, Trefferliste, Einzel- und Doppelseite, zuletzt geöffnete Dateien mit Leseposition und Drucken. Als Nächstes steht die Bewertung des tempokritischen Codes an, siehe „Später und nebenbei“.
+Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Text markieren und kopieren, anklickbare Links, Trefferliste, Einzel- und Doppelseite, zuletzt geöffnete Dateien mit Leseposition und Drucken. Welche Funktion als Nächstes kommt, ist noch nicht entschieden.
 
 ## Bearbeiten 0.2
 
@@ -37,7 +54,8 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 
 ## Später und nebenbei
 
-- **Code-Bewertung mit höherem Denkaufwand** (als Nächstes): Den Code prüfen, der über das Tempo entscheidet: Planer und Kachel-Cache in `blatt-view`, `blatt-render-hayro`, das Zeichnen in `blatt-app` (`app`, `tiles`, `backlog`) sowie Miniaturen und Suche. Bekannt ist, dass tausende Treffer bei 33 % Zoom die Bildrate auf 112 drücken, mit einzelnen Bildern von 35 ms. Gefragt sind Vorschläge zu Optimierungen, Lesbarkeit und Best Practices. Tempo-Vorschläge werden mit Messungen belegt, umgesetzt wird erst nach Auswahl. Danach nach jedem Schritt wiederholen, der solchen Code ändert.
+- **Code-Bewertung:** Nach jedem Schritt wiederholen, der tempokritischen Code ändert, mit höherem Denkaufwand. Tempo-Vorschläge werden mit Messungen belegt, umgesetzt wird erst nach Auswahl.
+- **Entpackte Bilder behalten:** Nach jedem Zoomschritt entpackt hayro ein großes Bild noch einmal. Das zu sparen, geht nur in hayro selbst, als Beitrag oder eigene Kopie, siehe [bildseiten.md](bildseiten.md). Noch nicht entschieden.
 - **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Die Lizenzliste der Abhängigkeiten ist Pflicht vor einer Veröffentlichung. Siehe [oberflaeche.md](oberflaeche.md).
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften. Im selben Schritt: Text durchsuchbar machen, dessen Schrift nur Glyphennummern nennt (`g138`), indem die installierte Originalschrift die Buchstaben liefert und die Zeichenbreiten die Zuordnung bestätigen. Mit Cambria und `pdfjs-TAMReview` passten im Versuch alle 80 Zeichen, siehe [suche-seitenleiste.md](suche-seitenleiste.md). Denkaufwand: high.
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.

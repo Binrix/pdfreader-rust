@@ -18,6 +18,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
+| `blatt-testkit` | Nur für Tests: kleine Test-PDFs und gemeinsame Prüfungen für jeden `Renderer`. |
 | `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Zoom, Suche, Gliederung und Miniaturen. |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
@@ -51,7 +52,7 @@ cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 
 Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md)
 
-Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet zweimal nacheinander für je etwa 20 Sekunden ein Fenster und läuft nur auf Anforderung:
+Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet dreimal nacheinander ein Fenster, dauert zusammen gut 70 Sekunden und läuft nur auf Anforderung:
 
 ```powershell
 cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
