@@ -17,6 +17,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 6 | Oberfläche | `blatt-app` öffnet, scrollt und zoomt PDFs in einem Slint-Fenster. Erste Seite scharf nach 0,42 s, Scrollen mit 120 Hz. [oberflaeche.md](oberflaeche.md) |
 | 7 | Suche, Miniaturen, Gliederungsleiste | Suche mit erstem Treffer nach etwa 10 ms, Seitenleiste mit Gliederung und Miniaturen, Pixeltest für jedes gezeichnete Bild. Start und Bildrate unverändert. [suche-seitenleiste.md](suche-seitenleiste.md) |
 | 10 | Text auswählen und kopieren | Mit Maus und Tastatur, auch über Seiten hinweg. 120 Bilder/s, auch wenn 1.298 Seiten ausgewählt sind; sie zu kopieren dauert rund 1 s. [textauswahl.md](textauswahl.md) |
+| 11 | Dateidialog | Ein im Dialog gewähltes Dokument erscheint unter Windows nach unter 0,1 statt gut 5 s, über die eigene Crate `blatt-dialog`. [oberflaeche.md](oberflaeche.md#dateidialog) |
 
 ### Code-Bewertung
 
@@ -57,7 +58,7 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 
 - **Code-Bewertung:** Nach jedem Schritt wiederholen, der tempokritischen Code ändert, mit höherem Denkaufwand. Tempo-Vorschläge werden mit Messungen belegt, umgesetzt wird erst nach Auswahl.
 - **Entpackte Bilder behalten:** Nach jedem Zoomschritt entpackt hayro ein großes Bild noch einmal. Das zu sparen, geht nur in hayro selbst, als Beitrag oder eigene Kopie, siehe [bildseiten.md](bildseiten.md). Noch nicht entschieden.
-- **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Die Lizenzliste der Abhängigkeiten ist Pflicht vor einer Veröffentlichung. Siehe [oberflaeche.md](oberflaeche.md).
+- **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind der Dateidialog unter Linux und macOS, Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Die Lizenzliste der Abhängigkeiten ist Pflicht vor einer Veröffentlichung. Siehe [oberflaeche.md](oberflaeche.md).
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften. Im selben Schritt: Text durchsuchbar machen, dessen Schrift nur Glyphennummern nennt (`g138`), indem die installierte Originalschrift die Buchstaben liefert und die Zeichenbreiten die Zuordnung bestätigen. Mit Cambria und `pdfjs-TAMReview` passten im Versuch alle 80 Zeichen, siehe [suche-seitenleiste.md](suche-seitenleiste.md). Denkaufwand: high.
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
 - **Slint:** Drei Detailfragen zur Lizenz stehen in [lizenz-slint.md](lizenz-slint.md). Die Frage zu Plugin-Panels muss geklärt sein, bevor die Plugin-API festgeschrieben wird.
