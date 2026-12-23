@@ -1,6 +1,6 @@
 //! Runs Blatt in a real window and compares every frame it draws.
 //!
-//! Needs a desktop with OpenGL and takes about 40 seconds, so it only runs on request:
+//! Needs a desktop with OpenGL and takes a little over a minute, so it only runs on request:
 //!
 //! ```text
 //! cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
