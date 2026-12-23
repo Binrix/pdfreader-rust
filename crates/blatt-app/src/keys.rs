@@ -1,6 +1,8 @@
-//! Keyboard shortcuts.
+//! Commands, and the keys and buttons that stand for them.
 
 use slint::platform::Key;
+
+use crate::Action;
 
 /// Returns the character that `text` consists of, or `None` if it is longer or empty.
 fn single_char(text: &str) -> Option<char> {
@@ -51,7 +53,7 @@ impl ListKey {
     }
 }
 
-/// What a key press asks for.
+/// What the user asks for with a key, a button or the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
@@ -124,6 +126,19 @@ impl Command {
             _ if is(Key::End) => Self::End,
             _ => return None,
         })
+    }
+}
+
+impl From<Action> for Command {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Open => Self::Open,
+            Action::ZoomIn => Self::ZoomIn,
+            Action::ZoomOut => Self::ZoomOut,
+            Action::ActualSize => Self::ActualSize,
+            Action::FitWidth => Self::FitWidth,
+            Action::FitPage => Self::FitPage,
+        }
     }
 }
 

@@ -102,17 +102,12 @@ pub fn create(
 }
 
 fn connect(ui: &MainWindow) {
-    ui.on_open(|| with_app(App::choose_file));
+    ui.on_run(|action| with_app(|app| app.run(action.into())));
     ui.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
     ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
     ui.on_go_to(|text| with_app(|app| app.go_to(&text)));
-    ui.on_zoom_in(|| with_app(|app| app.run(Command::ZoomIn)));
-    ui.on_zoom_out(|| with_app(|app| app.run(Command::ZoomOut)));
-    ui.on_actual_size(|| with_app(|app| app.run(Command::ActualSize)));
-    ui.on_fit_width(|| with_app(|app| app.run(Command::FitWidth)));
-    ui.on_fit_page(|| with_app(|app| app.run(Command::FitPage)));
     ui.on_view_changed(|| with_app(App::view_changed));
     ui.on_wheel(|dx, dy, x, y, ctrl, shift| {
         with_app(|app| app.wheel((dx, dy), (x, y), ctrl, shift));

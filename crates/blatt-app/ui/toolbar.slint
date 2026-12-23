@@ -1,6 +1,9 @@
 import { Theme, Modal } from "theme.slint";
 import { IconButton, TextButton, PageField } from "controls.slint";
 
+// What a button or menu entry asks the application to do; keys.rs turns it into a command.
+export enum Action { open, zoom-in, zoom-out, actual-size, fit-width, fit-page }
+
 export component Toolbar inherits Rectangle {
     in property <string> document-name;
     in property <bool> has-document;
@@ -15,15 +18,10 @@ export component Toolbar inherits Rectangle {
     in property <bool> sidebar-open;
     in property <bool> find-open;
 
-    callback open;
+    callback run(action: Action);
     callback about;
     callback quit;
     callback go-to(text: string);
-    callback zoom-in;
-    callback zoom-out;
-    callback actual-size;
-    callback fit-width;
-    callback fit-page;
     callback leave-page-field;
     callback toggle-sidebar;
     callback toggle-find;
@@ -47,7 +45,7 @@ export component Toolbar inherits Rectangle {
                 Menu {
                     MenuItem {
                         title: @tr("Open…");
-                        activated => { root.open(); }
+                        activated => { root.run(Action.open); }
                     }
                     MenuSeparator { }
                     MenuItem {
@@ -63,17 +61,17 @@ export component Toolbar inherits Rectangle {
                     MenuItem {
                         title: @tr("Actual size");
                         enabled: root.has-document;
-                        activated => { root.actual-size(); }
+                        activated => { root.run(Action.actual-size); }
                     }
                     MenuItem {
                         title: @tr("Fit width");
                         enabled: root.has-document;
-                        activated => { root.fit-width(); }
+                        activated => { root.run(Action.fit-width); }
                     }
                     MenuItem {
                         title: @tr("Fit page");
                         enabled: root.has-document;
-                        activated => { root.fit-page(); }
+                        activated => { root.run(Action.fit-page); }
                     }
                     MenuSeparator { }
                     // The licence of Slint asks for this entry; see docs/lizenz-slint.md.
@@ -110,7 +108,7 @@ export component Toolbar inherits Rectangle {
                 label: @tr("Open");
                 shortcut: "Ctrl+O";
                 icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
-                clicked => { root.open(); }
+                clicked => { root.run(Action.open); }
             }
         }
         Text {
@@ -152,7 +150,7 @@ export component Toolbar inherits Rectangle {
                 shortcut: "Ctrl+−";
                 icon: "M6 12h12";
                 enabled: root.has-document;
-                clicked => { root.zoom-out(); }
+                clicked => { root.run(Action.zoom-out); }
             }
         }
         VerticalLayout {
@@ -163,7 +161,7 @@ export component Toolbar inherits Rectangle {
                 text: root.has-document ? root.zoom-percent + " %" : "–";
                 label: @tr("Zoom {} percent, reset to actual size", root.zoom-percent);
                 enabled: root.has-document;
-                clicked => { root.actual-size(); }
+                clicked => { root.run(Action.actual-size); }
                 Tooltip { text: @markdown("Actual size (Ctrl+0)"); }
             }
         }
@@ -175,7 +173,7 @@ export component Toolbar inherits Rectangle {
                 shortcut: "Ctrl++";
                 icon: "M6 12h12M12 6v12";
                 enabled: root.has-document;
-                clicked => { root.zoom-in(); }
+                clicked => { root.run(Action.zoom-in); }
             }
         }
         VerticalLayout {
@@ -187,7 +185,7 @@ export component Toolbar inherits Rectangle {
                 enabled: root.has-document;
                 checkable: true;
                 checked: root.has-document && root.fits-width;
-                clicked => { root.fit-width(); }
+                clicked => { root.run(Action.fit-width); }
             }
         }
         VerticalLayout {
@@ -199,7 +197,7 @@ export component Toolbar inherits Rectangle {
                 enabled: root.has-document;
                 checkable: true;
                 checked: root.has-document && root.fits-page;
-                clicked => { root.fit-page(); }
+                clicked => { root.run(Action.fit-page); }
             }
         }
         VerticalLayout {
