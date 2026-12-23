@@ -16,6 +16,7 @@ use blatt_view::Rect;
 use glow::HasContext;
 use slint::GraphicsAPI;
 
+use crate::app::with_app;
 use crate::pixels::Drawable;
 
 /// Rounding of blending on the GPU; anything beyond it is a wrong pixel.
@@ -247,6 +248,21 @@ impl Difference {
     }
 }
 
+/// Checks every frame from now on.
+pub fn install() {
+    let folder = std::env::temp_dir().join(format!("blatt-pixels-{}", std::process::id()));
+    with_app(|app| app.check = Some(PixelCheck::new(folder)));
+}
+
+/// Prints the result and returns whether every frame was right.
+///
+/// A check that has seen no frame, or was never installed, has not passed.
+pub fn passed() -> bool {
+    let mut passed = false;
+    with_app(|app| passed = app.check.as_ref().is_some_and(PixelCheck::report));
+    passed
+}
+
 /// Checks every frame of a run and remembers what was wrong.
 pub struct PixelCheck {
     gl: Option<glow::Context>,
@@ -262,7 +278,7 @@ pub struct PixelCheck {
 
 impl PixelCheck {
     /// Creates a check that writes pictures of the first wrong frames to `folder`.
-    pub fn new(folder: PathBuf) -> Self {
+    fn new(folder: PathBuf) -> Self {
         Self {
             gl: None,
             screen: Vec::new(),
@@ -358,7 +374,7 @@ impl PixelCheck {
     }
 
     /// Prints the result and returns whether every frame was right.
-    pub fn report(&self) -> bool {
+    fn report(&self) -> bool {
         println!("CHECK {} of {} frames wrong", self.wrong.len(), self.frames);
         let [strips, elements] = self.highlighted;
         println!("HIGHLIGHTS in strips {strips} | in elements {elements} frames");
@@ -418,6 +434,12 @@ mod tests {
             dst: Rect::new(0.0, 0.0, size, size),
             sharp,
         }
+    }
+
+    #[test]
+    fn a_check_that_never_ran_has_not_passed() {
+        assert!(!passed());
+        assert!(!PixelCheck::new(PathBuf::new()).report());
     }
 
     #[test]

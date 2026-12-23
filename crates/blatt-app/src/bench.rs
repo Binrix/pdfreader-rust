@@ -159,6 +159,9 @@ pub struct Bench {
     /// Start of the search and the time until its first match.
     search: Option<(Instant, Option<f64>)>,
     search_finished: bool,
+    /// Whether [`check`](crate::check) is to look at every frame of the script.
+    #[cfg(feature = "pixel-check")]
+    pub checks_pixels: bool,
 }
 
 fn full_script() -> VecDeque<Act> {
@@ -331,6 +334,8 @@ impl Bench {
         START.get_or_init(Instant::now);
         let mut path = None;
         let mut script = None;
+        #[cfg(feature = "pixel-check")]
+        let mut checks_pixels = false;
         for arg in std::env::args_os().skip(1) {
             match arg.to_str() {
                 Some("--startup") => script = Some(VecDeque::from([Act::FirstSharp])),
@@ -340,7 +345,10 @@ impl Bench {
                 Some("--bench-search") => script = Some(search_script(Act::Find("program"))),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
-                Some("--check-pixels") => script = Some(check_script()),
+                Some("--check-pixels") => {
+                    script = Some(check_script());
+                    checks_pixels = true;
+                }
                 _ => path = Some(PathBuf::from(arg)),
             }
         }
@@ -358,6 +366,8 @@ impl Bench {
             notches: 0,
             search: None,
             search_finished: false,
+            #[cfg(feature = "pixel-check")]
+            checks_pixels,
         });
         (bench, path)
     }
