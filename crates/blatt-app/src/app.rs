@@ -1095,6 +1095,7 @@ impl App {
             && let Some(expected) = self.expected_picture()
             && let Some(check) = &mut self.check
         {
+            check.highlights(self.highlights.forms());
             check.frame(_api, &expected);
         }
     }

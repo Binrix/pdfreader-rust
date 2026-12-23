@@ -204,6 +204,8 @@ pub struct PixelCheck {
     gl: Option<glow::Context>,
     screen: Vec<u8>,
     frames: usize,
+    /// Frames with highlights painted into strips, and with highlights made of elements.
+    highlighted: [usize; 2],
     wrong: Vec<(usize, Difference)>,
     folder: PathBuf,
 }
@@ -215,8 +217,16 @@ impl PixelCheck {
             gl: None,
             screen: Vec::new(),
             frames: 0,
+            highlighted: [0; 2],
             wrong: Vec::new(),
             folder,
+        }
+    }
+
+    /// Notes whether the frame has highlights in strips and whether it has some made of elements.
+    pub fn highlights(&mut self, forms: [bool; 2]) {
+        for (count, shown) in self.highlighted.iter_mut().zip(forms) {
+            *count += usize::from(shown);
         }
     }
 
@@ -300,6 +310,8 @@ impl PixelCheck {
     /// Prints the result and returns whether every frame was right.
     pub fn report(&self) -> bool {
         println!("CHECK {} of {} frames wrong", self.wrong.len(), self.frames);
+        let [strips, elements] = self.highlighted;
+        println!("HIGHLIGHTS in strips {strips} | in elements {elements} frames");
         for (frame, d) in self.wrong.iter().take(10) {
             println!(
                 "  frame {frame}: {} pixels within {:?}",

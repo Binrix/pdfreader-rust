@@ -304,6 +304,18 @@ fn check_script() -> VecDeque<Act> {
         wheel(-250.0, 0.04, 1.0),
         Act::Zoom("with matches", 50),
         wheel(-250.0, 0.04, 1.0),
+    ]);
+    // Around the zoom where highlights change from elements to images and back.
+    for zoom in [67, 90, 50, 25] {
+        script.extend([Act::Zoom("with matches", zoom), wheel(125.0, 0.04, 0.4)]);
+        for by in [1, 40, -7] {
+            script.extend([Act::FindStep(by), Act::Wait(0.05)]);
+        }
+    }
+    script.extend([
+        Act::Find("the"),
+        Act::Wait(0.2),
+        Act::Find("e"),
         Act::Sidebar(Some(SidebarTab::Outline)),
         wheel(125.0, 0.04, 0.5),
         Act::Find(""),
