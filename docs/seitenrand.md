@@ -121,9 +121,38 @@ Bei der Zeitung kommt der Unterschied vom Build, nicht vom Strecken: Dieselbe Pr
 | Mittlere / längste Arbeit | 0,9 / 5,0 ms | 0,9 / 5,0 ms (längster Lauf 9,7) |
 | Privater Speicher am Ende | 524 MB | 526 MB |
 
+`--bench-zoom` mit der Zeitung, ebenso gemessen:
+
+| | vorher | nachher |
+| --- | --- | --- |
+| Scharf, Schritt 1–12 | 99 ms (96–126) | 97 ms (96–102) |
+| Scharf, Schritt 37–48 | 97 ms (97–127) | 96 ms (95–97) |
+| Bilder/s | 119,4 (118,9–119,5) | 119,6 (119,5–119,8) |
+| Verpasste Bilder | 1 (1–9) | 1 (1–1) |
+| Mittlere / längste Arbeit | 0,9 / 4,5 ms | 0,8 / 4,0 ms |
+| Privater Speicher am Ende | 663 MB (641–665) | 641 MB (637–645) |
+
+`--bench`, je 3 Läufe abwechselnd. Verpasste Bilder und längste Arbeit für ein Bild:
+
+| Phase | `irs-p17-2023`: verpasst vorher | nachher | Arbeit vorher | nachher | Zeitung: verpasst vorher | nachher | Arbeit vorher | nachher |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Scrollen, 1,5 px/pt | 0 (0–0) | 0 (0–1) | 1,3 ms | 1,3 ms | 1 (0–2) | 0 (0–1) | 2,2 ms | 2,2 ms |
+| Zoomstufen | 0 (0–0) | 0 (0–0) | 3,4 ms | 3,5 ms | 0 (0–3) | 2 (0–5) | 2,5 ms (2,4–7,3) | 5,3 ms (2,5–7,6) |
+| Scrollen, 2,93 px/pt | 0 (0–1) | 0 (0–1) | 4,5 ms | 3,1 ms | 0 (0–1) | 0 (0–0) | 3,1 ms | 2,8 ms |
+| Schnelles Scrollen | 0 (0–1) | 1 (1–1) | 3,9 ms | 4,1 ms | 1 (0–1) | 0 (0–0) | 3,5 ms | 3,6 ms |
+| Schnelle Zoomfolge | 0 (0–0) | 0 (0–2) | 3,3 ms (3,1–3,6) | 4,5 ms (3,9–6,4) | 0 (0–1) | 0 (0–1) | 3,4 ms | 3,3 ms |
+
+Die Bildrate liegt in allen Phasen und beiden Fassungen bei 119,7 bis 120,0. Etwas höher ist nachher nur die längste Arbeit in der schnellen Zoomfolge bei `irs-p17-2023`. Sie bleibt unter der Zeit für ein Bild (8,3 ms), und in `--bench-zoom` zeigt sich kein solcher Unterschied.
+
 ## Geprüft
 
 - `cargo test --workspace --locked`, clippy mit und ohne `bench,pixel-check`, `cargo fmt`
-- Pixeltest: 0 falsche Bilder. Neu ist ein Dokument mit schwarzen Seiten; dort hatte in 1.668 Bildern keines einen hellen Rand. Ohne die Streckung findet der Test ihn in 1.466 von 1.649 Bildern.
+- Pixeltest: 0 von 1.585, 1.475 und 1.637 Bildern falsch. Neu ist das dritte Dokument mit schwarzen Seiten, dort hatte kein Bild einen hellen Rand. Ohne die Streckung findet der Test ihn in 1.466 von 1.649 Bildern.
+- Bildschirmfotos von schwarzen Seiten in A4, Letter, gedreht und mit `/CropBox`, am Anfang und nach dem Scrollen, dunkle Oberfläche. OpenGL bei 100 und 125 % und eingepasst, Software-Renderer bei 100 % und eingepasst. Vorher war bei 100 % rechts und unten eine Linie mit Helligkeit 217 bis 255 zu sehen, nachher ist kein helles Pixel mehr da. Zwischen Seite und Schatten bleibt keine Lücke.
 - Ohne die Streckung schlägt auch der neue Test in `blatt-render-hayro` fehl, ohne `NUDGE` der mit Buchstaben auf der Kachelgrenze.
 - PDFium: alle 6 Tests, darunter einer mit einer schwarzen Seite
+
+## Nicht geprüft
+
+- Bildschirmfotos mit heller Oberfläche und mit anderen Skalierungen als 125 %
+- Linux und macOS, andere Grafikkarten
