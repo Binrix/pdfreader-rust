@@ -73,6 +73,15 @@ pub fn system_clipboard() -> Clipboard {
     }))
 }
 
+/// Returns a clipboard that forgets everything, so that measuring does not cost the user theirs.
+#[cfg(feature = "bench")]
+pub fn no_clipboard() -> Clipboard {
+    Arc::new(Mutex::new(|text: String| {
+        std::hint::black_box(for_system(text));
+        Ok(())
+    }))
+}
+
 /// Ends lines the way programs on this system expect it.
 fn for_system(text: String) -> String {
     if cfg!(windows) {

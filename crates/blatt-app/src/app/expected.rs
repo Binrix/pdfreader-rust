@@ -88,6 +88,17 @@ impl App {
                     }
                 }
             }
+            // Worked out anew, so that a selection the window has missed is noticed.
+            let chars = self.selector.span().and_then(|s| s.on_page(page.index));
+            let text = document.page_texts.get(page.index);
+            let areas = chars.zip(text).map(|(chars, text)| text.areas(chars));
+            for r in areas.iter().flatten() {
+                let color = theme.get_selection();
+                if let Some(on_page) = clip.intersection(&in_window(page.rect)) {
+                    let alpha = f32::from(color.alpha()) / 255.0;
+                    out.blend(area(r), on_page, rgb(color), alpha);
+                }
+            }
         }
 
         let list = Rect::new(

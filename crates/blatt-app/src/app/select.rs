@@ -9,6 +9,8 @@ use blatt_view::{Layout, PagePoint, PageSlot, Point, Rect};
 use slint::{Timer, TimerMode};
 
 use super::{App, with_app};
+#[cfg(feature = "bench")]
+use crate::copy::{self, Copier};
 use crate::copy::{Copied, CopyError};
 use crate::edge_scroll::EdgeScroll;
 use crate::selection::Span;
@@ -174,6 +176,22 @@ impl App {
         }
     }
 
+    /// Copies to nowhere from now on.
+    #[cfg(feature = "bench")]
+    pub fn spare_clipboard(&mut self) {
+        self.copier = Copier::new(copy::no_clipboard());
+    }
+
+    /// Returns the logical pixel of the view at `shares` of its size.
+    #[cfg(feature = "bench")]
+    pub fn in_view(&self, shares: (f32, f32)) -> (f32, f32) {
+        let pixels = |size: f64, share: f32| size as f32 / self.view.scale * share;
+        (
+            pixels(self.view.width, shares.0),
+            pixels(self.view.height, shares.1),
+        )
+    }
+
     pub(super) fn scrolls_at_edge(&self) -> bool {
         self.edge_speed() != (0.0, 0.0)
     }
@@ -216,6 +234,11 @@ impl App {
             pages.extend(visible.start.checked_sub(1));
         }
         pages.retain(|&page| document.page_texts.get(page).is_none());
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            let has_text = |page| document.page_texts.get(page).is_some();
+            bench.text_shown(!is_sharp || visible.clone().all(has_text));
+        }
         if pages != self.wanted_texts {
             document.page_reader.want(&pages);
             self.wanted_texts = pages;
@@ -286,6 +309,10 @@ impl App {
         let Some(copying) = self.copying.take_if(|c| c.id == id) else {
             return;
         };
+        #[cfg(feature = "bench")]
+        if let Some(bench) = &mut self.bench {
+            bench.copied();
+        }
         let text = match result {
             Err(e) => e.to_string(),
             Ok(c) if c.is_mostly_unknown => {

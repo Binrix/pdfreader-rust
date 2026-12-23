@@ -182,10 +182,10 @@ impl Highlights {
         }
     }
 
-    /// Returns whether strips and whether elements are shown for the matches.
+    /// Returns whether strips and whether elements are shown, for matches and for selected text.
     #[cfg(feature = "pixel-check")]
-    pub fn forms(&self) -> [bool; 2] {
-        self.hits.forms()
+    pub fn forms(&self) -> [[bool; 2]; 2] {
+        [self.hits.forms(), self.selected.forms()]
     }
 }
 

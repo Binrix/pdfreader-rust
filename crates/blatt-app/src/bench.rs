@@ -7,6 +7,7 @@
 //! blatt --bench-find file.pdf   search and scroll with matches on screen
 //! blatt --bench-search file.pdf   one search after another
 //! blatt --bench-type file.pdf   the same, but the first text is typed letter by letter
+//! blatt --bench-select file.pdf   select with the mouse, scroll with everything selected, copy it
 //! ```
 //!
 //! With the feature `pixel-check`, `--check-pixels` runs a script of its own
@@ -27,6 +28,7 @@ use slint::{Timer, TimerMode};
 
 use crate::SidebarTab;
 use crate::app::{App, with_app};
+use crate::keys::Command;
 use crate::pixels::Frame;
 use crate::zoom::ZoomMode;
 
@@ -43,6 +45,9 @@ const LETTER: f64 = 0.15;
 const ZOOM_STEPS: (u16, u16) = (48, 12);
 /// Seconds to look at the page between two of these steps.
 const LOOK: f64 = 0.1;
+/// How often the mouse reports a new position between two looks at the script, which
+/// makes 1,000 per second.
+const MOVES: usize = 4;
 const REFRESH: f64 = 1000.0 / 120.0;
 /// Median interval in milliseconds that no display in use explains. Windows
 /// slows down to 30 frames per second while the display is off.
@@ -89,6 +94,21 @@ enum Act {
     Searched,
     /// Moves on by this many matches.
     FindStep(i32),
+    /// Goes to the middle of the document.
+    Middle,
+    /// Waits until the text of the pages in view is there and reports how long that took.
+    TextReady,
+    /// Drags the mouse between two places, in shares of the size of the view.
+    Drag {
+        from: (f32, f32),
+        to: (f32, f32),
+        seconds: f64,
+    },
+    /// Clicks this many times on the same place, in shares of the size of the view.
+    Click((f32, f32), u32),
+    SelectAll,
+    /// Copies what is selected and reports how long it took.
+    Copy,
 }
 
 /// What the application has to do next.
@@ -96,10 +116,19 @@ enum Order {
     Nothing,
     Zoom(u16),
     ScrollTo(f64),
+    Middle,
     Wheel(f64),
     Sidebar(Option<SidebarTab>),
     Find(&'static str),
     FindStep(i32),
+    /// Presses the mouse button at a place, in shares of the size of the view.
+    Press((f32, f32)),
+    /// Moves the mouse to these places one after another.
+    Drag([(f32, f32); MOVES]),
+    Release,
+    Click((f32, f32), u32),
+    SelectAll,
+    Copy,
     Quit,
 }
 
@@ -159,6 +188,13 @@ pub struct Bench {
     /// Start of the search and the time until its first match.
     search: Option<(Instant, Option<f64>)>,
     search_finished: bool,
+    /// When the pages came into view whose text is awaited.
+    unread_since: Option<Instant>,
+    /// How long it took each time until their text was there, in milliseconds.
+    text_delays: Vec<f64>,
+    copy_finished: bool,
+    /// Private memory before the copy, in megabytes.
+    memory_before: usize,
     /// Whether [`check`](crate::check) is to look at every frame of the script.
     #[cfg(feature = "pixel-check")]
     pub checks_pixels: bool,
@@ -271,6 +307,77 @@ fn search_script(first: Act) -> VecDeque<Act> {
     script
 }
 
+/// Selects with the mouse on dense pages, and scrolls and copies with everything selected.
+fn select_script() -> VecDeque<Act> {
+    let scroll = |speed| Act::Scroll {
+        speed,
+        seconds: 2.0,
+    };
+    let drag = |from, to, seconds| Act::Drag { from, to, seconds };
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(1.0),
+        Act::TextReady,
+        Act::Middle,
+        Act::Wait(0.5),
+        Act::Phase("scroll without a selection"),
+        scroll(SPEED),
+        Act::Wait(0.3),
+        Act::TextReady,
+    ]);
+    for (zoom, name) in [
+        (113, "drag at 113 %"),
+        (50, "drag at 50 %"),
+        (25, "drag at 25 %"),
+    ] {
+        script.extend([
+            Act::Zoom("before the drag", zoom),
+            Act::Wait(0.3),
+            Act::TextReady,
+            Act::Phase(name),
+            drag((0.3, 0.1), (0.6, 0.9), 1.0),
+            drag((0.7, 0.9), (0.3, 0.05), 1.0),
+        ]);
+    }
+    script.extend([
+        Act::Zoom("before the drag", ZOOMS[0]),
+        Act::Wait(0.3),
+        Act::Phase("drag past the edge"),
+        drag((0.4, 0.5), (0.4, 1.0), 0.2),
+        drag((0.4, 0.9), (0.5, 1.3), 2.0),
+        Act::SelectAll,
+        Act::Phase("scroll with everything selected"),
+        scroll(SPEED),
+        Act::Phase("fast scroll with everything selected"),
+        scroll(SPEED * 2.0),
+    ]);
+    for (zoom, name) in [
+        (200, "everything selected at 200 %"),
+        (50, "everything selected at 50 %"),
+        (25, "everything selected at 25 %"),
+        (10, "everything selected at 10 %"),
+    ] {
+        script.extend([
+            Act::Zoom("with a selection", zoom),
+            Act::Wait(0.3),
+            Act::Phase(name),
+            scroll(SPEED),
+        ]);
+    }
+    script.extend([
+        Act::Zoom("with a selection", ZOOMS[0]),
+        Act::Wait(0.3),
+        Act::Phase("copy everything"),
+        Act::Copy,
+        Act::Wait(0.3),
+        Act::Phase("copy everything again while scrolling"),
+        Act::Copy,
+        scroll(SPEED),
+    ]);
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -325,6 +432,34 @@ fn check_script() -> VecDeque<Act> {
         Act::Sidebar(None),
         wheel(125.0, 0.04, 0.5),
     ]);
+    // Dragging within the view and past its edges, clicks, and everything together with matches.
+    let drag = |from, to, seconds| Act::Drag { from, to, seconds };
+    for zoom in [100, 33, 150] {
+        script.extend([
+            Act::Zoom("with a selection", zoom),
+            Act::Wait(0.2),
+            drag((0.3, 0.2), (0.6, 0.8), 0.5),
+            wheel(125.0, 0.04, 0.4),
+            drag((0.7, 0.8), (0.2, 0.1), 0.5),
+            drag((0.5, 0.5), (0.5, 1.2), 0.7),
+            drag((0.5, 0.5), (0.4, -0.2), 0.7),
+            Act::Click((0.4, 0.4), 2),
+            Act::Wait(0.1),
+            Act::Click((0.45, 0.6), 3),
+            Act::Wait(0.1),
+        ]);
+    }
+    script.push_back(Act::SelectAll);
+    for (zoom, text) in [(100, ""), (25, "e"), (67, "e"), (100, "the"), (220, "the")] {
+        script.extend([
+            Act::Zoom("with everything selected", zoom),
+            Act::Find(text),
+            wheel(-250.0, 0.04, 0.8),
+            Act::FindStep(5),
+            Act::Wait(0.1),
+        ]);
+    }
+    script.extend([drag((0.3, 0.2), (0.6, 0.8), 0.5), Act::Find("")]);
     script
 }
 
@@ -343,6 +478,7 @@ impl Bench {
                 Some("--bench-zoom") => script = Some(zoom_script()),
                 Some("--bench-find") => script = Some(find_script()),
                 Some("--bench-search") => script = Some(search_script(Act::Find("program"))),
+                Some("--bench-select") => script = Some(select_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
                 Some("--check-pixels") => {
@@ -366,6 +502,10 @@ impl Bench {
             notches: 0,
             search: None,
             search_finished: false,
+            unread_since: None,
+            text_delays: Vec::new(),
+            copy_finished: false,
+            memory_before: 0,
             #[cfg(feature = "pixel-check")]
             checks_pixels,
         });
@@ -375,7 +515,10 @@ impl Bench {
     /// Hands the measurement to the application; it runs as long as the timer lives.
     pub fn start(self) -> Timer {
         println!("window created after {:.0} ms", since_start());
-        with_app(|app| app.bench = Some(self));
+        with_app(|app| {
+            app.bench = Some(self);
+            app.spare_clipboard();
+        });
         let timer = Timer::default();
         timer.start(TimerMode::Repeated, Duration::from_millis(4), || {
             with_app(tick);
@@ -461,6 +604,21 @@ impl Bench {
         {
             *first = Some(start.elapsed().as_secs_f64() * 1000.0);
         }
+    }
+
+    /// Notes whether the text of every page in view is there.
+    pub fn text_shown(&mut self, is_there: bool) {
+        if !is_there {
+            self.unread_since.get_or_insert_with(Instant::now);
+        } else if let Some(since) = self.unread_since.take() {
+            self.text_delays
+                .push(since.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// Notes that a copy is in the clipboard, or has failed.
+    pub fn copied(&mut self) {
+        self.copy_finished = true;
     }
 
     fn next(&mut self, y: f64) -> Order {
@@ -550,6 +708,56 @@ impl Bench {
                     None
                 }
                 Act::FindStep(by) => Some(Order::FindStep(by)),
+                Act::Middle => Some(Order::Middle),
+                Act::TextReady if self.unread_since.is_some() => return Order::Nothing,
+                Act::TextReady => {
+                    let delays = Spread::of(std::mem::take(&mut self.text_delays).into_iter());
+                    if !delays.0.is_empty() {
+                        println!(
+                            "TEXT in view {} times after p50 {:.0} | max {:.0} ms",
+                            delays.0.len(),
+                            delays.at(0.5),
+                            delays.at(1.0)
+                        );
+                    }
+                    None
+                }
+                Act::Drag { from, to, seconds } if elapsed < seconds => {
+                    self.notches += 1;
+                    if self.notches == 1 {
+                        return Order::Press(from);
+                    }
+                    let place = |step: usize| {
+                        let ahead = step as f64 / 1000.0;
+                        let share = ((elapsed + ahead) / seconds).min(1.0) as f32;
+                        let part = |a: f32, b: f32| a + (b - a) * share;
+                        (part(from.0, to.0), part(from.1, to.1))
+                    };
+                    return Order::Drag(std::array::from_fn(place));
+                }
+                Act::Drag { .. } => {
+                    self.notches = 0;
+                    Some(Order::Release)
+                }
+                Act::Click(at, count) => Some(Order::Click(at, count)),
+                Act::SelectAll => Some(Order::SelectAll),
+                Act::Copy if self.notches == 0 => {
+                    self.notches = 1;
+                    self.copy_finished = false;
+                    self.memory_before = memory().1;
+                    return Order::Copy;
+                }
+                Act::Copy if !self.copy_finished => return Order::Nothing,
+                Act::Copy => {
+                    self.notches = 0;
+                    println!(
+                        "COPY {:.0} ms, without the clipboard | private {} MB before, {} MB after",
+                        elapsed * 1000.0,
+                        self.memory_before,
+                        memory().1
+                    );
+                    None
+                }
                 Act::Wheel { .. } | Act::Type(_) => {
                     self.notches = 0;
                     None
@@ -698,6 +906,10 @@ fn tick(app: &mut App) {
         Order::Nothing => {}
         Order::Zoom(percent) => app.set_zoom(ZoomMode::Percent(percent), None),
         Order::ScrollTo(to) => app.scroll_by(0.0, to - y, false),
+        Order::Middle => {
+            let height = app.viewer().map_or(0.0, |v| v.layout().height());
+            app.scroll_by(0.0, height / 2.0 - y, false);
+        }
         Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
         Order::Sidebar(tab) => app.open_sidebar(tab),
         Order::Find(text) => {
@@ -709,6 +921,21 @@ fn tick(app: &mut App) {
             }
         }
         Order::FindStep(by) => app.find_step(by),
+        Order::Press(at) => app.press(app.in_view(at), false),
+        Order::Drag(places) => {
+            for at in places {
+                app.drag(app.in_view(at));
+            }
+        }
+        Order::Release => app.release(),
+        Order::Click(at, count) => {
+            for _ in 0..count {
+                app.press(app.in_view(at), false);
+                app.release();
+            }
+        }
+        Order::SelectAll => app.run(Command::SelectAll),
+        Order::Copy => app.run(Command::Copy),
         Order::Quit => {
             app.bench = None;
             let _ = slint::quit_event_loop();
