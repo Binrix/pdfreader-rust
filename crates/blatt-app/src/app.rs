@@ -254,8 +254,12 @@ impl App {
                     generation,
                     page,
                     text,
-                } => self.text_arrived(generation, page, text),
+                    links,
+                } => self.text_arrived(generation, page, text, links),
                 Message::Copied { copy, result } => self.copied(copy, result),
+                Message::NotOpened { reason } => {
+                    self.notify(&format!("The link could not be opened: {reason}"));
+                }
                 Message::Opened(_) | Message::Failed { .. } => {}
             }
         }

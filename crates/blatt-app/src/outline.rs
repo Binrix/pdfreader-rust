@@ -1,6 +1,6 @@
 //! The outline as a flat list of rows, with branches to open and close.
 
-use blatt_text::{OutlineItem, Target};
+use blatt_text::{Destination, OutlineItem, Target};
 
 /// Where an entry leads.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -9,6 +9,16 @@ pub struct Place {
     /// The point that belongs in the top-left corner of the view, in points
     /// on the page. `None` means the top of the page.
     pub at: Option<(f32, f32)>,
+}
+
+impl Place {
+    /// Returns where a destination is, or `None` if the document has no such page.
+    pub fn new(dest: &Destination, page_count: usize) -> Option<Self> {
+        (dest.page < page_count).then_some(Self {
+            page: dest.page as u32,
+            at: dest.at.map(|p| (p.x, p.y)),
+        })
+    }
 }
 
 /// One entry of the outline.
@@ -151,10 +161,7 @@ fn flatten(
     for item in items {
         let index = out.len() as u32;
         let place = match item.target {
-            Some(Target::Dest(d)) if d.page < page_count => Some(Place {
-                page: d.page as u32,
-                at: d.at.map(|p| (p.x, p.y)),
-            }),
+            Some(Target::Dest(dest)) => Place::new(&dest, page_count),
             _ => None,
         };
         // Line breaks and runs of spaces are leftovers of the page's layout.

@@ -11,6 +11,7 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod address;
 mod app;
 mod backlog;
 #[cfg(feature = "bench")]
@@ -24,6 +25,7 @@ mod edge_scroll;
 mod highlights;
 mod keys;
 mod labels;
+mod links;
 mod list;
 mod open_dialog;
 mod outline;

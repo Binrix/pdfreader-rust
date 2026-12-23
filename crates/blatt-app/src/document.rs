@@ -16,6 +16,7 @@ use blatt_view::{Config, Job, JobQueue, Layout, Rect};
 
 use crate::copy::{Copied, CopyError};
 use crate::labels::Labels;
+use crate::links::PageLinks;
 use crate::outline::Outline;
 use crate::page_texts::{self, PageCache, PageReader};
 use crate::pixels::{Outcome, Viewer};
@@ -113,16 +114,22 @@ pub enum Message {
         generation: u64,
         search: u64,
     },
-    /// The text of a page for selecting; empty if it cannot be read.
+    /// The text of a page for selecting and its links; empty if they cannot be read.
     PageText {
         generation: u64,
         page: u32,
         text: Arc<SelectableText>,
+        links: PageLinks,
     },
     /// The copy of this number is done.
     Copied {
         copy: u64,
         result: Result<Copied, CopyError>,
+    },
+    /// The system could not open the address of a link.
+    NotOpened {
+        /// In the words of the system.
+        reason: String,
     },
 }
 
@@ -138,7 +145,7 @@ pub struct Opened {
     /// Where the text comes from when the user copies some of it.
     pub source: Arc<Source>,
     pub page_reader: PageReader,
-    /// What the page reader has read so far, for selecting with the mouse.
+    /// What the page reader has read so far, for selecting and for following links.
     pub page_texts: PageCache,
     /// `None` until it has been read.
     pub outline: Option<Outline>,

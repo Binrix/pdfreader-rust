@@ -13,6 +13,7 @@ use super::{App, with_app};
 use crate::copy::{self, Copier};
 use crate::copy::{Copied, CopyError};
 use crate::edge_scroll::EdgeScroll;
+use crate::links::PageLinks;
 use crate::selection::Span;
 
 /// How long the view has to rest before the text in it is read ahead, so that pages
@@ -258,7 +259,13 @@ impl App {
         }
     }
 
-    pub(super) fn text_arrived(&mut self, generation: u64, page: u32, text: Arc<SelectableText>) {
+    pub(super) fn text_arrived(
+        &mut self,
+        generation: u64,
+        page: u32,
+        text: Arc<SelectableText>,
+        links: PageLinks,
+    ) {
         let Some(document) = self.document_of(generation) else {
             return;
         };
@@ -267,7 +274,7 @@ impl App {
         let first = in_view.next().unwrap_or(0);
         let in_view = first..in_view.last().unwrap_or(first) + 1;
         let is_in_view = in_view.contains(&page);
-        document.page_texts.insert(page, text, in_view);
+        document.page_texts.insert(page, text, links, in_view);
         document.page_reader.arrived(page);
         #[cfg(feature = "bench")]
         if let Some(bench) = &mut self.bench {
@@ -352,7 +359,7 @@ impl App {
     }
 
     /// Shows a short message for a while.
-    fn notify(&mut self, text: &str) {
+    pub(super) fn notify(&mut self, text: &str) {
         self.show_notice(text, Some(NOTICE));
     }
 

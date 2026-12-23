@@ -1,4 +1,5 @@
-//! The text of the pages in view, read ahead so that it is there when the user selects it.
+//! The text and the links of the pages in view, read ahead so that they are there when the
+//! mouse gets to them.
 //!
 //! One page takes up to a megabyte, a thousand times as much as a click
 //! needs. So only the pages around the view are kept, and copying reads the
@@ -14,6 +15,7 @@ use std::time::Duration;
 use blatt_text::SelectableText;
 
 use crate::document::{Message, Outbox};
+use crate::links::PageLinks;
 use crate::text::Source;
 
 /// Memory for the text of the pages around the view, about 35 of the densest
@@ -22,16 +24,28 @@ pub const LIMIT: usize = 16 << 20;
 /// How long the thread keeps the fonts of the document after the last page.
 const KEEP_FONTS: Duration = Duration::from_secs(5);
 
-/// The texts that have arrived; the ones in view and as many around them as fit.
+/// What has been read of a page.
+struct Page {
+    text: Arc<SelectableText>,
+    links: PageLinks,
+}
+
+impl Page {
+    fn size(&self) -> usize {
+        self.text.size() + self.links.size()
+    }
+}
+
+/// The pages that have arrived; the ones in view and as many around them as fit.
 pub struct PageCache {
-    pages: BTreeMap<u32, Arc<SelectableText>>,
+    pages: BTreeMap<u32, Page>,
     /// Bytes taken.
     size: usize,
     limit: usize,
 }
 
 impl PageCache {
-    /// Makes room for `limit` bytes of text.
+    /// Makes room for `limit` bytes of text and links.
     pub fn new(limit: usize) -> Self {
         Self {
             pages: BTreeMap::new(),
@@ -42,24 +56,37 @@ impl PageCache {
 
     /// Returns the text of a page if it is there.
     pub fn get(&self, page: u32) -> Option<&Arc<SelectableText>> {
-        self.pages.get(&page)
+        self.pages.get(&page).map(|p| &p.text)
     }
 
-    /// Returns all pages that are there in `range`.
+    /// Returns the links of a page if they are there, which they are together with its text.
+    pub fn links(&self, page: u32) -> Option<&PageLinks> {
+        self.pages.get(&page).map(|p| &p.links)
+    }
+
+    /// Returns the text of all pages that are there in `range`.
     pub fn in_range(
         &self,
         range: RangeInclusive<u32>,
     ) -> impl Iterator<Item = (u32, Arc<SelectableText>)> {
-        self.pages.range(range).map(|(&p, t)| (p, Arc::clone(t)))
+        let pages = self.pages.range(range);
+        pages.map(|(&number, page)| (number, Arc::clone(&page.text)))
     }
 
-    /// Keeps the text of a page.
+    /// Keeps the text and the links of a page.
     ///
     /// If there are too many, the pages farthest from those `in_view` go, but
     /// never these and never the new one: somebody has asked for it.
-    pub fn insert(&mut self, page: u32, text: Arc<SelectableText>, in_view: Range<u32>) {
-        self.size += text.size();
-        if let Some(old) = self.pages.insert(page, text) {
+    pub fn insert(
+        &mut self,
+        page: u32,
+        text: Arc<SelectableText>,
+        links: PageLinks,
+        in_view: Range<u32>,
+    ) {
+        let new = Page { text, links };
+        self.size += new.size();
+        if let Some(old) = self.pages.insert(page, new) {
             self.size -= old.size();
         }
         let distance = |page: u32| {
@@ -184,24 +211,27 @@ impl Drop for PageReader {
 }
 
 fn read(shared: &Shared, source: &Source, generation: u64, outbox: &Outbox) {
-    let deliver = |page: u32, text: SelectableText| {
+    let deliver = |page: u32, text: SelectableText, links: PageLinks| {
         outbox.send(Message::PageText {
             generation,
             page,
             text: Arc::new(text),
+            links,
         })
     };
     while let Some(first) = shared.next(None) {
         let Some(doc) = source.document() else {
             // Without text there is nothing to select, and no reason to ask again.
-            deliver(first, SelectableText::default());
+            deliver(first, SelectableText::default(), PageLinks::default());
             continue;
         };
         let more = iter::from_fn(|| shared.next(Some(KEEP_FONTS)));
         let pages = iter::once(first).chain(more).map(|page| page as usize);
         doc.for_each_page_text(pages, |page, text| {
             let text = SelectableText::new(text.unwrap_or_default());
-            if deliver(page as u32, text) {
+            let links = doc.links(page).unwrap_or_default();
+            let links = PageLinks::new(links, doc.page_count());
+            if deliver(page as u32, text, links) {
                 ControlFlow::Continue(())
             } else {
                 ControlFlow::Break(())
@@ -238,7 +268,7 @@ pub mod tests {
             for page in 0..count {
                 let text = source.document().unwrap().page_text(page as usize);
                 let text = SelectableText::new(text.unwrap());
-                out.insert(page, Arc::new(text), 0..count);
+                out.insert(page, Arc::new(text), PageLinks::default(), 0..count);
             }
         }
         out
@@ -255,6 +285,7 @@ pub mod tests {
                 generation: 7,
                 page,
                 text,
+                ..
             }) => (page, text.excerpt(0..usize::MAX).text),
             _ => panic!("expected the text of a page"),
         }
@@ -302,36 +333,61 @@ pub mod tests {
         assert!(inbox.is_closed());
     }
 
+    fn insert(cache: &mut PageCache, page: u32, in_view: Range<u32>) {
+        let text = Arc::new(SelectableText::default());
+        cache.insert(page, text, PageLinks::default(), in_view);
+    }
+
+    #[test]
+    fn links_come_with_the_text_and_count_as_memory() {
+        let link = "/MediaBox [0 0 200 300] /Annots [<< /Subtype /Link /Rect [20 200 180 220] \
+                    /A << /S /URI /URI (https://example.org/) >> >>]";
+        let data = blatt_testkit::pdf::one_page(link, "BT /F 12 Tf 20 200 Td (text) Tj ET");
+        let (reader, inbox) = reader(Arc::new(Source::new(data)));
+        reader.want(&[0]);
+        let Some(Message::PageText { text, links, .. }) = inbox.wait(Duration::from_secs(20))
+        else {
+            panic!("expected a page");
+        };
+        let mut cache = PageCache::new(LIMIT);
+        let size = text.size();
+        cache.insert(0, text, links, 0..1);
+        assert!(cache.size() > size);
+        let at = blatt_text::Point { x: 30.0, y: 97.0 };
+        assert_eq!(cache.links(0).unwrap().at(at), Some(0));
+        assert!(cache.get(0).unwrap().has_text_at(at));
+        assert!(cache.links(1).is_none());
+    }
+
     #[test]
     fn pages_far_from_the_view_go_first() {
-        let text = Arc::new(SelectableText::default());
+        let text = SelectableText::default();
         let mut cache = PageCache::new(3 * text.size());
         for page in [10, 11, 12] {
-            cache.insert(page, Arc::clone(&text), 10..12);
+            insert(&mut cache, page, 10..12);
         }
-        cache.insert(9, Arc::clone(&text), 9..11);
+        insert(&mut cache, 9, 9..11);
         let kept = |cache: &PageCache| cache.pages.keys().copied().collect::<Vec<_>>();
         assert_eq!(kept(&cache), [9, 10, 11]);
-        cache.insert(500, Arc::clone(&text), 499..502);
+        insert(&mut cache, 500, 499..502);
         assert_eq!(kept(&cache), [10, 11, 500]);
         assert_eq!(cache.size(), 3 * text.size());
-        cache.insert(500, Arc::clone(&text), 499..502);
+        insert(&mut cache, 500, 499..502);
         assert_eq!(cache.size(), 3 * text.size());
     }
 
     #[test]
     fn pages_in_view_stay_even_past_the_limit() {
-        let text = Arc::new(SelectableText::default());
         let mut cache = PageCache::new(0);
         for page in 0..4 {
-            cache.insert(page, Arc::clone(&text), 0..4);
+            insert(&mut cache, page, 0..4);
         }
         assert_eq!(cache.pages.len(), 4);
-        cache.insert(4, Arc::clone(&text), 3..5);
+        insert(&mut cache, 4, 3..5);
         let kept = |cache: &PageCache| cache.pages.keys().copied().collect::<Vec<_>>();
         assert_eq!(kept(&cache), [3, 4]);
         // The page where a selection begins, out of view before its text was there.
-        cache.insert(90, Arc::clone(&text), 3..5);
+        insert(&mut cache, 90, 3..5);
         assert_eq!(kept(&cache), [3, 4, 90]);
         assert!(!cache.has_room() && PageCache::new(LIMIT).has_room());
     }
