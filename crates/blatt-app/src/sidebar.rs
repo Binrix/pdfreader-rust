@@ -14,7 +14,7 @@ use crate::keys::ListKey;
 use crate::labels::Labels;
 use crate::list::{Extent, ListScroll};
 use crate::outline::Outline;
-use crate::rows;
+use crate::rows::{self, Change};
 use crate::scroll::Bar;
 use crate::thumbs::Thumbs;
 use crate::{Area, MainWindow, OutlineRow, SidebarTab, ThumbCell};
@@ -296,10 +296,12 @@ impl Sidebar {
         rows::sync(
             &mut self.entries,
             &rows[first..end],
-            |row| {
-                self.row_model.remove(row);
+            |change| match change {
+                Change::Remove(row) => {
+                    self.row_model.remove(row);
+                }
+                Change::Insert(row, _) => self.row_model.insert(row, make(first + row)),
             },
-            |row, _| self.row_model.insert(row, make(first + row)),
         );
         for i in 0..end - first {
             update(&*self.row_model, i, make(first + i));
@@ -343,25 +345,21 @@ impl Sidebar {
                 image: cell.map(|c| area(c.image)).unwrap_or_default(),
             }
         };
-        // Both closures change the list of pictures.
-        let pictured = std::cell::RefCell::new(&mut self.pictured);
-        rows::sync(
-            &mut self.pages,
-            &keys,
-            |row| {
-                pictured.borrow_mut().remove(row);
+        rows::sync(&mut self.pages, &keys, |change| match change {
+            Change::Remove(row) => {
+                self.pictured.remove(row);
                 self.image_model.remove(row);
                 self.cell_model.remove(row);
-            },
-            |row, page| {
+            }
+            Change::Insert(row, page) => {
                 let picture = thumbs.picture(page);
-                pictured.borrow_mut().insert(row, picture.is_some());
+                self.pictured.insert(row, picture.is_some());
                 // The cell first: an element reads it as soon as its image exists.
                 self.cell_model.insert(row, make(page));
                 self.image_model
                     .insert(row, picture.map(|p| p.pixels.image()).unwrap_or_default());
-            },
-        );
+            }
+        });
         for (row, &page) in keys.iter().enumerate() {
             update(&*self.cell_model, row, make(page));
             if !self.pictured[row]

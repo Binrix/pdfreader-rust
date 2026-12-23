@@ -5,7 +5,7 @@ use std::rc::Rc;
 use blatt_view::{PageSlot, Point, Rect};
 use slint::{ModelRc, VecModel};
 
-use crate::rows;
+use crate::rows::{self, Change};
 use crate::search::{Hit, Search};
 use crate::{Area, MainWindow};
 
@@ -72,26 +72,22 @@ impl Highlights {
             y: p.rect.y - origin.y,
             ..p.rect
         };
-        // Both closures change the list of places.
-        let places = std::cell::RefCell::new(&mut self.places);
-        rows::sync(
-            &mut self.pages,
-            &keys,
-            |row| {
-                places.borrow_mut().remove(row);
+        rows::sync(&mut self.pages, &keys, |change| match change {
+            Change::Remove(row) => {
+                self.places.remove(row);
                 self.hits.remove(row);
                 self.place_model.remove(row);
-            },
-            |row, page| {
+            }
+            Change::Insert(row, page) => {
                 let at = place(shown[row]);
-                places.borrow_mut().insert(row, at);
+                self.places.insert(row, at);
                 // The place first: an element reads it as soon as its matches exist.
                 self.place_model.insert(row, at.into());
                 let areas = matches(page).map_or(&[][..], |m| m.rects());
                 let areas: Vec<Area> = areas.iter().map(|&r| r.into()).collect();
                 self.hits.insert(row, Rc::new(VecModel::from(areas)).into());
-            },
-        );
+            }
+        });
         for (row, page) in shown.iter().enumerate() {
             let at = place(page);
             if self.places[row] != at {

@@ -1,57 +1,54 @@
 //! Keeps a list of elements in step with a changing choice of rows.
 
+/// A single step from one list to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change<K> {
+    /// The row at this position goes away.
+    Remove(usize),
+    /// A row with this key appears at this position.
+    Insert(usize, K),
+}
+
 /// Changes `old` into `new` by removing and inserting single keys.
 ///
-/// Both lists are ascending. `remove` and `insert` are told the position of
-/// each change at the time it happens, so that models can follow. Rows that
-/// stay are not touched: Slint keeps their elements, with images and text that
-/// are already on the GPU.
-pub fn sync(
-    old: &mut Vec<u32>,
-    new: &[u32],
-    mut remove: impl FnMut(usize),
-    mut insert: impl FnMut(usize, u32),
-) {
+/// Both lists are ascending. `apply` is told each change at the time it
+/// happens, so that models can follow. Rows that stay are not touched: Slint
+/// keeps their elements, with images and text that are already on the GPU.
+pub fn sync<K: Ord + Copy>(old: &mut Vec<K>, new: &[K], mut apply: impl FnMut(Change<K>)) {
     for row in (0..old.len()).rev() {
         if new.binary_search(&old[row]).is_err() {
             old.remove(row);
-            remove(row);
+            apply(Change::Remove(row));
         }
     }
     for (row, &key) in new.iter().enumerate() {
         if old.get(row) != Some(&key) {
             old.insert(row, key);
-            insert(row, key);
+            apply(Change::Insert(row, key));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
 
     /// Applies the changes to a second list and returns their number.
-    fn check(from: &[u32], to: &[u32]) -> usize {
+    fn check<K: Ord + Copy + std::fmt::Debug>(from: &[K], to: &[K]) -> usize {
         let mut keys = from.to_vec();
-        let model = RefCell::new(from.to_vec());
+        let mut model = from.to_vec();
         let mut changes = 0;
-        let count = RefCell::new(&mut changes);
-        sync(
-            &mut keys,
-            to,
-            |row| {
-                model.borrow_mut().remove(row);
-                **count.borrow_mut() += 1;
-            },
-            |row, key| {
-                model.borrow_mut().insert(row, key);
-                **count.borrow_mut() += 1;
-            },
-        );
+        sync(&mut keys, to, |change| {
+            changes += 1;
+            match change {
+                Change::Remove(row) => {
+                    model.remove(row);
+                }
+                Change::Insert(row, key) => model.insert(row, key),
+            }
+        });
         assert_eq!(keys, to);
-        assert_eq!(*model.borrow(), to);
+        assert_eq!(model, to);
         changes
     }
 
@@ -64,5 +61,25 @@ mod tests {
         assert_eq!(check(&[], &[7]), 1);
         assert_eq!(check(&[1, 2], &[8, 9]), 4);
         assert_eq!(check(&[1, 2], &[]), 2);
+    }
+
+    #[test]
+    fn a_key_that_differs_in_one_part_is_replaced() {
+        let from = [(1, None), (2, Some(5)), (3, None)];
+        let to = [(1, None), (2, None), (3, Some(1))];
+        assert_eq!(check(&from, &to), 4);
+    }
+
+    #[test]
+    fn changes_are_told_one_after_another() {
+        let mut told = Vec::new();
+        sync(&mut vec![1, 2, 5], &[2, 3, 4], |change| told.push(change));
+        let expected = [
+            Change::Remove(2),
+            Change::Remove(0),
+            Change::Insert(1, 3),
+            Change::Insert(2, 4),
+        ];
+        assert_eq!(told, expected);
     }
 }
