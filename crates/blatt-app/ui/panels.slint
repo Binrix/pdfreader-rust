@@ -1,6 +1,6 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme, Modal } from "theme.slint";
-import { IconButton, TextButton } from "controls.slint";
+import { BottomLine, Centered, IconButton, Panel, TextButton } from "controls.slint";
 
 // Shown while no document is open.
 export component StartView inherits Rectangle {
@@ -40,12 +40,12 @@ export component StartView inherits Rectangle {
 }
 
 // A message above the document that stays until it is dismissed.
-export component Banner inherits Rectangle {
+export component Banner inherits Panel {
     in property <string> title;
     in property <string> text;
     callback dismiss;
 
-    height: ceil(layout.preferred-height / 1phx) * 1phx;
+    height: root.sharp-up(layout.preferred-height);
     background: Theme.card;
 
     layout := HorizontalLayout {
@@ -75,8 +75,7 @@ export component Banner inherits Rectangle {
                 accessible-role: none;
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Dismiss message");
                 icon: "M6 6l12 12M18 6L6 18";
@@ -89,11 +88,7 @@ export component Banner inherits Rectangle {
         width: 4px;
         background: Theme.accent;
     }
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.line;
-    }
+    BottomLine { }
 }
 
 // Covers the view while a file is dragged over the window.
@@ -121,73 +116,65 @@ export component AboutDialog inherits Rectangle {
     callback close;
 
     // Everything else is switched off by `Modal`, so Tab stays on this button.
-    init => { close-scope.focus(); }
+    init => { close-button.focus(); }
 
     background: #00000073;
-    TouchArea { clicked => { root.close(); } }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.close(); }
+            // Shortcuts of the window behind must not get through.
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
 
-    Rectangle {
-        width: min(400px, parent.width - 32px);
-        height: content.preferred-height;
-        border-radius: 14px;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.line;
-        accessible-role: region;
-        accessible-label: @tr("About Blatt");
+        TouchArea { clicked => { root.close(); } }
 
-        // Clicks on the card must not close the dialog.
-        TouchArea { }
-        content := VerticalLayout {
-            padding: 24px;
-            spacing: 12px;
-            Text {
-                text: @tr("Blatt {}", root.version);
-                color: Theme.ink;
-                font-size: 20px;
-                font-weight: 600;
-            }
-            Text {
-                text: @tr("A fast, simple PDF reader. Free software under the MIT or Apache 2.0 license.");
-                color: Theme.ink;
-                font-size: Theme.text;
-                wrap: word-wrap;
-            }
-            Text {
-                text: @tr("The user interface is made with Slint, used under the Slint Royalty-free License 2.0.");
-                color: Theme.mute;
-                font-size: Theme.small;
-                wrap: word-wrap;
-            }
-            AboutSlint {
-                preferred-height: self.min-height;
-            }
-            HorizontalLayout {
-                alignment: end;
-                Rectangle {
-                    width: 92px;
-                    height: 40px;
-                    border-radius: 9px;
-                    background: Theme.ink;
-                    accessible-role: button;
-                    accessible-label: @tr("Close");
-                    accessible-action-default => { root.close(); }
-                    close-scope := FocusScope {
-                        key-pressed(event) => {
-                            if event.text == " " || event.text == Key.Return || event.text == Key.Escape {
-                                root.close();
-                            }
-                            // Shortcuts of the window behind must not get through.
-                            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
-                        }
-                    }
-                    TouchArea { clicked => { root.close(); } }
-                    Text {
+        Rectangle {
+            width: min(400px, parent.width - 32px);
+            height: content.preferred-height;
+            border-radius: 14px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line;
+            accessible-role: region;
+            accessible-label: @tr("About Blatt");
+
+            // Clicks on the card must not close the dialog.
+            TouchArea { }
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: @tr("Blatt {}", root.version);
+                    color: Theme.ink;
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: @tr("A fast, simple PDF reader. Free software under the MIT or Apache 2.0 license.");
+                    color: Theme.ink;
+                    font-size: Theme.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("The user interface is made with Slint, used under the Slint Royalty-free License 2.0.");
+                    color: Theme.mute;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+                AboutSlint {
+                    preferred-height: self.min-height;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    close-button := TextButton {
+                        width: 92px;
+                        in-dialog: true;
+                        primary: true;
                         text: @tr("Close");
-                        color: Theme.card;
-                        font-size: Theme.text;
-                        font-weight: 500;
-                        accessible-role: none;
+                        label: self.text;
+                        clicked => { root.close(); }
                     }
                 }
             }

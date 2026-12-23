@@ -1,5 +1,5 @@
 import { Theme, Modal } from "theme.slint";
-import { ButtonBase, FocusRing, ScrollBar } from "controls.slint";
+import { ButtonBase, FocusRing, Panel, ScrollBar } from "controls.slint";
 import { Area } from "document-view.slint";
 
 export enum SidebarTab { outline, thumbnails }
@@ -241,7 +241,7 @@ component Thumbnail inherits Rectangle {
 }
 
 // Takes no space while closed.
-export component Sidebar inherits Rectangle {
+export component Sidebar inherits Panel {
     in property <bool> open;
     in property <bool> has-document;
     in-out property <SidebarTab> tab;
@@ -284,8 +284,7 @@ export component Sidebar inherits Rectangle {
     callback toggle-entry(entry: int);
     callback open-page(page: int);
 
-    // Whole device pixels, so that the document beside it stays sharp.
-    width: root.open ? round(clamp(root.wanted-width, 160px, root.widest) / 1phx) * 1phx : 0px;
+    width: root.open ? root.sharp(clamp(root.wanted-width, 160px, root.widest)) : 0px;
     visible: root.open;
     background: Theme.chrome;
     accessible-role: complementary;

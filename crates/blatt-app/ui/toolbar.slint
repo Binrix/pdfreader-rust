@@ -1,10 +1,10 @@
 import { Theme, Modal } from "theme.slint";
-import { IconButton, TextButton, PageField } from "controls.slint";
+import { BottomLine, Centered, IconButton, Panel, TextButton, PageField } from "controls.slint";
 
 // What a button or menu entry asks the application to do; keys.rs turns it into a command.
 export enum Action { open, zoom-in, zoom-out, actual-size, fit-width, fit-page }
 
-export component Toolbar inherits Rectangle {
+export component Toolbar inherits Panel {
     in property <string> document-name;
     in property <bool> has-document;
     // Number or label of the current page.
@@ -28,8 +28,7 @@ export component Toolbar inherits Rectangle {
 
     public function edit-page() { page-field.edit(); }
 
-    // Whole device pixels, so that everything below stays sharp.
-    height: round(54px / 1phx) * 1phx;
+    height: root.sharp(54px);
     background: Theme.chrome;
 
     HorizontalLayout {
@@ -37,8 +36,7 @@ export component Toolbar inherits Rectangle {
         padding-right: 10px;
         spacing: 6px;
 
-        VerticalLayout {
-            alignment: center;
+        Centered {
             menu := ContextMenuArea {
                 width: 40px;
                 height: 40px;
@@ -91,8 +89,7 @@ export component Toolbar inherits Rectangle {
                 }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Sidebar");
                 shortcut: "F4";
@@ -102,8 +99,7 @@ export component Toolbar inherits Rectangle {
                 clicked => { root.toggle-sidebar(); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Open");
                 shortcut: "Ctrl+O";
@@ -122,8 +118,7 @@ export component Toolbar inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             page-field := PageField {
                 page: root.page;
                 count: root.page-count;
@@ -142,8 +137,7 @@ export component Toolbar inherits Rectangle {
             accessible-role: none;
         }
         Rectangle { width: 6px; }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 width: 34px;
                 label: @tr("Zoom out");
@@ -153,8 +147,7 @@ export component Toolbar inherits Rectangle {
                 clicked => { root.run(Action.zoom-out); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             TextButton {
                 flat: true;
                 width: 62px;
@@ -165,8 +158,7 @@ export component Toolbar inherits Rectangle {
                 Tooltip { text: @markdown("Actual size (Ctrl+0)"); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 width: 34px;
                 label: @tr("Zoom in");
@@ -176,8 +168,7 @@ export component Toolbar inherits Rectangle {
                 clicked => { root.run(Action.zoom-in); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Fit width");
                 shortcut: "Ctrl+2";
@@ -188,8 +179,7 @@ export component Toolbar inherits Rectangle {
                 clicked => { root.run(Action.fit-width); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Fit page");
                 shortcut: "Ctrl+1";
@@ -200,8 +190,7 @@ export component Toolbar inherits Rectangle {
                 clicked => { root.run(Action.fit-page); }
             }
         }
-        VerticalLayout {
-            alignment: center;
+        Centered {
             IconButton {
                 label: @tr("Find");
                 shortcut: "Ctrl+F";
@@ -213,9 +202,5 @@ export component Toolbar inherits Rectangle {
             }
         }
     }
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.line;
-    }
+    BottomLine { }
 }

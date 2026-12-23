@@ -1,5 +1,27 @@
 import { Theme, Modal } from "theme.slint";
 
+// Keeps its content at its own height in the middle of a row.
+export component Centered inherits VerticalLayout {
+    alignment: center;
+    @children
+}
+
+// A part of the window that ends on a whole device pixel, so that what is next to it stays sharp.
+export component Panel inherits Rectangle {
+    protected pure function sharp(size: length) -> length { return round(size / 1phx) * 1phx; }
+    // For sizes that must not become smaller.
+    protected pure function sharp-up(size: length) -> length { return ceil(size / 1phx) * 1phx; }
+}
+
+// Separates a bar from what is below it.
+export component BottomLine inherits Rectangle {
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
 export component FocusRing inherits Rectangle {
     in property <bool> shown;
     Rectangle {
@@ -19,7 +41,9 @@ export component ButtonBase inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> checked: false;
     in property <bool> checkable: false;
-    out property <bool> usable: root.enabled && !Modal.open;
+    // Part of the dialog, and so the only kind of button that works while it is open.
+    in property <bool> in-dialog: false;
+    out property <bool> usable: root.enabled && (root.in-dialog || !Modal.open);
     out property <bool> hovered: touch.has-hover;
     callback clicked;
 
@@ -90,7 +114,7 @@ export component TextButton inherits ButtonBase {
 
     height: root.flat ? 34px : 40px;
     min-width: layout.min-width;
-    background: root.primary ? Theme.ink : root.hovered ? Theme.soft : root.flat ? transparent : Theme.card;
+    background: root.primary ? (root.hovered ? Theme.ink.with-alpha(0.8) : Theme.ink) : root.hovered ? Theme.soft : root.flat ? transparent : Theme.card;
     border-width: root.primary || root.flat ? 0px : 1px;
     border-color: Theme.line;
     opacity: root.enabled ? 1 : 0.35;
