@@ -456,7 +456,7 @@ mod tests {
         let d = checkered(true, 2.0);
         let mut e = Expected::new(4, 4);
         e.tile(&d, Rect::new(-1.0, 1.0, 2.0, 2.0), ALL);
-        let value = |x: usize, y: usize| [(x + 2 * y) as u8 * 80; 3];
+        let value = |x: usize, y: usize| [((x + 2 * y) * 80) as u8; 3];
         let right = screen(4, 4, |x, y| value(x + 1, y.wrapping_sub(1) % 2));
         assert_eq!(e.compare(&right).pixels, 0);
         let shifted = screen(4, 4, |x, y| value(x + 1, y % 2));
