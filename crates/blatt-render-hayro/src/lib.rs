@@ -3,9 +3,9 @@
 //! hayro is a pure-Rust PDF rasterizer on top of vello_cpu. Its types use `Rc`
 //! internally and borrow from the parsed document, so each open document gets
 //! its own worker thread that owns hayro's caches. A new worker takes over from
-//! time to time, because these caches only ever grow. Unlike PDFium there is no process-wide state: different documents render in
-//! parallel, and a panic while rendering a broken file only takes down that
-//! document's thread.
+//! time to time, because these caches only ever grow. Unlike PDFium there is no
+//! process-wide state: different documents render in parallel, and a panic while
+//! rendering a broken file only takes down that document's thread.
 
 mod area;
 mod contents;
