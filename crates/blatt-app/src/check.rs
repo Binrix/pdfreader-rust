@@ -51,6 +51,8 @@ pub struct Expected {
     /// Whether there are highlights painted into strips, and highlights made of elements,
     /// for matches and for selected text.
     pub highlights: [[bool; 2]; 2],
+    /// Whether the target of a link is shown.
+    pub shows_target: bool,
 }
 
 impl Expected {
@@ -63,6 +65,7 @@ impl Expected {
             known: vec![Known::No; width * height],
             pages: Vec::new(),
             highlights: Default::default(),
+            shows_target: false,
         }
     }
 
@@ -274,6 +277,8 @@ pub struct PixelCheck {
     highlighted: [[usize; 2]; 2],
     /// Frames with both matches and selected text.
     mixed: usize,
+    /// Frames with the target of a link.
+    targets: usize,
     /// Frames with light pixels at the edges of dark pages, and the most in one of them.
     light_edges: (usize, usize),
     wrong: Vec<(usize, Difference)>,
@@ -289,6 +294,7 @@ impl PixelCheck {
             frames: 0,
             highlighted: Default::default(),
             mixed: 0,
+            targets: 0,
             light_edges: (0, 0),
             wrong: Vec::new(),
             folder,
@@ -310,6 +316,7 @@ impl PixelCheck {
                 .iter()
                 .all(|forms| forms.contains(&true)),
         );
+        self.targets += usize::from(expected.shows_target);
         if !self.read_screen(api, expected.width, expected.height) {
             return;
         }
@@ -393,6 +400,7 @@ impl PixelCheck {
             println!("{name} in strips {strips} | in elements {elements} frames");
         }
         println!("MIXED {} frames", self.mixed);
+        println!("TARGETS {} frames", self.targets);
         let (frames, most) = self.light_edges;
         println!("EDGES light in {frames} frames | at most {most} pixels");
         for (frame, d) in self.wrong.iter().take(10) {

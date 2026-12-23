@@ -130,6 +130,13 @@ impl App {
         out.ignore(Rect::new(list.right() - bar, list.y, bar, list.height));
         out.ignore(Rect::new(clip.right() - bar, clip.y, bar, clip.height));
         out.ignore(Rect::new(clip.x, clip.bottom() - bar, clip.width, bar));
+        out.shows_target = !ui.get_link_target().is_empty();
+        if out.shows_target {
+            let label = ui.get_link_target_area();
+            let [x, y, width, height] =
+                [label.x, label.y, label.width, label.height].map(f64::from);
+            out.ignore(Rect::new(x, y, width, height).inflate(1.0, 1.0));
+        }
         Some(out)
     }
 }

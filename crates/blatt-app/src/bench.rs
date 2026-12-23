@@ -8,6 +8,7 @@
 //! blatt --bench-search file.pdf   one search after another
 //! blatt --bench-type file.pdf   the same, but the first text is typed letter by letter
 //! blatt --bench-select file.pdf   select with the mouse, scroll with everything selected, copy it
+//! blatt --bench-links file.pdf   move the mouse over the links near the end of the document
 //! ```
 //!
 //! With the feature `pixel-check`, `--check-pixels` runs a script of its own
@@ -26,11 +27,11 @@ use std::time::{Duration, Instant};
 use blatt_view::Rect;
 use slint::{Timer, TimerMode};
 
-use crate::SidebarTab;
 use crate::app::{App, with_app};
 use crate::keys::Command;
 use crate::pixels::Frame;
 use crate::zoom::ZoomMode;
+use crate::{PointedAt, SidebarTab};
 
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -94,8 +95,17 @@ enum Act {
     Searched,
     /// Moves on by this many matches.
     FindStep(i32),
-    /// Goes to the middle of the document.
-    Middle,
+    /// Goes to this share of the document.
+    GoTo(f64),
+    /// Moves the mouse between two places without pressing its button, as in [`Drag`](Self::Drag),
+    /// and measures how long it takes to find out what is there.
+    Hover {
+        from: (f32, f32),
+        to: (f32, f32),
+        seconds: f64,
+    },
+    /// Returns to where the last jump began.
+    Back,
     /// Waits for the text that has been asked for and reports how long each time took.
     TextReady,
     /// Drags the mouse between two places, in shares of the size of the view.
@@ -116,7 +126,10 @@ enum Order {
     Nothing,
     Zoom(u16),
     ScrollTo(f64),
-    Middle,
+    GoTo(f64),
+    /// Moves the mouse to these places one after another, without its button.
+    Hover([(f32, f32); MOVES]),
+    Back,
     Wheel(f64),
     Sidebar(Option<SidebarTab>),
     Find(&'static str),
@@ -140,6 +153,10 @@ struct Phase {
     received: (usize, f64),
     /// Longest time to start a search, which also frees the previous one, in milliseconds.
     find: f64,
+    /// How long each look at what is under the mouse took, in microseconds.
+    looks: Vec<f64>,
+    /// How many of them found a link.
+    links: usize,
 }
 
 /// What one frame took; times are in milliseconds.
@@ -319,7 +336,7 @@ fn select_script() -> VecDeque<Act> {
         Act::Zoom("start", ZOOMS[0]),
         Act::Wait(1.0),
         Act::TextReady,
-        Act::Middle,
+        Act::GoTo(0.5),
         Act::Wait(0.5),
         Act::Phase("scroll without a selection"),
         scroll(SPEED),
@@ -375,6 +392,50 @@ fn select_script() -> VecDeque<Act> {
         Act::Phase("copy everything again while scrolling"),
         Act::Copy,
         scroll(SPEED),
+    ]);
+    script
+}
+
+/// Moves the mouse over pages with many links, on its own and while the document scrolls.
+///
+/// In `irs-p17-2023`, the document of the corpus with the most links, these are the index pages.
+fn links_script() -> VecDeque<Act> {
+    let hover = |from, to| Act::Hover {
+        from,
+        to,
+        seconds: 1.0,
+    };
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(1.0),
+        Act::GoTo(0.975),
+        Act::Wait(0.5),
+    ]);
+    for (zoom, name) in [
+        (113, "mouse over links at 113 %"),
+        (50, "mouse over links at 50 %"),
+        (25, "mouse over links at 25 %"),
+    ] {
+        script.extend([
+            Act::Zoom("before the mouse", zoom),
+            Act::Wait(0.3),
+            Act::TextReady,
+            Act::Phase(name),
+            hover((0.3, 0.05), (0.4, 0.95)),
+            hover((0.45, 0.95), (0.6, 0.05)),
+            hover((0.65, 0.05), (0.7, 0.95)),
+        ]);
+    }
+    script.extend([
+        Act::Zoom("before scrolling", ZOOMS[0]),
+        Act::GoTo(0.9),
+        Act::Wait(0.3),
+        Act::Phase("scroll with the mouse over the document"),
+        Act::Scroll {
+            speed: SPEED,
+            seconds: 3.0,
+        },
     ]);
     script
 }
@@ -461,6 +522,29 @@ fn check_script() -> VecDeque<Act> {
         ]);
     }
     script.extend([drag((0.3, 0.2), (0.6, 0.8), 0.5), Act::Find("")]);
+    // The label with the target of a link comes and goes, and clicks on links jump.
+    for zoom in [100, 50, 150] {
+        script.extend([
+            Act::Zoom("with links", zoom),
+            Act::Wait(0.3),
+            Act::Hover {
+                from: (0.45, 0.02),
+                to: (0.45, 0.98),
+                seconds: 1.0,
+            },
+            wheel(125.0, 0.04, 0.5),
+            Act::Wait(0.3),
+        ]);
+        for y in [0.3, 0.5, 0.7] {
+            script.extend([
+                Act::Click((0.45, y), 1),
+                // Longer than between the clicks of a double click.
+                Act::Wait(0.6),
+                Act::Back,
+                Act::Wait(0.1),
+            ]);
+        }
+    }
     script
 }
 
@@ -480,6 +564,7 @@ impl Bench {
                 Some("--bench-find") => script = Some(find_script()),
                 Some("--bench-search") => script = Some(search_script(Act::Find("program"))),
                 Some("--bench-select") => script = Some(select_script()),
+                Some("--bench-links") => script = Some(links_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
                 Some("--check-pixels") => {
@@ -650,6 +735,8 @@ impl Bench {
                         incomplete: 0,
                         received: (0, 0.0),
                         find: 0.0,
+                        looks: Vec::new(),
+                        links: 0,
                     });
                     None
                 }
@@ -712,7 +799,8 @@ impl Bench {
                     None
                 }
                 Act::FindStep(by) => Some(Order::FindStep(by)),
-                Act::Middle => Some(Order::Middle),
+                Act::GoTo(share) => Some(Order::GoTo(share)),
+                Act::Back => Some(Order::Back),
                 Act::TextReady if self.text_since.is_some() => return Order::Nothing,
                 Act::TextReady => {
                     let delays = Spread::of(std::mem::take(&mut self.text_delays).into_iter());
@@ -731,14 +819,12 @@ impl Bench {
                     if self.notches == 1 {
                         return Order::Press(from);
                     }
-                    let place = |step: usize| {
-                        let ahead = step as f64 / 1000.0;
-                        let share = ((elapsed + ahead) / seconds).min(1.0) as f32;
-                        let part = |a: f32, b: f32| a + (b - a) * share;
-                        (part(from.0, to.0), part(from.1, to.1))
-                    };
-                    return Order::Drag(std::array::from_fn(place));
+                    return Order::Drag(moves(from, to, elapsed, seconds));
                 }
+                Act::Hover { from, to, seconds } if elapsed < seconds => {
+                    return Order::Hover(moves(from, to, elapsed, seconds));
+                }
+                Act::Hover { .. } => None,
                 Act::Drag { .. } => {
                     self.notches = 0;
                     Some(Order::Release)
@@ -832,6 +918,17 @@ impl Bench {
                 "  RECEIVE max {:.2} ms | most messages {} | FIND max {:.2} ms",
                 p.received.1, p.received.0, p.find
             );
+            if !p.looks.is_empty() {
+                let looks = Spread::of(p.looks.iter().copied());
+                println!(
+                    "  LOOK mean {:.2} | p99 {:.2} | max {:.2} µs | {} of {} on links",
+                    looks.mean(),
+                    looks.at(0.99),
+                    looks.at(1.0),
+                    p.links,
+                    p.looks.len()
+                );
+            }
             for f in frames.iter().rev().take(missed.min(6)) {
                 println!(
                     "  LONG {:.1} ms with {:.1} ms work and {} uploads",
@@ -857,6 +954,17 @@ impl Bench {
         let (working_set, private) = memory();
         println!("END working set {working_set} MB | private {private} MB");
     }
+}
+
+/// Returns where a mouse is that takes `seconds` between two places, now and in the next
+/// milliseconds.
+fn moves(from: (f32, f32), to: (f32, f32), elapsed: f64, seconds: f64) -> [(f32, f32); MOVES] {
+    std::array::from_fn(|step| {
+        let ahead = step as f64 / 1000.0;
+        let share = ((elapsed + ahead) / seconds).min(1.0) as f32;
+        let part = |a: f32, b: f32| a + (b - a) * share;
+        (part(from.0, to.0), part(from.1, to.1))
+    })
 }
 
 /// Measured values in ascending order; never empty.
@@ -910,10 +1018,24 @@ fn tick(app: &mut App) {
         Order::Nothing => {}
         Order::Zoom(percent) => app.set_zoom(ZoomMode::Percent(percent), None),
         Order::ScrollTo(to) => app.scroll_by(0.0, to - y, false),
-        Order::Middle => {
+        Order::GoTo(share) => {
             let height = app.viewer().map_or(0.0, |v| v.layout().height());
-            app.scroll_by(0.0, height / 2.0 - y, false);
+            app.scroll_by(0.0, height * share - y, false);
         }
+        Order::Hover(places) => {
+            for at in places {
+                let at = app.in_view(at);
+                let start = Instant::now();
+                let found = app.pointed_at(at);
+                app.hover(at);
+                let took = start.elapsed().as_secs_f64() * 1e6;
+                if let Some(phase) = app.bench.as_mut().and_then(|b| b.phases.last_mut()) {
+                    phase.looks.push(took);
+                    phase.links += usize::from(found == PointedAt::Link);
+                }
+            }
+        }
+        Order::Back => app.run(Command::Back),
         Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
         Order::Sidebar(tab) => app.open_sidebar(tab),
         Order::Find(text) => {
