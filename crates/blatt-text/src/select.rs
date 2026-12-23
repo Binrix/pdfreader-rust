@@ -719,6 +719,52 @@ mod tests {
     }
 
     #[test]
+    fn vertical_text_runs_down_and_its_lines_to_the_left() {
+        // Two columns of characters 10 points high, at x = 100 and, after it, x = 80.
+        let mut chars = Vec::new();
+        for (run, column) in ["縦書き", "テスト"].iter().enumerate() {
+            for (row, c) in column.chars().enumerate() {
+                let (x, y) = (100.0 - 20.0 * run as f32, 10.0 + 10.0 * row as f32);
+                chars.push(TextChar {
+                    c,
+                    run: run as u32,
+                    bbox: Rect {
+                        x0: x - 5.0,
+                        y0: y,
+                        x1: x + 5.0,
+                        y1: y + 10.0,
+                    },
+                    origin: at(x, y),
+                    advance: 10.0,
+                });
+            }
+        }
+        let run = |chars| TextRun {
+            chars,
+            bbox: Rect::default(),
+            font_size: 10.0,
+            direction: (0.0, 1.0),
+            vertical: true,
+            visible: true,
+        };
+        let runs = vec![run(0..3), run(3..6)];
+        let t = SelectableText::new(PageText::new(200.0, 200.0, chars, runs));
+        assert_eq!(t.caret_at(at(101.0, 13.0)), Some(0));
+        assert_eq!(t.caret_at(at(101.0, 27.0)), Some(2));
+        assert_eq!(
+            t.caret_at(at(83.0, 90.0)),
+            Some(6),
+            "below the second column"
+        );
+        assert_eq!(t.caret_at(at(94.0, 2.0)), Some(0), "between the columns");
+        assert_eq!(read(&t, t.line_at(at(20.0, 20.0))), "テスト");
+        assert_eq!(t.excerpt(1..5).text, "書き\nテス");
+        let areas = t.areas(1..5);
+        assert_eq!((areas[0].y0, areas[0].y1), (20.0, 40.0));
+        assert_eq!((areas[1].x0, areas[1].y1), (75.0, 30.0));
+    }
+
+    #[test]
     fn a_word_ends_at_punctuation() {
         let t = text(&["(See irs.gov, don\u{2019}t pay $1,234.56 to_day...)"]);
         let word = |x: usize| read(&t, t.word_at(at(12.0 + 5.0 * x as f32, 18.0)));
