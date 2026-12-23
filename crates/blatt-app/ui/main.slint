@@ -1,11 +1,11 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
-import { DocumentView, Area } from "document-view.slint";
+import { DocumentView, Area, MarkSet } from "document-view.slint";
 import { StartView, Banner, DropHint, AboutDialog } from "panels.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Area, OutlineRow, SidebarTab, Theme, ThumbCell }
+export { Action, Area, MarkSet, OutlineRow, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -26,10 +26,7 @@ export component MainWindow inherits Window {
     in property <float> share-x <=> view.share-x;
     in property <float> share-y <=> view.share-y;
 
-    in property <[image]> hit-strips <=> view.hit-strips;
-    in property <[Area]> hit-strip-areas <=> view.hit-strip-areas;
-    in property <[[Area]]> hits <=> view.hits;
-    in property <[Area]> hit-pages <=> view.hit-pages;
+    in property <MarkSet> hits <=> view.hits;
     in property <[Area]> current-hits <=> view.current-hits;
     in property <Area> current-hit-page <=> view.current-hit-page;
     in property <int> current-hit-row <=> view.current-hit-row;

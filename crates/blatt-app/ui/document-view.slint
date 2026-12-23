@@ -18,6 +18,53 @@ component Hit inherits Rectangle {
     height: (round((self.area.y + self.area.height) * self.page.height) - self.top) * 1phx;
 }
 
+// Highlights of one color.
+export struct MarkSet {
+    // Pages with very many of them come as images of all of them.
+    strips: [image],
+    strip-areas: [Area],
+    // The highlights of each of the other pages that has any, in shares of the size
+    // of the page. Apart from the positions of these pages, which change more often.
+    marks: [[Area]],
+    pages: [Area],
+}
+
+component Highlights inherits Rectangle {
+    in property <MarkSet> set;
+    in property <color> tint;
+    // Which of the highlights are left out: row of their page, first one and the one after the last.
+    in property <int> left-out-row: -1;
+    in property <int> left-out-first;
+    in property <int> left-out-end;
+    // Thousands of elements read these, and each time the set would be copied.
+    property <[Area]> strip-areas: root.set.strip-areas;
+    property <[Area]> pages: root.set.pages;
+
+    for strip[i] in root.set.strips: Image {
+        property <Area> area: root.strip-areas[i];
+        x: self.area.x * 1phx;
+        y: self.area.y * 1phx;
+        width: self.area.width * 1phx;
+        height: self.area.height * 1phx;
+        source: strip;
+        accessible-role: none;
+    }
+    for marks[i] in root.set.marks: Rectangle {
+        x: root.pages[i].x * 1phx;
+        y: root.pages[i].y * 1phx;
+        width: root.pages[i].width * 1phx;
+        height: root.pages[i].height * 1phx;
+        // Text can reach past the page, where it is not visible.
+        clip: true;
+        for mark[n] in marks: Hit {
+            area: mark;
+            page: root.pages[i];
+            visible: i != root.left-out-row || n < root.left-out-first || n >= root.left-out-end;
+            background: root.tint;
+        }
+    }
+}
+
 export component DocumentView inherits Rectangle {
     in property <[Area]> pages;
     in property <[image]> tiles;
@@ -30,13 +77,8 @@ export component DocumentView inherits Rectangle {
     // Number or label of the current page.
     in property <string> page;
     in property <int> page-count;
-    // Pages with very many matches of a search come as images of all of them.
-    in property <[image]> hit-strips;
-    in property <[Area]> hit-strip-areas;
-    // The matches for each of the other pages that has any, in shares of the size
-    // of the page. Apart from the positions of these pages, which change more often.
-    in property <[[Area]]> hits;
-    in property <[Area]> hit-pages;
+    // The matches of a search.
+    in property <MarkSet> hits;
     in property <[Area]> current-hits;
     in property <Area> current-hit-page;
     // Which of the hits the current one is: row of its page, first area and the one after its last.
@@ -95,29 +137,13 @@ export component DocumentView inherits Rectangle {
         y: root.origin-y * 1phx;
         width: 1px;
         height: 1px;
-        for strip[i] in root.hit-strips: Image {
-            property <Area> area: root.hit-strip-areas[i];
-            x: self.area.x * 1phx;
-            y: self.area.y * 1phx;
-            width: self.area.width * 1phx;
-            height: self.area.height * 1phx;
-            source: strip;
-            accessible-role: none;
-        }
-        for page-hits[i] in root.hits: Rectangle {
-            x: root.hit-pages[i].x * 1phx;
-            y: root.hit-pages[i].y * 1phx;
-            width: root.hit-pages[i].width * 1phx;
-            height: root.hit-pages[i].height * 1phx;
-            // Text can reach past the page, where it is not visible.
-            clip: true;
-            for hit[n] in page-hits: Hit {
-                area: hit;
-                page: root.hit-pages[i];
-                // Two colors on top of each other would leave little of the text.
-                visible: i != root.current-hit-row || n < root.current-hit-first || n >= root.current-hit-end;
-                background: Theme.hit;
-            }
+        Highlights {
+            set: root.hits;
+            tint: Theme.hit;
+            // Two colors on top of each other would leave little of the text.
+            left-out-row: root.current-hit-row;
+            left-out-first: root.current-hit-first;
+            left-out-end: root.current-hit-end;
         }
         Rectangle {
             x: root.current-hit-page.x * 1phx;
