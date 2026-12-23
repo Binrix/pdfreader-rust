@@ -74,7 +74,7 @@ Neue Abhängigkeiten im Programm: keine von außen, nur die eigene Crate `blatt-
 
 `SearchText` in `blatt-text` enthält von einer Seite nur, was die Suche braucht:
 
-- **Text** als UTF-8, schon gefaltet (Kleinschreibung, einheitliche Striche und Anführungszeichen). Wörter und Zeilen trennt ein Leerzeichen, ein Trennstrich am Zeilenende steht als U+00AD.
+- **Text** als UTF-8, schon gefaltet (Kleinschreibung, einheitliche Striche und Anführungszeichen). Wörter und Zeilen trennt ein Leerzeichen, ein Trennstrich am Zeilenende steht als U+00AD, ein weicher überall.
 - **Lage** je Zeichen als Anfang und Ende in 65.535 Schritten, bezogen auf ein Stück Zeile. Ein Stück umfasst Zeichen mit gleicher Ober- und Unterkante und ist höchstens 512 Punkt lang. Die Genauigkeit hängt deshalb nicht von der Seitengröße ab: höchstens 1/256 Punkt daneben, das ist ein Viertelpixel bei 64 Pixeln je Punkt (3.200 % Zoom auf einem Bildschirm mit 200 %). Bei senkrechtem Text gilt dasselbe in der anderen Richtung.
 - Ob die Seite Text hat und ob er größtenteils unlesbar ist, für die beiden Hinweise ohne Treffer.
 
@@ -298,7 +298,6 @@ cargo run --release -p blatt-app --features bench -- --bench-type datei.pdf
 - Auf sehr großen Seiten bleiben Treffer Elemente. Bei 300 % Zoom kosten sie auf dichten Seiten 1,6 ms je Bild und 5,6 ms beim ersten.
 - Der Zoom, den manche Gliederungsziele verlangen, wird nicht übernommen. Einträge, die ins Web führen, sind ohne Funktion.
 - Miniaturen erscheinen nacheinander, bei aufwendigen Seiten sichtbar. Während Kacheln der Hauptansicht warten, kommt keine dazu.
-- Ein weicher Trennstrich (U+00AD) am Zeilenende verbindet die Zeilen nicht: Aus „Silben“ und „trennung“ wird kein Treffer für „silbentrennung“. Mit `-` und U+2010 geht es.
 - Manche PDFs sagen nicht, welche Buchstaben ihre Schrift zeigt. Solcher Text ist sichtbar, wird aber nicht gefunden. Im Testkorpus enthalten 8 von 95 lesbaren Dateien solche Zeichen, in 4 davon ist es der größte Teil des Texts, etwa in `pdfjs-TAMReview`. Dort nennt die Datei nur Glyphennummern der Schrift Cambria; mit der in Windows installierten Cambria ließen sich alle 80 Zeichen zuordnen, die Breiten stimmen überein. Umgesetzt ist das nicht.
 - Es gelten die Grenzen von [`blatt-text`](spike-text.md) bei der Suche, etwa bei Arabisch, Hebräisch und Akzenten. Optionen wie „ganzes Wort“ gibt es nicht.
 - Der Pixeltest läuft nur auf Anforderung, nicht mit `cargo test`.
