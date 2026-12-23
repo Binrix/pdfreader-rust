@@ -155,7 +155,7 @@ impl Folded {
     }
 }
 
-const SOFT_HYPHEN: char = '\u{AD}';
+pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
 
 /// Returns whether `c` has no width and only controls where lines break or letters join.
 fn is_ignored(c: char) -> bool {
