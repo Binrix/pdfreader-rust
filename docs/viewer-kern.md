@@ -35,7 +35,7 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 
 `Plan.jobs` ist die **vollständige** Liste der noch gebrauchten Aufträge, dringendste zuerst. Die UI ersetzt damit ihre Warteschlange (`JobQueue::replace`). Ein Auftrag behält seine ID, solange er gebraucht wird; die Warteschlange erkennt daran, dass er schon läuft. Nicht mehr gebrauchte Aufträge bekommen ihr `CancelToken` gesetzt und werden übersprungen, solange sie noch warten. Laufende hayro-Aufrufe laufen zu Ende; laut Spike lohnt ein Abbruch mitten im Rendern nicht.
 
-`JobQueue` und `run_worker` sind ein kleiner Baustein für die Worker-Threads (Mutex und Condvar, wie im Spike). `JobQueue::complete` ruft die UI erst **nach** `Viewer::finish` auf: Bis dahin führt der Kern den Auftrag noch als offen, und die Warteschlange muss ihn als laufend kennen, sonst würde er doppelt gerendert.
+`JobQueue` und `run_worker` sind ein kleiner Baustein für die Worker-Threads (Mutex und Condvar, wie im Spike). `JobQueue::complete` ruft die UI erst **nach** `Viewer::finish` auf: Bis dahin führt der Kern den Auftrag noch als offen, und die Warteschlange muss ihn als laufend kennen, sonst würde er doppelt gerendert. Sind mehrere Seiten sichtbar, bekommt ein freier Thread zuerst eine Kachel von einer Seite, an der noch niemand arbeitet: Threads auf derselben Bildseite müssten aufeinander warten (siehe [bildseiten.md](bildseiten.md)).
 
 `Viewer<P>`, `Outcome<P>` und die übrigen Typen haben den Pixelpuffer `P` als Parameter. Der Trait `PixelBuffer` verlangt davon nur zweierlei: anlegen in einer Größe und beschreibbare Bytes. So schreibt der Render-Thread gleich in den Puffer, aus dem die Oberfläche zeichnet, und der Kern weiß trotzdem nichts von ihr. In `blatt-app` ist das `Pixels`, eine Hülle um Slints `SharedPixelBuffer`; die Tests nehmen `Vec<u8>`.
 
@@ -52,7 +52,7 @@ Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige
 
 **Zoom:** `set_zoom(zoom, anker)` mit dem Mauszeiger oder der Bildmitte als Anker, `JobQueue::replace(plan.jobs)`, die Scrollposition aus `viewport()` übernehmen, neu zeichnen. Das erste Bild nach dem Zoom besteht aus den alten, skalierten Kacheln.
 
-**Render-Threads:** drei auf sechs Kernen (allgemein etwa Kerne / 2), jeder mit `HayroRenderer::with_raster_threads_by_priority(4, 2)`.
+**Render-Threads:** drei auf sechs Kernen (allgemein etwa Kerne / 2), mit `HayroRenderer::with_raster_threads_by_priority(4, 2)`. Der erste öffnet das Dokument, die anderen bekommen es mit `HayroDoc::share`.
 
 ## Bausteine
 

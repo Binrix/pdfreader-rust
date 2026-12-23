@@ -48,7 +48,7 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 | `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |
 
 - **Start**: Das Dokument wird mit der gespeicherten Geometrie geplant, bevor das Fenster entsteht. Slint zeichnet das erste Bild noch in das verborgene Fenster. Bis dahin sind die Kacheln fertig.
-- **Threads**: Der UI-Thread liest und rendert nichts. Es laufen ein Viertel so viele Render-Threads wie logische Kerne, mindestens 2 und höchstens 4, hier 3. Jeder hat ein eigenes geöffnetes Dokument auf denselben Daten und `with_raster_threads_by_priority(4, 2)`.
+- **Threads**: Der UI-Thread liest und rendert nichts. Es laufen ein Viertel so viele Render-Threads wie logische Kerne, mindestens 2 und höchstens 4, hier 3. Sie teilen sich das geöffnete Dokument (`HayroDoc::share`), rendern mit `with_raster_threads_by_priority(4, 2)` und haben je einen eigenen Speicher für Schriften.
 - **Pixel:** Die Render-Threads schneiden ihre Kacheln selbst zu und schreiben dabei gleich in Slints Puffer. Der UI-Thread kopiert keine Pixel mehr, er reicht nur Verweise weiter.
 - **Bilder und Positionen** liegen in getrennten Modellen. Slint lädt eine Textur neu hoch, sobald das Bild eines Elements gesetzt wird. So kostet Verschieben nichts.
 - **Absturz in hayro**: Ein Render-Thread öffnet sein Dokument neu, die übrigen Seiten bleiben benutzbar.
