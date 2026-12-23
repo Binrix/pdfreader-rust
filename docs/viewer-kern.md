@@ -28,7 +28,6 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 | `Job::cut(&Tile) -> Outcome` | schneidet die gerenderte Kachel in GPU-Kacheln; gehört auf den Render-Thread |
 | `finish(&Job, Outcome) -> bool` | Ergebnis eines Auftrags zurückgeben; `true`, wenn sich das Bild ändern kann |
 | `frame() -> Frame` | sichtbare Seiten, zeichenbare Kacheln in Zeichenreihenfolge, `complete` |
-| `drain_evicted() -> Vec<u64>` | IDs verdrängter GPU-Kacheln, damit die UI deren Texturen freigibt |
 | `is_awaited(&RenderKey) -> bool` | ob die Ansicht jetzt auf diese Kachel wartet; die Priorität im Auftrag sagt nur, was beim Abholen galt |
 | `coarse_key(seite)` | Schlüssel des groben Seitenbilds, etwa zur Anzeige oder für Tests |
 | `layout()`, `viewport()`, `scale()`, `cache_bytes()`, `outstanding()` | Zustand für Anzeige und Statistik |

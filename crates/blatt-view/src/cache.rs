@@ -33,7 +33,6 @@ pub(crate) struct TileCache<P> {
     bytes: usize,
     budget: usize,
     seq: u64,
-    evicted: Vec<u64>,
 }
 
 impl<P> TileCache<P> {
@@ -43,7 +42,6 @@ impl<P> TileCache<P> {
             bytes: 0,
             budget,
             seq: 0,
-            evicted: Vec::new(),
         }
     }
 
@@ -94,7 +92,7 @@ impl<P> TileCache<P> {
         };
         self.bytes += bytes;
         if let Some(old) = self.entries.insert(key, entry) {
-            self.forget(old);
+            self.bytes -= old.bytes;
         }
     }
 
@@ -119,21 +117,11 @@ impl<P> TileCache<P> {
                 .map(|(_, k)| k);
             let Some(key) = victim else { break };
             if let Some(old) = self.entries.remove(&key) {
-                self.forget(old);
+                self.bytes -= old.bytes;
             }
             count += 1;
         }
         count
-    }
-
-    /// Returns the ids of GPU tiles dropped since the last call.
-    pub(crate) fn drain_evicted(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.evicted)
-    }
-
-    fn forget(&mut self, entry: Entry<P>) {
-        self.bytes -= entry.bytes;
-        self.evicted.extend(entry.tiles.iter().map(|t| t.id));
     }
 }
 
@@ -174,14 +162,12 @@ mod tests {
         c.set_budget(200);
         assert_eq!(c.evict(|_| Retention::Idle), 2);
         assert!(c.contains(&key(0)) && c.contains(&key(3)));
-        assert_eq!(c.drain_evicted(), [1, 2]);
-        assert!(c.drain_evicted().is_empty());
+        assert_eq!((c.bytes(), c.len()), (200, 2));
     }
 
     #[test]
     fn eviction_order_is_idle_spare_prefetch() {
         let mut c = filled(5);
-        c.set_budget(100);
         let retention = |k: &RenderKey| match k.col {
             0 => Retention::Protected,
             1 => Retention::Prefetch(0),
@@ -189,8 +175,11 @@ mod tests {
             3 => Retention::Spare,
             _ => Retention::Idle,
         };
-        assert_eq!(c.evict(retention), 4);
-        assert_eq!(c.drain_evicted(), [4, 3, 2, 1]);
+        for (budget, evicted) in [(400, 4), (300, 3), (200, 2), (100, 1)] {
+            c.set_budget(budget);
+            assert_eq!(c.evict(retention), 1);
+            assert!(!c.contains(&key(evicted)), "{evicted} at {budget} bytes");
+        }
         assert!(c.contains(&key(0)));
         assert_eq!(c.bytes_of(&key(0)), 100);
         assert_eq!(c.bytes_of(&key(1)), 0);
@@ -207,8 +196,9 @@ mod tests {
     #[test]
     fn replacing_an_entry_keeps_the_byte_count() {
         let mut c = filled(1);
+        let old = Arc::downgrade(&c.tiles(&key(0)).unwrap()[0]);
         c.insert(key(0), tiles(9, 10), 5);
         assert_eq!((c.bytes(), c.len()), (40, 1));
-        assert_eq!(c.drain_evicted(), [0]);
+        assert!(old.upgrade().is_none());
     }
 }

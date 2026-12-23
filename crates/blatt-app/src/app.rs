@@ -1002,8 +1002,6 @@ impl App {
                 bench.searched(search.current().is_some(), search.is_finished());
             }
         }
-        // Images leave the window as soon as they are out of view, so there is nothing to free.
-        viewer.drain_evicted();
 
         let pages = frame.pages.iter().map(|p| {
             Area::from(Rect::new(
