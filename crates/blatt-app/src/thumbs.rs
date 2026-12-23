@@ -301,9 +301,7 @@ impl Thumbs {
     fn page_scale(&self, page: u32) -> f32 {
         let size = self.sizes[page as usize];
         let fit = |points: f32, room: f64| self.px(room) / f64::from(points.max(1.0));
-        let scale = fit(size.width, BOX.0).min(fit(size.height, BOX.1));
-        // Sizes round up to whole pixels; float noise must not add one.
-        (scale * 0.9999) as f32
+        fit(size.width, BOX.0).min(fit(size.height, BOX.1)) as f32
     }
 
     fn pixels(&self, page: u32) -> (u32, u32) {
