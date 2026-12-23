@@ -1,5 +1,7 @@
 //! Keeps a list of elements in step with a changing choice of rows.
 
+use slint::{Model, VecModel};
+
 /// A single step from one list to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<K> {
@@ -26,6 +28,13 @@ pub fn sync<K: Ord + Copy>(old: &mut Vec<K>, new: &[K], mut apply: impl FnMut(Ch
             old.insert(row, key);
             apply(Change::Insert(row, key));
         }
+    }
+}
+
+/// Sets a row only if it differs, because every set redraws the element.
+pub fn update<T: PartialEq + Clone + 'static>(model: &VecModel<T>, row: usize, value: T) {
+    if model.row_data(row).as_ref() != Some(&value) {
+        model.set_row_data(row, value);
     }
 }
 

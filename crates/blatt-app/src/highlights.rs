@@ -2,19 +2,25 @@
 
 use std::rc::Rc;
 
-use blatt_view::{PageSlot, Point, Rect};
-use slint::{ModelRc, VecModel};
+use blatt_view::{PageSlot, Rect};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::rows::{self, Change};
 use crate::search::{Hit, Search};
+use crate::strips::{self, Scene, Strips};
+use crate::ui::Theme;
 use crate::{Area, MainWindow};
 
 /// The highlights in the document view.
 ///
-/// Their areas are in points and never change, so scrolling and zooming only
-/// move the few pages they belong to.
+/// Most pages have an element for each of their highlights. The areas of these
+/// are in points and never change, so scrolling and zooming only move the few
+/// pages they belong to. Pages full of highlights get [`Strips`] instead, which
+/// look the same.
 pub struct Highlights {
     search: u64,
+    strips: Strips,
+    /// Pages whose highlights are elements.
     pages: Vec<u32>,
     places: Vec<Rect>,
     hits: Rc<VecModel<ModelRc<Area>>>,
@@ -28,6 +34,7 @@ impl Highlights {
     pub fn new(ui: &MainWindow) -> Self {
         let out = Self {
             search: 0,
+            strips: Strips::new(),
             pages: Vec::new(),
             places: Vec::new(),
             hits: Rc::default(),
@@ -35,23 +42,20 @@ impl Highlights {
             current: None,
             current_hits: Rc::default(),
         };
+        ui.set_hit_strips(out.strips.images());
+        ui.set_hit_strip_areas(out.strips.areas());
         ui.set_hits(out.hits.clone().into());
         ui.set_hit_pages(out.place_model.clone().into());
         ui.set_current_hits(out.current_hits.clone().into());
         out
     }
 
-    /// Highlights the matches on `pages`, placed relative to `origin`.
-    pub fn show(
-        &mut self,
-        ui: &MainWindow,
-        search: Option<&Search>,
-        pages: &[PageSlot],
-        origin: Point,
-    ) {
+    /// Highlights the matches of `search` in `scene`.
+    pub fn show(&mut self, ui: &MainWindow, search: Option<&Search>, scene: &Scene) {
         let id = search.map_or(0, |s| s.id);
         if id != self.search {
             self.search = id;
+            self.strips.clear();
             self.pages.clear();
             self.places.clear();
             self.hits.clear();
@@ -62,14 +66,21 @@ impl Highlights {
         let Some(search) = search else { return };
 
         let matches = |page: u32| search.matches(page).filter(|m| m.len() > 0);
-        let shown: Vec<&PageSlot> = pages
+        let (painted, shown): (Vec<PageSlot>, Vec<PageSlot>) = scene
+            .pages
             .iter()
             .filter(|p| matches(p.index).is_some())
-            .collect();
+            .partition(|p| {
+                let marks = matches(p.index).map_or(0, |m| m.rects().len());
+                strips::pays_off(p, marks)
+            });
+        let color = ui.global::<Theme>().get_hit();
+        self.strips.show(scene, &painted, search, color);
+
         let keys: Vec<u32> = shown.iter().map(|p| p.index).collect();
         let place = |p: &PageSlot| Rect {
-            x: p.rect.x - origin.x,
-            y: p.rect.y - origin.y,
+            x: p.rect.x - scene.origin.x,
+            y: p.rect.y - scene.origin.y,
             ..p.rect
         };
         rows::sync(&mut self.pages, &keys, |change| match change {
@@ -79,7 +90,7 @@ impl Highlights {
                 self.place_model.remove(row);
             }
             Change::Insert(row, page) => {
-                let at = place(shown[row]);
+                let at = place(&shown[row]);
                 self.places.insert(row, at);
                 // The place first: an element reads it as soon as its matches exist.
                 self.place_model.insert(row, at.into());
@@ -97,7 +108,7 @@ impl Highlights {
         }
 
         let current = search.current();
-        let page = current.and_then(|hit| pages.iter().find(|p| p.index == hit.page));
+        let page = current.and_then(|hit| scene.pages.iter().find(|p| p.index == hit.page));
         if let Some(page) = page {
             ui.set_current_hit_page(place(page).into());
         }
@@ -114,6 +125,12 @@ impl Highlights {
             self.current_hits
                 .set_vec(areas.iter().map(|&r| r.into()).collect::<Vec<Area>>());
         }
+    }
+
+    /// Returns whether strips and whether elements are shown.
+    #[cfg(feature = "pixel-check")]
+    pub fn forms(&self) -> [bool; 2] {
+        [!self.strips.is_empty(), !self.pages.is_empty()]
     }
 }
 

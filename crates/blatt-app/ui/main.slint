@@ -26,6 +26,8 @@ export component MainWindow inherits Window {
     in property <float> share-x <=> view.share-x;
     in property <float> share-y <=> view.share-y;
 
+    in property <[image]> hit-strips <=> view.hit-strips;
+    in property <[Area]> hit-strip-areas <=> view.hit-strip-areas;
     in property <[[Area]]> hits <=> view.hits;
     in property <[Area]> hit-pages <=> view.hit-pages;
     in property <[Area]> current-hits <=> view.current-hits;

@@ -73,6 +73,17 @@ impl Rect {
         self.intersection(other).is_some()
     }
 
+    /// Returns the smallest rectangle containing both.
+    pub fn union(self, other: Rect) -> Rect {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Rect::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
+    }
+
     /// Grows the rectangle by `dx` left and right and by `dy` above and below.
     pub fn inflate(&self, dx: f64, dy: f64) -> Rect {
         Rect::new(
@@ -100,6 +111,14 @@ mod tests {
         let a = Rect::new(0.0, 0.0, 10.0, 10.0);
         let b = Rect::new(10.0, 0.0, 10.0, 10.0);
         assert!(!a.intersects(&b));
+    }
+
+    #[test]
+    fn union_covers_the_gap_as_well() {
+        let a = Rect::new(0.0, 5.0, 2.0, 2.0);
+        let b = Rect::new(8.0, 1.0, 1.0, 1.0);
+        assert_eq!(a.union(b), Rect::new(0.0, 1.0, 9.0, 6.0));
+        assert_eq!(b.union(a), a.union(b));
     }
 
     #[test]

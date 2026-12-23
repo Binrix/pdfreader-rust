@@ -29,8 +29,11 @@ export component DocumentView inherits Rectangle {
     // Number or label of the current page.
     in property <string> page;
     in property <int> page-count;
-    // Matches of a search in points, for each page that has any. Apart from the
-    // positions of these pages, which change more often.
+    // Pages with very many matches of a search come as images of all of them.
+    in property <[image]> hit-strips;
+    in property <[Area]> hit-strip-areas;
+    // The matches in points for each of the other pages that has any. Apart from
+    // the positions of these pages, which change more often.
     in property <[[Area]]> hits;
     in property <[Area]> hit-pages;
     in property <[Area]> current-hits;
@@ -93,6 +96,15 @@ export component DocumentView inherits Rectangle {
         y: root.origin-y * 1phx;
         width: 1px;
         height: 1px;
+        for strip[i] in root.hit-strips: Image {
+            property <Area> area: root.hit-strip-areas[i];
+            x: self.area.x * 1phx;
+            y: self.area.y * 1phx;
+            width: self.area.width * 1phx;
+            height: self.area.height * 1phx;
+            source: strip;
+            accessible-role: none;
+        }
         for page-hits[i] in root.hits: Rectangle {
             x: root.hit-pages[i].x * 1phx;
             y: root.hit-pages[i].y * 1phx;

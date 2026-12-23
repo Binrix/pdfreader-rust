@@ -304,7 +304,7 @@ impl Sidebar {
             },
         );
         for i in 0..end - first {
-            update(&*self.row_model, i, make(first + i));
+            rows::update(&*self.row_model, i, make(first + i));
         }
 
         let cursor = self.cursor.or(section).and_then(|c| outline.row_of(c));
@@ -361,7 +361,7 @@ impl Sidebar {
             }
         });
         for (row, &page) in keys.iter().enumerate() {
-            update(&*self.cell_model, row, make(page));
+            rows::update(&*self.cell_model, row, make(page));
             if !self.pictured[row]
                 && let Some(picture) = thumbs.picture(page)
             {
@@ -434,11 +434,4 @@ fn origin(offset: f64) -> f64 {
 fn position_in(range: Range<usize>, row: Option<usize>) -> i32 {
     row.filter(|row| range.contains(row))
         .map_or(-1, |row| (row - range.start) as i32)
-}
-
-/// Sets a row only if it differs, because every set redraws it.
-fn update<T: PartialEq + Clone + 'static>(model: &VecModel<T>, row: usize, value: T) {
-    if model.row_data(row).as_ref() != Some(&value) {
-        model.set_row_data(row, value);
-    }
 }
