@@ -1,0 +1,24 @@
+[package]
+name = "blatt-dialog"
+description = "The Windows dialog for choosing a file, which tells the file without delay."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+# The version Slint already uses.
+windows = { version = "0.62.2", features = [
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# `implement` writes code that names this crate.
+windows-core = "0.62.2"
+
+[lints]
+workspace = true

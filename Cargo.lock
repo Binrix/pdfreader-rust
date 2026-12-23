@@ -516,6 +516,7 @@ name = "blatt-app"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "blatt-dialog",
  "blatt-render",
  "blatt-render-hayro",
  "blatt-testkit",
@@ -528,6 +529,15 @@ dependencies = [
  "rfd",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "blatt-dialog"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

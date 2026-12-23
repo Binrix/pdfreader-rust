@@ -19,7 +19,7 @@ required-features = ["pixel-check"]
 [features]
 # Scripted start, scroll and zoom measurements (`--bench`, `--startup`).
 bench = ["dep:memory-stats"]
-# Compares every drawn frame with the viewer core (`--check-pixels`); the only code with `unsafe`.
+# Compares every drawn frame with the viewer core (`--check-pixels`); the only code here with `unsafe`.
 pixel-check = ["bench", "dep:glow", "dep:png"]
 
 [dependencies]
@@ -41,7 +41,8 @@ slint = { version = "=1.19.1", default-features = false, features = [
     # Slint has no native file drop on Windows; winit reports it.
     "unstable-winit-030",
 ] }
-# Native file dialogs; needs only system APIs that Slint's windows crates already bind.
+# Messages of the system, and its dialog for files except on Windows; needs only system APIs
+# that Slint's windows crates already bind.
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 # The clipboard; Slint uses the same crate but keeps it to its text fields.
 arboard = { version = "3.7.0", default-features = false }
@@ -51,6 +52,9 @@ memory-stats = { version = "1.2.0", optional = true }
 # Reads the drawn pixels; the version FemtoVG already uses.
 glow = { version = "0.18.0", optional = true }
 png = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+blatt-dialog.workspace = true
 
 [dev-dependencies]
 blatt-testkit.workspace = true
