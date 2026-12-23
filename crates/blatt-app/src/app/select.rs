@@ -300,12 +300,16 @@ impl App {
         let known = document.page_texts.in_range(pages.clone()).collect();
         let source = Arc::clone(&document.source);
         let id = self.copier.copy(source, span, known, self.outbox.clone());
-        self.copying = Some(Copying {
+        let replaced = self.copying.replace(Copying {
             id,
             span,
             pages: pages.end() - pages.start() + 1,
             is_announced: false,
         });
+        if replaced.is_some_and(|c| c.is_announced) {
+            // The new copy may be done too soon to say anything, and this would stay for good.
+            self.show_notice("", None);
+        }
         Timer::single_shot(PATIENCE, move || {
             with_app(|app| {
                 if let Some(copying) = app.copying.as_mut().filter(|c| c.id == id) {
