@@ -7,11 +7,19 @@
 //! parallel, and a panic while rendering a broken file only takes down that
 //! document's thread.
 
+mod area;
+mod contents;
+mod recordings;
+#[cfg(test)]
+mod sample;
+
+use std::collections::HashMap;
 use std::fmt;
 use std::panic;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Instant;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use hayro::hayro_interpret::InterpreterSettings;
@@ -22,6 +30,10 @@ use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{self, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings};
+
+use area::Area;
+use contents::Contents;
+use recordings::Recordings;
 
 /// Shifts every page by a distance too small to see.
 ///
@@ -97,6 +109,7 @@ pub struct HayroDoc {
     pdf: Arc<Pdf>,
     page_count: u32,
     renderer: HayroRenderer,
+    recordings: Arc<Recordings>,
     worker: Mutex<Worker>,
 }
 
@@ -116,6 +129,33 @@ impl fmt::Debug for HayroDoc {
 }
 
 impl HayroDoc {
+    fn new(
+        pdf: Arc<Pdf>,
+        renderer: HayroRenderer,
+        recordings: Arc<Recordings>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            page_count: u32::try_from(pdf.pages().len()).unwrap_or(u32::MAX),
+            renderer,
+            worker: Mutex::new(Worker::start(&pdf, renderer, &recordings)?),
+            recordings,
+            pdf,
+        })
+    }
+
+    /// Returns the same document once more, to render several tiles at the same time.
+    ///
+    /// Unlike documents opened separately, the two do not decode large images twice:
+    /// if both need the same one, the second waits for the first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Thread`] if the system cannot start another thread.
+    pub fn share(&self) -> Result<Self, Error> {
+        let (pdf, recordings) = (Arc::clone(&self.pdf), Arc::clone(&self.recordings));
+        Self::new(pdf, self.renderer, recordings)
+    }
+
     fn call<T>(&self, job: impl FnOnce(Sender<Result<T, Error>>) -> Job) -> Result<T, Error> {
         let (reply, rx) = mpsc::channel();
         let sent = self.worker().jobs.send(job(reply));
@@ -135,7 +175,7 @@ impl HayroDoc {
         let mut worker = self.worker();
         // Without a new thread, the old one simply carries on.
         if worker.tiles >= limit
-            && let Ok(fresh) = Worker::start(&self.pdf, self.renderer)
+            && let Ok(fresh) = Worker::start(&self.pdf, self.renderer, &self.recordings)
         {
             *worker = fresh;
         }
@@ -150,12 +190,16 @@ impl HayroDoc {
 
 impl Worker {
     /// Starts a thread that renders pages of `pdf` until the worker is dropped.
-    fn start(pdf: &Arc<Pdf>, renderer: HayroRenderer) -> Result<Self, Error> {
+    fn start(
+        pdf: &Arc<Pdf>,
+        renderer: HayroRenderer,
+        recordings: &Arc<Recordings>,
+    ) -> Result<Self, Error> {
         let (jobs, rx) = mpsc::channel();
-        let pdf = Arc::clone(pdf);
+        let (pdf, recordings) = (Arc::clone(pdf), Arc::clone(recordings));
         thread::Builder::new()
             .name("hayro-doc".into())
-            .spawn(move || Painter::new(&pdf, renderer).run(rx))
+            .spawn(move || Painter::new(&pdf, renderer, &recordings).run(rx))
             .map_err(|e| Error::Thread(e.to_string()))?;
         Ok(Self { jobs, tiles: 0 })
     }
@@ -228,13 +272,7 @@ impl Renderer for HayroRenderer {
         // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
         let pdf = panic::catch_unwind(|| Pdf::new(Arc::new(data)))
             .map_err(|_| Error::Load("hayro panicked".into()))??;
-        let pdf = Arc::new(pdf);
-        Ok(HayroDoc {
-            page_count: u32::try_from(pdf.pages().len()).unwrap_or(u32::MAX),
-            renderer: *self,
-            worker: Mutex::new(Worker::start(&pdf, *self)?),
-            pdf,
-        })
+        HayroDoc::new(Arc::new(pdf), *self, Arc::default())
     }
 
     fn page_count(&self, doc: &HayroDoc) -> u32 {
@@ -271,22 +309,32 @@ struct Painter<'a> {
     cache: RenderCache<'a>,
     interpreter: InterpreterSettings,
     resources: Resources,
+    /// Of the pages drawn so far.
+    contents: HashMap<u32, Contents>,
+    /// Shared with the other workers of the document.
+    recordings: &'a Recordings,
+    /// When this worker last used a recording, until it has freed the unused ones.
+    recorded: Option<Instant>,
 }
 
 impl<'a> Painter<'a> {
-    fn new(pdf: &'a Pdf, renderer: HayroRenderer) -> Self {
+    fn new(pdf: &'a Pdf, renderer: HayroRenderer, recordings: &'a Recordings) -> Self {
         Self {
             pages: pdf.pages(),
             renderer,
             cache: RenderCache::new(),
             interpreter: InterpreterSettings::default(),
             resources: Resources::default(),
+            contents: HashMap::new(),
+            recordings,
+            // The worker before this one may have left some.
+            recorded: Some(Instant::now()),
         }
     }
 
     /// Answers jobs until nobody can send any more.
     fn run(&mut self, jobs: Receiver<Job>) {
-        for job in jobs {
+        while let Some(job) = self.next(&jobs) {
             // A caller that has stopped waiting does not need the answer.
             match job {
                 Job::PageSize { page, reply } => {
@@ -297,6 +345,22 @@ impl<'a> Painter<'a> {
                 }
             }
         }
+    }
+
+    /// Waits for the next job, and frees recordings that are no longer in use.
+    fn next(&mut self, jobs: &Receiver<Job>) -> Option<Job> {
+        if let Some(recorded) = self.recorded {
+            let left = recordings::KEEP.saturating_sub(recorded.elapsed());
+            if !left.is_zero() {
+                match jobs.recv_timeout(left) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    job => return job.ok(),
+                }
+            }
+            self.recordings.free_unused();
+            self.recorded = None;
+        }
+        jobs.recv().ok()
     }
 
     fn page(&self, page: u32) -> Result<&'a Page<'a>, Error> {
@@ -313,46 +377,22 @@ impl<'a> Painter<'a> {
         }
         let page = self.page(req.page)?;
         let grid = TileGrid::with_edge(size(page), req.scale, req.edge);
-        let (width, height) = grid.tile_size(req.col, req.row);
-        if width == 0 || height == 0 {
-            return Err(Error::TileOutOfRange);
-        }
-        let w = u16::try_from(width).map_err(|_| Error::TileTooLarge)?;
-        let h = u16::try_from(height).map_err(|_| Error::TileTooLarge)?;
+        let tile = Area::of_tile(&grid, req.col, req.row)?;
 
-        // Shift the page so this tile's top-left corner lands at the origin.
-        let offset = |index: u32| NUDGE - f64::from(index.saturating_mul(req.edge));
-        let transform = Affine::translate((offset(req.col), offset(req.row)))
-            * Affine::scale_non_uniform(grid.scale_x, grid.scale_y)
-            * page.initial_transform(true).to_kurbo();
-
-        // Every context starts a thread pool of its own, which takes about 0.5 ms. In
-        // return, the number of threads can differ from tile to tile.
-        let settings = vello_cpu::RenderSettings {
-            num_threads: self.renderer.raster_threads_for(req.priority),
-            ..Default::default()
+        let threads = self.renderer.raster_threads_for(req.priority);
+        let rgba = if let Some(area) = self.area_to_record(req.page, page, &grid, &tile) {
+            let recording = self.recordings.get(req, &tile, area);
+            let Some(mut scene) = recording.scene(cancel) else {
+                return Ok(None);
+            };
+            let area = &recording.area;
+            let scene = scene.get_or_insert_with(|| self.draw(page, &grid, area, threads));
+            self.recorded = Some(Instant::now());
+            self.rasterize(scene, area, &tile)
+        } else {
+            let scene = self.draw(page, &grid, &tile, threads);
+            self.rasterize(&scene, &tile, &tile)
         };
-        let mut ctx = RenderContext::new_with(w, h, settings);
-        hayro::render_into(
-            page,
-            &self.cache,
-            &self.interpreter,
-            &RenderSettings::default(),
-            &mut ctx,
-            transform,
-        );
-        ctx.flush();
-
-        let mut rgba = vec![0; width as usize * height as usize * 4];
-        let target = PixmapMut::new(w, h, &mut rgba).expect("the buffer has the size of the tile");
-        ctx.render_with(
-            target,
-            &mut self.resources,
-            RasterizerSettings {
-                target_init: TargetInit::Clear(WHITE),
-                ..Default::default()
-            },
-        );
         if cancel.is_cancelled() {
             return Ok(None);
         }
@@ -362,10 +402,87 @@ impl<'a> Painter<'a> {
             edge: req.edge,
             col: req.col,
             row: req.row,
-            width,
-            height,
+            width: tile.width.into(),
+            height: tile.height.into(),
             rgba,
         }))
+    }
+
+    /// Returns the part of the page around `tile` to record, if that pays off.
+    fn area_to_record(
+        &mut self,
+        index: u32,
+        page: &Page<'_>,
+        grid: &TileGrid,
+        tile: &Area,
+    ) -> Option<Area> {
+        if grid.count() == 1 {
+            return None;
+        }
+        self.contents
+            .entry(index)
+            .or_insert_with(|| Contents::of(page))
+            .area_to_record(grid, tile)
+    }
+
+    /// Lets hayro draw `area` of a page, up to the point where pixels are needed.
+    ///
+    /// The scene will be rasterized on `threads` helper threads.
+    fn draw(
+        &self,
+        page: &'a Page<'a>,
+        grid: &TileGrid,
+        area: &Area,
+        threads: u16,
+    ) -> RenderContext {
+        // Shift the page so the area's top-left corner lands at the origin.
+        let offset = |at: u32| NUDGE - f64::from(at);
+        let transform = Affine::translate((offset(area.x), offset(area.y)))
+            * Affine::scale_non_uniform(grid.scale_x, grid.scale_y)
+            * page.initial_transform(true).to_kurbo();
+
+        // Every context starts a thread pool of its own, which takes about 0.5 ms. In
+        // return, the number of threads can differ from tile to tile.
+        let settings = vello_cpu::RenderSettings {
+            num_threads: threads,
+            ..Default::default()
+        };
+        let mut ctx = RenderContext::new_with(area.width, area.height, settings);
+        hayro::render_into(
+            page,
+            &self.cache,
+            &self.interpreter,
+            &RenderSettings::default(),
+            &mut ctx,
+            transform,
+        );
+        ctx.flush();
+        ctx
+    }
+
+    /// Returns the pixels of `tile` from a scene that shows `area`.
+    fn rasterize(&mut self, scene: &RenderContext, area: &Area, tile: &Area) -> Vec<u8> {
+        // With an offset, vello_cpu clears the target on a single thread, pixel by pixel.
+        // Drawing over white pixels gives the same result sooner.
+        let (byte, target_init) = if area == tile {
+            (0, TargetInit::Clear(WHITE))
+        } else {
+            (255, TargetInit::SrcOver)
+        };
+        let mut rgba = vec![byte; usize::from(tile.width) * usize::from(tile.height) * 4];
+        let target = PixmapMut::new(tile.width, tile.height, &mut rgba)
+            .expect("the buffer has the size of the tile");
+        let offset = |area: u32, tile: u32| -((tile - area) as i32);
+        scene.render_with(
+            target,
+            &mut self.resources,
+            RasterizerSettings {
+                target_init,
+                offset: (offset(area.x, tile.x), offset(area.y, tile.y)),
+                ..Default::default()
+            },
+        );
+        rgba
     }
 }
 
@@ -379,6 +496,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::sample::{FULL_PAGE, a4, a4_with_image, one_page};
     use blatt_render::DEFAULT_TILE_EDGE;
 
     /// One A4 page with a black rectangle over the top-left quarter.
@@ -387,47 +505,6 @@ mod tests {
     }
 
     const BLACK_CORNER: &str = "0 0 0 rg 0 421 297.5 421 re f";
-
-    /// One A4 page with `extra` entries, showing `content`; `/F` is Helvetica.
-    fn a4(extra: &str, content: &str) -> Arc<[u8]> {
-        one_page(&format!("/MediaBox [0 0 595 842] {extra}"), content)
-    }
-
-    /// The same with `entries` that also tell the size of the page.
-    fn one_page(entries: &str, content: &str) -> Arc<[u8]> {
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            format!(
-                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R \
-                 /Resources << /Font << /F 5 0 R >> >> {entries} >>"
-            ),
-            format!(
-                "<< /Length {} >>\nstream\n{content}\nendstream",
-                content.len()
-            ),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-        ];
-        let mut pdf = String::from("%PDF-1.7\n");
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
-        }
-        let xref = pdf.len();
-        pdf.push_str(&format!(
-            "xref\n0 {}\n0000000000 65535 f \n",
-            objects.len() + 1
-        ));
-        for o in offsets {
-            pdf.push_str(&format!("{o:010} 00000 n \n"));
-        }
-        pdf.push_str(&format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        ));
-        Arc::from(pdf.into_bytes())
-    }
 
     fn request(col: u32, row: u32) -> TileRequest {
         TileRequest {
@@ -492,8 +569,15 @@ mod tests {
         assert_eq!(pixel(&bottom_right, 40, 40), [255, 255, 255, 255]);
     }
 
+    /// A background for other content, with enough pixels to be recorded.
+    fn with_photo(extra: &str, content: &str) -> Arc<[u8]> {
+        a4_with_image(extra, &format!("{FULL_PAGE} {content}"), (1200, 1700), "")
+    }
+
     /// Compares some tiles with the same pixels of the page rendered in one piece.
-    fn assert_tiles_match_whole_page(data: Arc<[u8]>, scale: f32) {
+    ///
+    /// Only the tiles can come from a recording, because one alone needs none.
+    fn assert_tiles_match_whole_page(data: Arc<[u8]>, scale: f32, recordings: usize) {
         let r = HayroRenderer::new();
         let doc = r.open(data).unwrap();
         let cancel = CancelToken::new();
@@ -508,6 +592,7 @@ mod tests {
         let page = r.render_tile(&doc, &whole, &cancel).unwrap().unwrap();
         let size = |points: f32| (points * scale).ceil() as u32;
         assert_eq!((page.width, page.height), (size(595.0), size(842.0)));
+        assert_eq!(doc.recordings.count(), 0);
 
         for (col, row) in [(1, 0), (2, 3), (1, 1), (0, 1), (1, 2)] {
             let tile = r
@@ -525,12 +610,14 @@ mod tests {
                 }
             }
         }
+        assert_eq!(doc.recordings.count(), recordings);
     }
 
     #[test]
     fn whole_page_matches_small_tiles() {
         for scale in [1.0, 1.13, 1.6666667] {
-            assert_tiles_match_whole_page(a4_with_black_corner(), scale);
+            assert_tiles_match_whole_page(a4_with_black_corner(), scale, 0);
+            assert_tiles_match_whole_page(with_photo("", BLACK_CORNER), scale, 1);
         }
     }
 
@@ -555,7 +642,9 @@ mod tests {
                     content += &format!("1 0 0 1 {x} {} Tm (m) Tj\n", 20 + i * 22);
                 }
             }
-            assert_tiles_match_whole_page(a4("", &(content + "ET")), scale);
+            content += "ET";
+            assert_tiles_match_whole_page(a4("", &content), scale, 0);
+            assert_tiles_match_whole_page(with_photo("", &content), scale, 1);
         }
     }
 
@@ -601,6 +690,131 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn recorded_black_pages_are_black_up_to_every_edge() {
+        let r = HayroRenderer::new();
+        for extra in ["", "/Rotate 90", "/CropBox [31.37 17.61 512.913 823.457]"] {
+            let doc = r
+                .open(with_photo(extra, "0 g -999 -999 3000 3000 re f"))
+                .unwrap();
+            let size = r.page_size(&doc, 0).unwrap();
+            for scale in [1.0, 1.13, 1.25, 1.6666667, 1.8833334] {
+                let grid = TileGrid::new(size, scale);
+                for (col, row) in (0..grid.rows).flat_map(|y| (0..grid.cols).map(move |x| (x, y))) {
+                    let req = TileRequest {
+                        scale,
+                        ..request(col, row)
+                    };
+                    let tile = r.render_tile(&doc, &req, &CancelToken::new());
+                    let tile = tile.unwrap().unwrap();
+                    let (pixels, _) = tile.rgba.as_chunks::<4>();
+                    let black = pixels.iter().all(|p| *p == [0, 0, 0, 255]);
+                    assert!(black, "({col}, {row}) at {scale}, {extra}");
+                }
+                assert!(doc.recordings.count() > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn recordings_follow_the_zoom() {
+        let r = HayroRenderer::new();
+        let data = with_photo("", BLACK_CORNER);
+        let doc = r.open(Arc::clone(&data)).unwrap();
+        let tile = |doc: &HayroDoc, scale, col| {
+            let req = TileRequest {
+                scale,
+                ..request(col, 1)
+            };
+            let tile = r.render_tile(doc, &req, &CancelToken::new());
+            tile.unwrap().unwrap().rgba
+        };
+        for scale in [1.0, 1.5, 1.0, 1.25] {
+            // Never seen this page at another zoom.
+            let fresh = r.open(Arc::clone(&data)).unwrap();
+            for col in [1, 0, 2] {
+                assert!(tile(&doc, scale, col) == tile(&fresh, scale, col));
+            }
+            assert_eq!(doc.recordings.count(), 1, "the old zoom is of no use");
+        }
+    }
+
+    #[test]
+    fn shared_documents_draw_a_recording_once() {
+        let r = HayroRenderer::new();
+        let first = r.open(with_photo("", BLACK_CORNER)).unwrap();
+        let second = first.share().unwrap();
+        let apart = r.open(with_photo("", BLACK_CORNER)).unwrap();
+        let render = |doc: &HayroDoc, col| {
+            let tile = r.render_tile(doc, &request(col, 1), &CancelToken::new());
+            tile.unwrap().unwrap().rgba
+        };
+        thread::scope(|scope| {
+            let other = scope.spawn(|| [render(&second, 0), render(&second, 2)]);
+            let tiles = [render(&first, 1), render(&first, 2)];
+            let others = other.join().unwrap();
+            assert!(tiles == [render(&apart, 1), render(&apart, 2)]);
+            assert!(others == [render(&apart, 0), render(&apart, 2)]);
+        });
+        assert_eq!(first.recordings.count(), 1);
+        assert!(Arc::ptr_eq(&first.recordings, &second.recordings));
+        assert!(!Arc::ptr_eq(&first.recordings, &apart.recordings));
+
+        // It also survives the worker that has drawn it.
+        for _ in 0..=RENEW_AFTER {
+            let req = TileRequest {
+                priority: Priority::Neighbor,
+                ..request(0, 0)
+            };
+            r.render_tile(&first, &req, &CancelToken::new()).unwrap();
+        }
+        assert!(first.worker().tiles < RENEW_AFTER);
+        assert_eq!(first.recordings.count(), 1);
+    }
+
+    #[test]
+    fn cancelled_tiles_do_not_start_or_wait_for_recordings() {
+        let r = HayroRenderer::new();
+        let doc = r.open(with_photo("", "")).unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let tile = |cancel: &CancelToken| r.render_tile(&doc, &request(0, 0), cancel).unwrap();
+        assert!(tile(&cancel).is_none());
+        assert_eq!(doc.recordings.count(), 0);
+        assert!(tile(&CancelToken::new()).is_some());
+
+        // Somebody else keeps the scene busy.
+        let grid = TileGrid::new(r.page_size(&doc, 0).unwrap(), 1.0);
+        let area = Area::of_tile(&grid, 0, 0).unwrap();
+        let recording = doc.recordings.get(&request(0, 0), &area, area);
+        let busy = recording.scene(&CancelToken::new()).unwrap();
+        let cancel = CancelToken::new();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| tile(&cancel));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished());
+            cancel.cancel();
+            assert!(waiting.join().unwrap().is_none());
+        });
+        drop(busy);
+        assert!(tile(&CancelToken::new()).is_some());
+    }
+
+    #[test]
+    fn unused_recordings_are_freed() {
+        let r = HayroRenderer::new();
+        let doc = r.open(with_photo("", "")).unwrap();
+        let start = Instant::now();
+        let tile = r.render_tile(&doc, &request(0, 0), &CancelToken::new());
+        assert!(tile.unwrap().is_some());
+        assert_eq!(doc.recordings.count(), 1);
+        while doc.recordings.count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "still there");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(start.elapsed() >= recordings::KEEP);
     }
 
     #[test]
