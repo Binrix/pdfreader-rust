@@ -4,10 +4,10 @@
 //! shared state between the GUI thread, which replaces the pending jobs after
 //! every [`Plan`](crate::Plan), and the workers, which take them in order.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use blatt_render::Renderer;
+use blatt_render::{Priority, Renderer};
 
 use crate::gpu::PixelBuffer;
 use crate::viewer::{Job, Outcome};
@@ -26,8 +26,9 @@ struct State {
     spare: VecDeque<Job>,
     /// Id of the spare job a worker has taken, until it is completed.
     running_spare: Option<u64>,
-    /// Ids of jobs taken by a worker and not yet [`complete`](JobQueue::complete)d.
-    running: HashSet<u64>,
+    /// Ids and pages of jobs taken by a worker and not yet
+    /// [`complete`](JobQueue::complete)d.
+    running: HashMap<u64, u32>,
     closed: bool,
 }
 
@@ -43,7 +44,7 @@ impl JobQueue {
         let running = &s.running;
         let pending = jobs
             .into_iter()
-            .filter(|j| !running.contains(&j.id))
+            .filter(|j| !running.contains_key(&j.id))
             .collect();
         s.pending = pending;
         drop(s);
@@ -123,11 +124,10 @@ impl JobQueue {
     }
 
     fn take(s: &mut State) -> Option<Job> {
-        while let Some(job) = s.pending.pop_front() {
-            if !job.cancel.is_cancelled() {
-                s.running.insert(job.id);
-                return Some(job);
-            }
+        s.pending.retain(|j| !j.cancel.is_cancelled());
+        if let Some(job) = s.pending.remove(Self::next(s)) {
+            s.running.insert(job.id, job.request.page);
+            return Some(job);
         }
         while s.running_spare.is_none()
             && let Some(job) = s.spare.pop_front()
@@ -138,6 +138,20 @@ impl JobQueue {
             }
         }
         None
+    }
+
+    /// Returns the position of the pending job to take next.
+    ///
+    /// That is the first one, unless there is something in view on a page that no
+    /// worker is busy with. Workers on the same page may have to wait for each
+    /// other, because the renderer decodes a large image only once.
+    fn next(s: &State) -> usize {
+        let visible = |j: &&Job| j.request.priority == Priority::Visible;
+        s.pending
+            .iter()
+            .take_while(visible)
+            .position(|j| !s.running.values().any(|&page| page == j.request.page))
+            .unwrap_or(0)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -212,6 +226,35 @@ mod tests {
         a.cancel.cancel();
         assert_eq!(q.try_pop().map(|j| j.id), Some(2));
         assert!(q.try_pop().is_none());
+    }
+
+    #[test]
+    fn workers_spread_over_the_pages_in_view() {
+        let on = |id, page, priority| {
+            let mut job = job(id);
+            job.request.page = page;
+            job.request.priority = priority;
+            job
+        };
+        let q = JobQueue::new();
+        q.replace(vec![
+            on(1, 4, Priority::Visible),
+            on(2, 4, Priority::Visible),
+            on(3, 5, Priority::Visible),
+            on(4, 4, Priority::Visible),
+            on(5, 4, Priority::Neighbor),
+            on(6, 6, Priority::Neighbor),
+        ]);
+        let next = || q.try_pop().map(|j| j.id);
+        assert_eq!(next(), Some(1));
+        assert_eq!(next(), Some(3), "nobody is on page 5 yet");
+        assert_eq!(next(), Some(2));
+        q.complete(&on(1, 4, Priority::Visible));
+        q.complete(&on(2, 4, Priority::Visible));
+        assert_eq!(next(), Some(4));
+        assert_eq!(next(), Some(5), "tiles prepared ahead keep their order");
+        assert_eq!(next(), Some(6));
+        assert_eq!(next(), None);
     }
 
     #[test]
