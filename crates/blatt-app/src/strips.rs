@@ -1,0 +1,505 @@
+//! Highlights painted into images, for pages with too many of them for elements.
+//!
+//! Slint draws every element anew in every frame, and thousands of highlights
+//! take longer than that. An image costs its pixels only once. It covers a
+//! strip across the page rather than all of it, so that a large page is painted
+//! bit by bit while it scrolls into view.
+
+use std::rc::Rc;
+
+use blatt_view::{PageSlot, PixelBuffer, Point, Rect};
+use slint::{Color, Image, ModelRc, VecModel};
+
+use crate::Area;
+use crate::pixels::Pixels;
+use crate::rows::{self, Change};
+use crate::search::Search;
+
+/// Height of a strip in pixels. Between 128 and 512 it makes no difference.
+const HEIGHT: f64 = 256.0;
+/// Most pixels a page may have for each of its highlights.
+///
+/// Images are always faster to draw. With fewer highlights than this, painting
+/// them makes the first frame longer than creating the elements does.
+const PIXELS_PER_MARK: f64 = 4096.0;
+/// Largest page to paint, about twice the pixels of a screen. It limits the memory of the strips.
+const MAX_PIXELS: f64 = 8.0 * 1024.0 * 1024.0;
+
+/// Which part of the document is in view, in document pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Scene<'a> {
+    pub pages: &'a [PageSlot],
+    pub viewport: Rect,
+    /// Device pixels per point.
+    pub scale: f32,
+    /// What positions in the window refer to.
+    pub origin: Point,
+}
+
+/// Tells strips apart. One with another key has to be painted anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    page: u32,
+    /// Counted from the top of the page.
+    strip: u32,
+    /// The current match, if it reaches into the strip; it has a highlight of its own.
+    left_out: Option<usize>,
+}
+
+/// The strips in the document view.
+pub struct Strips {
+    keys: Vec<Key>,
+    /// Painted area of each strip, relative to its page.
+    areas: Vec<Rect>,
+    /// Scale and color of all images.
+    look: Option<(f32, Color)>,
+    image_model: Rc<VecModel<Image>>,
+    area_model: Rc<VecModel<Area>>,
+}
+
+impl Strips {
+    /// Creates an empty list.
+    pub fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            areas: Vec::new(),
+            look: None,
+            image_model: Rc::default(),
+            area_model: Rc::default(),
+        }
+    }
+
+    /// Returns the model with one image per strip.
+    pub fn images(&self) -> ModelRc<Image> {
+        self.image_model.clone().into()
+    }
+
+    /// Returns the model with the area of each strip, in the same order as the images.
+    pub fn areas(&self) -> ModelRc<Area> {
+        self.area_model.clone().into()
+    }
+
+    /// Shows the matches on `pages`, which are some of those in `scene`.
+    ///
+    /// Call [`clear`](Self::clear) before showing another search. Returns the
+    /// number of strips painted.
+    pub fn show(
+        &mut self,
+        scene: &Scene,
+        pages: &[PageSlot],
+        search: &Search,
+        color: Color,
+    ) -> usize {
+        let look = Some((scene.scale, color));
+        if self.look != look {
+            self.clear();
+            self.look = look;
+        }
+        let keys = keys(scene, pages, search);
+        let page = |key: Key| {
+            let page = pages.iter().find(|p| p.index == key.page);
+            page.map_or(Rect::default(), |p| p.rect)
+        };
+        let place = |key: Key, area: Rect| {
+            let page = page(key);
+            Area::from(Rect {
+                x: page.x + area.x - scene.origin.x,
+                y: page.y + area.y - scene.origin.y,
+                ..area
+            })
+        };
+        let mut painted = 0;
+        rows::sync(&mut self.keys, &keys, |change| match change {
+            Change::Remove(row) => {
+                self.areas.remove(row);
+                self.image_model.remove(row);
+                self.area_model.remove(row);
+            }
+            Change::Insert(row, key) => {
+                let marks = marks(search, key, page(key), scene.scale);
+                let area = marks.iter().copied().reduce(Rect::union);
+                let area = area.unwrap_or_default();
+                self.areas.insert(row, area);
+                // The area first: an element reads it as soon as its image exists.
+                self.area_model.insert(row, place(key, area));
+                self.image_model
+                    .insert(row, paint(&marks, area, color).image());
+                painted += 1;
+            }
+        });
+        for (row, &key) in self.keys.iter().enumerate() {
+            rows::update(&*self.area_model, row, place(key, self.areas[row]));
+        }
+        painted
+    }
+
+    /// Removes all strips.
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.areas.clear();
+        self.image_model.clear();
+        self.area_model.clear();
+    }
+
+    /// Returns whether no strip is shown.
+    #[cfg(feature = "pixel-check")]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
+/// Returns whether a page with this many highlights is better painted than made of elements.
+pub fn pays_off(page: &PageSlot, marks: usize) -> bool {
+    let pixels = page.rect.width * page.rect.height;
+    pixels <= MAX_PIXELS && pixels <= marks as f64 * PIXELS_PER_MARK
+}
+
+/// Returns the area of a highlight in whole device pixels, relative to its page.
+///
+/// This is the same calculation as in `Hit` in `document-view.slint`, down to
+/// the type: rounded differently, highlights would jump when a page changes
+/// from elements to strips.
+pub fn on_pixels(r: &blatt_text::Rect, scale: f32) -> Rect {
+    let edge = |points: f64| (points * f64::from(scale)).round();
+    let (x, y) = (f64::from(r.x0), f64::from(r.y0));
+    let (left, top) = (edge(x), edge(y));
+    Rect::new(
+        left,
+        top,
+        edge(x + f64::from(r.width())) - left,
+        edge(y + f64::from(r.height())) - top,
+    )
+}
+
+/// Returns the strips of `pages` that are in view, in ascending order.
+fn keys(scene: &Scene, pages: &[PageSlot], search: &Search) -> Vec<Key> {
+    let strips = |r: Rect| (r.y / HEIGHT) as u32..(r.bottom() / HEIGHT).ceil() as u32;
+    let mut out = Vec::new();
+    for page in pages {
+        let Some(visible) = scene.viewport.intersection(&page.rect) else {
+            continue;
+        };
+        let current = search.current().filter(|hit| hit.page == page.index);
+        let current_areas: Vec<Rect> = current.map_or(Vec::new(), |_| {
+            let areas = search.current_rects().iter();
+            areas.map(|r| on_pixels(r, scene.scale)).collect()
+        });
+        let visible = strips(Rect {
+            y: visible.y - page.rect.y,
+            ..visible
+        });
+        out.extend(visible.map(|strip| {
+            Key {
+                page: page.index,
+                strip,
+                left_out: current
+                    .filter(|_| current_areas.iter().any(|&r| strips(r).contains(&strip)))
+                    .map(|hit| hit.index),
+            }
+        }));
+    }
+    out
+}
+
+/// Returns the highlights in a strip of `page`, cut off at its edges.
+fn marks(search: &Search, key: Key, page: Rect, scale: f32) -> Vec<Rect> {
+    let Some(matches) = search.matches(key.page) else {
+        return Vec::new();
+    };
+    let top = f64::from(key.strip) * HEIGHT;
+    let strip = Rect::new(0.0, top, page.width, HEIGHT.min(page.height - top));
+    let left_out = key
+        .left_out
+        .map_or(0..0, |index| matches.match_range(index));
+    let marks = matches.rects().iter().enumerate();
+    marks
+        .filter(|(i, _)| !left_out.contains(i))
+        .filter_map(|(_, r)| on_pixels(r, scale).intersection(&strip))
+        .collect()
+}
+
+/// Paints `marks` into a transparent picture of `area`, which contains them all.
+///
+/// Where they overlap, the color is laid on several times, as with elements.
+fn paint(marks: &[Rect], area: Rect, color: Color) -> Pixels {
+    let mut out = Pixels::with_size(area.width as u32, area.height as u32);
+    let part = |value: u8, share: u8| ((u32::from(value) * u32::from(share) + 127) / 255) as u8;
+    let alpha = color.alpha();
+    let mark = [color.red(), color.green(), color.blue(), 255].map(|c| part(c, alpha));
+    let (pixels, _) = out.bytes_mut().as_chunks_mut::<4>();
+    for m in marks {
+        let (left, top) = ((m.x - area.x) as usize, (m.y - area.y) as usize);
+        let rows = pixels.chunks_exact_mut(area.width as usize);
+        for row in rows.skip(top).take(m.height as usize) {
+            for pixel in &mut row[left..left + m.width as usize] {
+                *pixel = match *pixel {
+                    [0, 0, 0, 0] => mark,
+                    below => std::array::from_fn(|i| mark[i] + part(below[i], 255 - alpha)),
+                };
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use blatt_render::Size;
+    use slint::Model;
+
+    use super::*;
+    use crate::search::{Anchor, PageResult};
+
+    const YELLOW: Color = Color::from_argb_u8(0x59, 0xff, 0xdc, 0);
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> blatt_text::Rect {
+        blatt_text::Rect { x0, y0, x1, y1 }
+    }
+
+    /// A finished search with these matches on each page, the first one being current.
+    fn search(pages: &[&[blatt_text::Rect]]) -> Search {
+        let mut out = Search::new(1, pages.len(), Anchor::default());
+        for (page, matches) in pages.iter().enumerate() {
+            let result = PageResult {
+                matches: matches.iter().map(|&r| [r]).collect(),
+                has_text: true,
+                is_garbled: false,
+            };
+            out.add(page as u32, result);
+        }
+        out.settle();
+        out
+    }
+
+    /// Pages of `width` × `height` pixels, one below the other without a gap.
+    fn pages(count: u32, width: f64, height: f64) -> Vec<PageSlot> {
+        let page = |index| PageSlot {
+            index,
+            size: Size {
+                width: width as f32,
+                height: height as f32,
+            },
+            rect: Rect::new(0.0, f64::from(index) * height, width, height),
+        };
+        (0..count).map(page).collect()
+    }
+
+    fn scene(pages: &[PageSlot], viewport: Rect, scale: f32) -> Scene<'_> {
+        Scene {
+            pages,
+            viewport,
+            scale,
+            origin: Point::default(),
+        }
+    }
+
+    /// Lays `strips` over a document in one color and returns its red, green and blue.
+    fn picture(strips: &Strips, width: usize, height: usize, paper: u8) -> Vec<[u8; 3]> {
+        let mut out = vec![[paper; 3]; width * height];
+        for (image, area) in strips.image_model.iter().zip(strips.area_model.iter()) {
+            let Some(image) = image.to_rgba8_premultiplied() else {
+                continue;
+            };
+            assert_eq!(f64::from(image.width()), f64::from(area.width));
+            assert_eq!(f64::from(image.height()), f64::from(area.height));
+            for (i, p) in image.as_slice().iter().enumerate() {
+                let (x, y) = (i % image.width() as usize, i / image.width() as usize);
+                let below = &mut out[(y + area.y as usize) * width + x + area.x as usize];
+                for (c, part) in below.iter_mut().zip([p.r, p.g, p.b]) {
+                    let shines_through = f32::from(*c) * f32::from(255 - p.a) / 255.0;
+                    *c = (f32::from(part) + shines_through).round() as u8;
+                }
+            }
+        }
+        out
+    }
+
+    /// The same made of elements, each laid on by itself.
+    fn elements(
+        search: &Search,
+        page: &PageSlot,
+        width: usize,
+        height: usize,
+        scale: f32,
+        paper: u8,
+    ) -> Vec<[u8; 3]> {
+        let mut out = vec![[paper; 3]; width * height];
+        let matches = search.matches(page.index).unwrap();
+        for r in matches.rects().iter().skip(1) {
+            let round = |v: f32| (f64::from(v) * f64::from(scale)).round();
+            let (left, right) = (round(r.x0), round(r.x1));
+            let (top, bottom) = (round(r.y0), round(r.y1));
+            for (i, below) in out.iter_mut().enumerate() {
+                let (x, y) = ((i % width) as f64, (i / width) as f64);
+                if x >= left && x < right && y >= top && y < bottom {
+                    let alpha = f32::from(YELLOW.alpha()) / 255.0;
+                    let color = [YELLOW.red(), YELLOW.green(), YELLOW.blue()];
+                    for (c, over) in below.iter_mut().zip(color) {
+                        let mixed = f32::from(*c) * (1.0 - alpha) + f32::from(over) * alpha;
+                        *c = mixed.round() as u8;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn strips_look_like_elements() {
+        // Lines closer than their height, letters that overlap and some past every edge.
+        let mut marks = vec![rect(0.0, 0.0, 1.0, 1.0)];
+        for line in 0..20 {
+            for letter in 0..12 {
+                let (x, y) = (letter as f32 * 7.3 - 4.0, line as f32 * 11.7 - 3.0);
+                marks.push(rect(x, y, x + 7.9, y + 13.1));
+            }
+        }
+        let search = search(&[&marks]);
+        for scale in [1.0_f32, 1.25, 1.5, 2.037, 3.3] {
+            let (width, height) = ((80.0 * scale).ceil(), (225.0 * scale).ceil());
+            let pages = pages(1, width.into(), height.into());
+            let mut strips = Strips::new();
+            let scene = scene(&pages, pages[0].rect, scale);
+            strips.show(&scene, &pages, &search, YELLOW);
+            let (width, height) = (width as usize, height as usize);
+            for paper in [0, 100, 255] {
+                let shown = picture(&strips, width, height, paper);
+                let expected = elements(&search, &pages[0], width, height, scale, paper);
+                let mut marked = 0;
+                for (i, (a, b)) in shown.iter().zip(&expected).enumerate() {
+                    let (x, y) = (i % width, i / width);
+                    assert!(
+                        a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1),
+                        "{a:?} instead of {b:?} at {x}, {y}, scale {scale}, paper {paper}"
+                    );
+                    marked += usize::from(*a != [paper; 3]);
+                }
+                assert!(marked > width * height / 2);
+            }
+        }
+    }
+
+    #[test]
+    fn highlights_get_the_same_edges_as_elements() {
+        let r = rect(0.5, 1.0, 1.5, 2.2);
+        assert_eq!(on_pixels(&r, 1.0), Rect::new(1.0, 1.0, 1.0, 1.0));
+        assert_eq!(on_pixels(&r, 3.0), Rect::new(2.0, 3.0, 3.0, 4.0));
+        // Neighbors share an edge.
+        let (a, b) = (rect(0.3, 0.0, 7.77, 9.0), rect(7.77, 0.0, 12.0, 9.0));
+        for scale in [0.4166_f32, 1.1, 1.875, 2.7] {
+            assert_eq!(on_pixels(&a, scale).right(), on_pixels(&b, scale).x);
+        }
+    }
+
+    #[test]
+    fn overlaps_are_darker_and_the_rest_is_transparent() {
+        let marks = [Rect::new(5.0, 7.0, 2.0, 1.0), Rect::new(6.0, 7.0, 3.0, 1.0)];
+        let mut pixels = paint(&marks, Rect::new(5.0, 7.0, 4.0, 2.0), YELLOW);
+        let (pixels, _) = pixels.bytes_mut().as_chunks::<4>();
+        let once = [89, 77, 0, 89];
+        assert_eq!(pixels[..4], [once, [147, 127, 0, 147], once, once]);
+        assert_eq!(pixels[4..], [[0; 4]; 4]);
+    }
+
+    #[test]
+    fn nothing_is_painted_past_the_page_or_outside_the_view() {
+        let marks = [
+            rect(0.0, 0.0, 1.0, 1.0),
+            rect(90.0, 950.0, 300.0, 1100.0),
+            rect(-20.0, 700.0, 5.0, 710.0),
+            rect(0.0, 100.0, 10.0, 110.0),
+        ];
+        let search = search(&[&marks]);
+        let pages = pages(1, 100.0, 1000.0);
+        let mut strips = Strips::new();
+        // The strips 2 and 3 reach from 512 to 1000.
+        let view = Rect::new(-50.0, 600.0, 500.0, 900.0);
+        assert_eq!(
+            strips.show(&scene(&pages, view, 1.0), &pages, &search, YELLOW),
+            2
+        );
+        let painted = [
+            Rect::new(0.0, 700.0, 5.0, 10.0),
+            Rect::new(90.0, 950.0, 10.0, 50.0),
+        ];
+        assert_eq!(strips.areas, painted);
+    }
+
+    #[test]
+    fn only_what_changes_is_painted_anew() {
+        let marks: Vec<_> = (0..100)
+            .map(|i| rect(0.0, i as f32 * 10.0, 50.0, i as f32 * 10.0 + 8.0))
+            .collect();
+        let mut search = search(&[&marks, &marks]);
+        let slots = pages(2, 100.0, 1024.0);
+        let mut strips = Strips::new();
+        let mut show = |search: &Search, y: f64, scale: f32, color: Color| {
+            let view = Rect::new(0.0, y, 100.0, 512.0);
+            strips.show(&scene(&slots, view, scale), &slots, search, color)
+        };
+        assert_eq!(show(&search, 0.0, 1.0, YELLOW), 2);
+        assert_eq!(show(&search, 0.0, 1.0, YELLOW), 0);
+        assert_eq!(show(&search, 100.0, 1.0, YELLOW), 1, "scrolled");
+        assert_eq!(show(&search, 0.0, 1.0, YELLOW), 0, "scrolled back");
+
+        search.step(1);
+        search.settle();
+        assert_eq!(show(&search, 0.0, 1.0, YELLOW), 1, "within a strip");
+        search.step(30);
+        search.settle();
+        assert_eq!(show(&search, 0.0, 1.0, YELLOW), 2, "to another strip");
+        search.step(100);
+        search.settle();
+        assert_eq!(show(&search, 0.0, 1.0, YELLOW), 1, "to another page");
+
+        assert_eq!(show(&search, 0.0, 1.1, YELLOW), 2, "zoomed");
+        let other = Color::from_argb_u8(1, 2, 3, 4);
+        assert_eq!(show(&search, 0.0, 1.1, other), 2, "in another color");
+    }
+
+    #[test]
+    fn the_current_match_is_left_out_of_every_strip_it_touches() {
+        let across = rect(0.0, 250.0, 10.0, 260.0);
+        let search = search(&[&[across, rect(20.0, 250.0, 30.0, 260.0)]]);
+        let pages = pages(1, 100.0, 512.0);
+        let mut strips = Strips::new();
+        let scene = scene(&pages, pages[0].rect, 1.0);
+        strips.show(&scene, &pages, &search, YELLOW);
+        let other = [
+            Rect::new(20.0, 250.0, 10.0, 6.0),
+            Rect::new(20.0, 256.0, 10.0, 4.0),
+        ];
+        assert_eq!(strips.areas, other);
+    }
+
+    #[test]
+    fn a_new_origin_moves_without_painting() {
+        let search = search(&[&[rect(0.0, 0.0, 1.0, 1.0), rect(10.0, 20.0, 30.0, 40.0)]]);
+        let pages = pages(1, 100.0, 100.0);
+        let mut strips = Strips::new();
+        let mut scene = scene(&pages, pages[0].rect, 1.0);
+        strips.show(&scene, &pages, &search, YELLOW);
+        scene.origin = Point::new(3.0, 5.0);
+        assert_eq!(strips.show(&scene, &pages, &search, YELLOW), 0);
+        let area = strips.area_model.row_data(0).unwrap();
+        assert_eq!((area.x, area.y), (7.0, 15.0));
+    }
+
+    #[test]
+    fn dense_pages_are_painted_and_huge_ones_are_not() {
+        let page = |width, height| pages(1, width, height)[0];
+        // A letter page with the matches of “e” in dense text, at several zooms.
+        let letter = |zoom: f64| page((1020.0 * zoom).ceil(), (1320.0 * zoom).ceil());
+        for zoom in [0.1, 0.25, 0.5, 1.0, 2.0] {
+            assert!(pays_off(&letter(zoom), 1500), "{zoom}");
+        }
+        assert!(!pays_off(&letter(3.0), 1500));
+        // A few matches need no image unless the page is tiny.
+        assert!(!pays_off(&letter(0.5), 50));
+        assert!(!pays_off(&letter(1.0), 300));
+        assert!(pays_off(&letter(0.1), 50));
+        assert!(!pays_off(&letter(1.0), 0));
+        // However many there are, the memory has a limit.
+        assert!(!pays_off(&page(4000.0, 4000.0), 1_000_000));
+    }
+}

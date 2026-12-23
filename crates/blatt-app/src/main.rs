@@ -30,6 +30,7 @@ mod scroll;
 mod search;
 mod settings;
 mod sidebar;
+mod strips;
 mod text;
 mod texts;
 mod thumbs;

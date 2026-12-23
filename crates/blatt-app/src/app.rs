@@ -23,6 +23,7 @@ use crate::scroll::{self, Bar, Scroller};
 use crate::search::{Anchor, Search};
 use crate::settings::{Settings, Tab};
 use crate::sidebar::{self, Goal, Sidebar};
+use crate::strips::Scene;
 use crate::tiles::TileList;
 use crate::zoom::{self, View, WheelZoom, ZoomMode};
 use crate::{Area, MainWindow, SidebarTab};
@@ -1031,8 +1032,13 @@ impl App {
         ui.set_page(page as i32 + 1);
         ui.set_page_label(document.labels.of(page).into());
         ui.set_page_scale(layout.scale());
-        self.highlights
-            .show(&ui, self.search.as_ref(), &frame.pages, origin);
+        let scene = Scene {
+            pages: &frame.pages,
+            viewport,
+            scale: layout.scale(),
+            origin,
+        };
+        self.highlights.show(&ui, self.search.as_ref(), &scene);
         let status = self.search.as_ref().map(Search::status);
         ui.set_find_status(status.unwrap_or_default().into());
         ui.set_has_match(self.search.as_ref().is_some_and(|s| s.current().is_some()));
@@ -1089,6 +1095,7 @@ impl App {
             && let Some(expected) = self.expected_picture()
             && let Some(check) = &mut self.check
         {
+            check.highlights(self.highlights.forms());
             check.frame(_api, &expected);
         }
     }
@@ -1142,16 +1149,13 @@ impl App {
         let hits = |page| self.search.as_ref().and_then(|s| s.matches(page));
         for page in &frame.pages {
             let scale = document.viewer.scale();
-            // As in `Hit` in document-view.slint.
-            let area = |r: blatt_text::Rect| {
-                let edge = |v: f32| f64::from((v * scale).round());
-                let (x, y) = (edge(r.x0), edge(r.y0));
-                in_window(Rect::new(
-                    page.rect.x + x,
-                    page.rect.y + y,
-                    edge(r.x0 + r.width()) - x,
-                    edge(r.y0 + r.height()) - y,
-                ))
+            let area = |r: &blatt_text::Rect| {
+                let on_page = crate::strips::on_pixels(r, scale);
+                in_window(Rect {
+                    x: page.rect.x + on_page.x,
+                    y: page.rect.y + on_page.y,
+                    ..on_page
+                })
             };
             let mut mark = |r: Rect, color: slint::Color| {
                 let Some(on_page) = clip.intersection(&in_window(page.rect)) else {
@@ -1165,7 +1169,7 @@ impl App {
                 let skip = current.map_or(0..0, |hit| matches.match_range(hit.index));
                 for (i, r) in matches.rects().iter().enumerate() {
                     if !skip.contains(&i) {
-                        mark(area(*r), theme.get_hit());
+                        mark(area(r), theme.get_hit());
                     }
                 }
             }
@@ -1173,10 +1177,10 @@ impl App {
                 let rects = self.search.as_ref().map_or(&[][..], Search::current_rects);
                 rects
                     .iter()
-                    .for_each(|r| mark(area(*r), theme.get_current_hit()));
+                    .for_each(|r| mark(area(r), theme.get_current_hit()));
                 // Only the frame is left out, whose rounded corners are hard to predict.
                 let frame = (2.0 * f64::from(self.view.scale)).ceil() + 1.0;
-                for r in rects.iter().map(|r| area(*r)) {
+                for r in rects.iter().map(area) {
                     let outer = r.inflate(frame, frame);
                     for side in [
                         Rect::new(outer.x, outer.y, outer.width, frame),

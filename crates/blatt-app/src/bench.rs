@@ -207,26 +207,47 @@ fn zoom_script() -> VecDeque<Act> {
 }
 
 /// Searches for a rare and for a very common text, and scrolls with the matches on screen.
+///
+/// The smaller the pages, the more of their matches are on screen at once.
 fn find_script() -> VecDeque<Act> {
-    let scroll = |speed, seconds| Act::Scroll { speed, seconds };
-    VecDeque::from([
+    let scroll = Act::Scroll {
+        speed: SPEED,
+        seconds: 2.0,
+    };
+    // The first frame with highlights comes after the last result.
+    let find = |text| [Act::Find(text), Act::Searched, Act::Wait(0.2)];
+    let mut script = VecDeque::from([
         Act::FirstSharp,
         Act::Zoom("start", ZOOMS[0]),
         Act::Wait(1.0),
         Act::Phase("search for “zoom page”"),
-        Act::Find("zoom page"),
-        Act::Searched,
-        Act::Phase("scroll with matches"),
-        scroll(SPEED, 3.0),
-        Act::Phase("search for “e”"),
-        Act::Find("e"),
-        Act::Searched,
-        Act::Phase("scroll with matches of “e”"),
-        scroll(SPEED, 3.0),
-        Act::Phase("zoom out with matches of “e”"),
-        Act::Zoom("out", 33),
-        scroll(SPEED, 3.0),
-    ])
+    ]);
+    script.extend(find("zoom page"));
+    script.extend([Act::Phase("scroll with matches"), scroll]);
+    for (zoom, search, scrolling) in [
+        (200, "search for “e” at 200 %", "scroll at 200 %"),
+        (113, "search for “e” at 113 %", "scroll at 113 %"),
+        (75, "search for “e” at 75 %", "scroll at 75 %"),
+        (50, "search for “e” at 50 %", "scroll at 50 %"),
+        (33, "search for “e” at 33 %", "scroll at 33 %"),
+        (25, "search for “e” at 25 %", "scroll at 25 %"),
+    ] {
+        let zoom = Act::Zoom("before the search", zoom);
+        script.extend([Act::Find(""), zoom, Act::Wait(0.3), Act::Phase(search)]);
+        script.extend(find("e"));
+        script.extend([Act::Phase(scrolling), scroll]);
+    }
+    script.push_back(Act::Phase("next match at 25 %"));
+    for _ in 0..10 {
+        script.extend([Act::FindStep(1), Act::Wait(0.1)]);
+    }
+    script.extend([Act::Phase("type at 25 %"), Act::Type("ent"), Act::Searched]);
+    script.extend([Act::Wait(0.2), Act::Phase("zoom steps with matches")]);
+    script.extend(find("e"));
+    for zoom in [33, 50, 75, 100, 150, 200, 100, 50, 25, 10] {
+        script.extend([Act::Zoom("with matches", zoom), Act::Wait(0.3)]);
+    }
+    script
 }
 
 /// Searches one text after another; the first one meets a document nobody has read yet.
@@ -283,6 +304,18 @@ fn check_script() -> VecDeque<Act> {
         wheel(-250.0, 0.04, 1.0),
         Act::Zoom("with matches", 50),
         wheel(-250.0, 0.04, 1.0),
+    ]);
+    // Around the zoom where highlights change from elements to images and back.
+    for zoom in [67, 90, 50, 25] {
+        script.extend([Act::Zoom("with matches", zoom), wheel(125.0, 0.04, 0.4)]);
+        for by in [1, 40, -7] {
+            script.extend([Act::FindStep(by), Act::Wait(0.05)]);
+        }
+    }
+    script.extend([
+        Act::Find("the"),
+        Act::Wait(0.2),
+        Act::Find("e"),
         Act::Sidebar(Some(SidebarTab::Outline)),
         wheel(125.0, 0.04, 0.5),
         Act::Find(""),

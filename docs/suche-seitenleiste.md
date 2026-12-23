@@ -1,10 +1,10 @@
 # Suche, Gliederung und Miniaturen
 
-Stand: 22. Dezember 2026 · Schritt 7 aus dem [Fahrplan](fahrplan.md), ergänzt um den behaltenen Suchtext
+Stand: 23. Dezember 2026 · Schritt 7 aus dem [Fahrplan](fahrplan.md), ergänzt um den behaltenen Suchtext und die gemalten Hervorhebungen
 
 `crates/blatt-app` sucht jetzt im Dokument und zeigt in einer Seitenleiste Gliederung und Miniaturen. Dazu gibt es einen wiederholbaren Test, der jedes gezeichnete Bild prüft.
 
-Kurzfassung: Der Start ist gleich schnell geblieben (408 statt 409 ms, auch mit offener Seitenleiste). Scrollen und Zoomen laufen weiter mit rund 120 Hz. In einem Dokument mit 5.000 Seiten steht der erste Treffer nach etwa 10 ms, das ganze Dokument ist nach rund 2 s durchsucht. Jede weitere Suche im selben Dokument ist nach etwa 25 ms fertig, weil der Text der gelesenen Seiten erhalten bleibt.
+Kurzfassung: Der Start ist gleich schnell geblieben (408 statt 409 ms, auch mit offener Seitenleiste). Scrollen und Zoomen laufen weiter mit rund 120 Hz. In einem Dokument mit 5.000 Seiten steht der erste Treffer nach etwa 10 ms, das ganze Dokument ist nach rund 2 s durchsucht. Jede weitere Suche im selben Dokument ist nach etwa 25 ms fertig, weil der Text der gelesenen Seiten erhalten bleibt. Auch tausende Treffer im Bild bremsen nicht mehr: Bei 25 % Zoom sind es 120 statt 90 bis 98 Bilder pro Sekunde.
 
 ## Bedienung
 
@@ -57,12 +57,13 @@ Nennt das Dokument seine Seiten anders als 1, 2, 3, etwa „iv“ oder „A-3“
 | `list` | Scrollen der langen Listen | nein |
 | `rows` | hält eine Liste von Elementen mit wenigen Änderungen aktuell | nein |
 | `highlights`, `sidebar` | übertragen das in die Modelle des Fensters | ja |
+| `strips` | malt die Hervorhebungen dicht belegter Seiten in Bilder | ja |
 | `check` | Pixeltest, nur mit Feature `pixel-check` | ja |
 
 - **Zweites Parsen:** Die Render-Dokumente geben ihren Text nicht heraus. `text` öffnet deshalb ein `TextDocument` auf denselben Daten, aber erst auf die erste Anfrage hin. Gliederung und Seitennamen werden 50 ms nach dem ersten vollständigen Bild angefragt.
 - **Suche:** Die Hälfte der Hardware-Threads, höchstens 8, zieht Seiten aus einem gemeinsamen Zähler, beginnend bei der aktuellen. Jede Seite wird einzeln gemeldet. Eine neue Suche erhöht eine Nummer, an der die alten Threads vor der nächsten Seite aufhören. Dafür nimmt `TextDocument::for_each_page_text` jetzt eine beliebige Folge von Seiten statt eines Bereichs.
 - **Behaltener Suchtext:** Aus jeder gelesenen Seite entsteht ein `SearchText`. Die nächste Suche nimmt fertige Seiten von dort und liest nur die fehlenden, auch wenn die vorige abgebrochen wurde. Näheres [unten](#suchtext).
-- **Hervorhebungen** liegen in PDF-Punkten je Seite. Beim Scrollen und Zoomen ändern sich nur die Positionen der Seiten und ein Faktor, nicht die einzelnen Treffer.
+- **Hervorhebungen** sind meist Elemente und liegen in PDF-Punkten je Seite. Beim Scrollen und Zoomen ändern sich nur die Positionen der Seiten und ein Faktor, nicht die einzelnen Treffer. Seiten mit sehr vielen Treffern bekommen stattdessen gemalte Bilder, siehe [unten](#viele-treffer).
 - **Miniaturen** sind Zusatzaufträge der `JobQueue` (`replace_spare`). Sie beginnen nur, wenn kein Auftrag der Hauptansicht wartet, und immer nur einer zugleich: Ein laufender Auftrag lässt sich nicht abbrechen, die übrigen Render-Threads bleiben so frei. Gerendert werden die sichtbaren und einige daneben. Die Grenze beträgt 32 MB, das sind bei 125 % Skalierung etwa 250 Seiten. Nachbarn werden nur vorbereitet, soweit sie hineinpassen; sonst würden Miniaturen endlos verworfen und neu gerendert.
 - **Lange Listen:** Im Fenster gibt es nur die sichtbaren Zeilen, auch bei 5.000 Seiten.
 - Der UI-Thread liest, parst und rendert weiterhin nichts.
@@ -83,13 +84,42 @@ Die Regeln stehen nur einmal in `search.rs`, und auch `PageText::find` sucht üb
 
 **Freigeben:** Der Suchtext gehört dem Text-Thread und verschwindet mit ihm, wenn das Dokument geschlossen wird. Auch die Treffer der vorigen Suche gibt jetzt ein eigener Thread frei. Bei einem häufigen Buchstaben sind das Millionen, und weil Suchen meist schon fertig sind, wenn der nächste Buchstabe kommt, hätte es den UI-Thread oft getroffen.
 
+## Viele Treffer
+
+Slint zeichnet jedes Element in jedem Bild neu, und FemtoVG berechnet dafür jedes Mal einen Pfad. Bei tausenden Treffern dauert allein das länger als ein Bild. `strips` malt deshalb die gelben Flächen dicht belegter Seiten in durchscheinende Bilder. Die kosten nur einmal Zeit, beim Malen und Hochladen. Der aktuelle Treffer bleibt ein eigenes Element.
+
+**Streifen statt ganzer Seite:** Ein Bild deckt 256 Pixelzeilen der Seite ab und davon nur den Bereich, in dem Treffer liegen. Gemalt wird, was zu sehen ist. Ein Bild je Seite, wie im Versuch der Bewertung, ist bei kleinen Seiten gleich schnell. Bei 200 % Zoom dauerte damit aber das erste Bild 34 ms, mit Streifen 5 bis 8 ms. Ob Streifen 128, 256 oder 512 Zeilen hoch sind, macht keinen Unterschied.
+
+**Wann gemalt wird:** wenn auf jeden Treffer höchstens 4.096 Pixel der Seite kommen und die Seite höchstens 8 Megapixel groß ist. Die Grenze der Bewertung (0,45 Megapixel und 200 Treffer) ist überholt: Seit Kacheln ohne Kopien und ohne Nullen hochgeladen werden, sind Bilder auch auf großen Seiten schneller. Versuch ohne LTO, Suche nach „e“ auf dichten Seiten, Median aus drei Suchen, Rechenzeit des UI-Threads:
+
+| Zoom | Datei | erstes Bild, Elemente | Streifen | danach je Bild, Elemente | Streifen |
+| --- | --- | --- | --- | --- | --- |
+| 100 % | Haushaltsanhang | 8,9 ms | 3,1 ms | 2,6 ms | 0,4 ms |
+| 150 % | Haushaltsanhang | 8,7 ms | 5,9 ms | 2,6 ms | 0,5 ms |
+| 200 % | Haushaltsanhang | 5,4 ms | 5,8 ms | 1,6 ms | 0,5 ms |
+| 300 % | Haushaltsanhang | 5,6 ms | 8,9 ms | 1,6 ms | 0,6 ms |
+| 100 % | `irs-p17-2023` | 7,3 ms | 3,5 ms | 2,8 ms | 0,4 ms |
+| 200 % | `irs-p17-2023` | 6,1 ms | 7,8 ms | 2,6 ms | 0,5 ms |
+
+Im laufenden Betrieb sind Streifen immer schneller. Beim ersten Bild hängt es an der Dichte: Um 200 % herum, bei rund 4.000 Pixeln je Treffer, sind beide gleich teuer. Dort liegt die Grenze.
+
+**Neu gemalt** wird ein Streifen nur, wenn er ins Bild kommt oder sich Zoom, Suche oder Farbe ändern. Beim Weiterschalten trifft es nur die Streifen, die der alte oder der neue aktuelle Treffer berührt. Die Ergebnisse einer Seite kommen immer auf einmal, sie kann also nicht halb gemalt sein.
+
+**Auf dem UI-Thread:** Ein Streifen bei 113 % (1.147 × 256 Pixel) dauert rund 0,7 ms, eine ganze Seite bei 25 % rund 0,2 ms. Kommen bei 25 % alle Seiten auf einmal, dauert das ganze Bild 2 ms, beim Tippen höchstens 1,5 ms. Ein eigener Thread lohnt sich deshalb nicht. Ohne ihn können Hervorhebungen auch nie zu einer alten Suche, Stufe oder Seite gehören.
+
+**Speicher:** Es gibt nur Bilder für sichtbare Streifen, zusammen etwa so viele Pixel wie die Ansicht. Eine Briefseite an der Obergrenze braucht im maximierten Fenster höchstens 18 MB und noch einmal dasselbe als Textur. Was aus dem Bild rutscht, wird sofort frei. Die Zeit dafür steckt in den Messwerten unten und fällt nicht auf.
+
+**Aussehen:** Kanten, Farbe und Überlappungen sind wie bei Elementen, die Rechnung ist dieselbe (`on_pixels`). Einziger Unterschied: Ein Bild speichert Farbe und Deckkraft in 256 Stufen, dadurch weichen einzelne Pixel um eine Stufe ab, mit dem Software-Renderer vereinzelt um zwei. Zu sehen ist das nicht.
+
+**Schnellere Puffer:** Die meiste Zeit beim Malen kostete zuerst Slints `SharedPixelBuffer::new`, dessen Schleife der Compiler nicht beschleunigt. `Pixels::with_size` kopiert jetzt stattdessen Nullen hinein. Für eine Kachel mit 256 × 256 Pixeln dauert das 0,07 statt 0,14 ms. Davon haben auch die Render-Threads etwas, im Fenster geht es in der Streuung unter.
+
 ## Pixeltest
 
 ```powershell
 cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
 ```
 
-Der Test öffnet für etwa 20 Sekunden ein echtes Fenster und braucht deshalb OpenGL. Er scrollt, zoomt, sucht und benutzt die Seitenleiste. Jedes Bild wird vor dem Anzeigen aus OpenGL gelesen und mit dem verglichen, was `Viewer::frame()`, Suche und Miniaturen verlangen. Von einem Fehler legt er Bilder im Temp-Ordner ab. Mit einer eigenen Datei:
+Der Test öffnet für etwa 50 Sekunden ein echtes Fenster und braucht deshalb OpenGL. Er scrollt, zoomt, sucht und benutzt die Seitenleiste. Jedes Bild wird vor dem Anzeigen aus OpenGL gelesen und mit dem verglichen, was `Viewer::frame()`, Suche und Miniaturen verlangen. Von einem Fehler legt er Bilder im Temp-Ordner ab. Mit einer eigenen Datei:
 
 ```powershell
 cargo run --release -p blatt-app --features pixel-check -- --check-pixels datei.pdf
@@ -101,8 +131,13 @@ Das Lesen der Pixel braucht `unsafe`. Es steckt hinter dem Feature `pixel-check`
 | --- | --- |
 | Vorbereitung testweise zurück in `BeforeRendering` | 198 von 705 |
 | Erste Fassung, `text-100` | 0 von 723 |
-| Endstand, `tests/pixels.rs` | 0 von 1186 |
-| Endstand, neun Dateien, darunter `text-5000`, `vector-30`, gedrehte Seiten, senkrechte Schrift | 0 von 8505 |
+| Schritt 7, `tests/pixels.rs` | 0 von 1186 |
+| Schritt 7, neun Dateien, darunter `text-5000`, `vector-30`, gedrehte Seiten, senkrechte Schrift | 0 von 8505 |
+| Gemalte Hervorhebungen, `tests/pixels.rs`, Start bei 100 und 220 % | 0 von 1518 und 0 von 1620 |
+| dazu `irs-p17-2023`, Haushaltsanhang, `pdfdiff-VerticalText` | 0 von 4525 |
+| Streifen absichtlich um ein Pixel verschoben, `irs-p17-2023` | 275 von 1638 (279 davon mit Streifen) |
+
+Seit den gemalten Hervorhebungen wechselt der Ablauf auch über die Grenze zwischen Elementen und Streifen und schaltet auf beiden Seiten Treffer weiter. Das Testdokument hat dafür überlappende Zeilen und Text über den Seitenrand hinaus. Beide Arten werden mit demselben erwarteten Bild verglichen, und der Test schlägt fehl, wenn eine davon nicht vorkam.
 
 Der Test hat zwei Fehler gefunden, die vor diesem Schritt schon da waren. Beide sind behoben:
 
@@ -165,7 +200,7 @@ Erste Suche und Speicher: 15 und 10 Läufe, sonst je 5. Das Suchen allein dauert
 - **UI-Thread:** Alle 1.298 Ergebnisse kommen in einem Bild an. Sie entgegenzunehmen dauert höchstens 0,4 ms, bei 5.000 Seiten 1,3 ms. Ein Bündeln ist deshalb nicht nötig. Eine Suche zu beginnen dauert im längsten Fall 0,2 statt 13,7 ms, bei 5.000 Seiten 5 statt 24 ms (Median der Läufe), weil die alten Treffer nicht mehr auf dem UI-Thread freigegeben werden.
 - **Bildrate:** Während der ersten Suche 119,2–120,3 Bilder pro Sekunde, wie vorher. `--bench` ohne Suche ist unverändert, auch die Arbeit je Bild (Zeile `WORK`).
 
-`--bench-find` im Haushaltsanhang, je 3 Läufe, Median:
+`--bench-find` im Haushaltsanhang, je 3 Läufe, Median, noch ohne gemalte Hervorhebungen:
 
 | | vorher | nachher |
 | --- | --- | --- |
@@ -175,7 +210,58 @@ Erste Suche und Speicher: 15 und 10 Läufe, sonst je 5. Das Suchen allein dauert
 | Dasselbe bei 33 % Zoom | 103,4 (7,1 %) | 106,0 (5,6 %) |
 | Längste Arbeit für ein Bild, während „e“ gesucht wird | 13,7 ms | 15,0 ms |
 
-Die vorletzte Zeile ist der ungünstigste Fall: tausende Hervorhebungen gleichzeitig im Bild. Ein einzelnes langes Bild gibt es auch, wenn die ersten Hervorhebungen eines häufigen Buchstabens entstehen, vorher wie nachher.
+Die letzten beiden Zeilen betreffen tausende Hervorhebungen gleichzeitig im Bild. Dafür gibt es jetzt die [gemalten Hervorhebungen](#viele-treffer).
+
+### Viele Treffer im Bild
+
+`--bench-find` sucht jetzt bei sechs Zoomstufen nach „e“ und scrollt jeweils zwei Sekunden. Danach schaltet es bei 25 % zehnmal weiter, tippt „ent“ und zoomt mit Treffern durch zehn Stufen. „Vorher“ ist `3c89b0a` mit demselben Ablauf. Je 3 Läufe abwechselnd, Release-Build mit LTO, maximiertes Fenster (2560 × 1440), übrige Last höchstens 18 %. Angegeben ist der Median, in Klammern kleinster und größter Wert. „Verpasst“ sind Bilder über 12,5 ms, „Arbeit“ ist die Rechenzeit des UI-Threads je Bild.
+
+**Haushaltsanhang (1.298 Seiten)**
+
+| | Bilder/s vorher | nachher | verpasst vorher | nachher | mittlere Arbeit vorher | nachher | längste Arbeit vorher | nachher |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Scrollen, 200 % | 119,9 | 119,8 | 0 (0–2) | 0 (0–0) | 0,7 ms | 0,7 ms | 3,5 ms (3,5–3,9) | 3,9 ms (3,6–4,0) |
+| 113 % | 120,1 | 120,1 | 0 (0–0) | 0 (0–0) | 1,9 ms | 0,5 ms | 5,5 ms (5,1–5,6) | 1,8 ms (1,6–2,1) |
+| 75 % | 118,4 | 120,0 | 1 (0–2) | 0 (0–0) | 4,2 ms | 0,5 ms | 9,9 ms (9,9–10,1) | 1,2 ms (1,2–1,3) |
+| 50 % | 116,5 | 119,9 | 1 (1–1) | 0 (0–1) | 4,5 ms | 0,5 ms | 9,8 ms (9,5–9,8) | 1,2 ms (1,2–1,3) |
+| 33 % | 114,9 | 120,0 | 1 (1–2) | 0 (0–0) | 5,0 ms | 0,4 ms | 10,9 ms (10,8–11,2) | 0,9 ms (0,9–1,0) |
+| 25 % | 97,6 | 120,0 | 18 (17–22) | 0 (0–0) | 8,2 ms | 0,4 ms | 12,5 ms (12,4–12,8) | 0,6 ms (0,6–0,7) |
+| Weiterschalten, 25 % | 117,4 | 120,0 | 1 (1–1) | 0 (0–0) | 6,8 ms | 0,4 ms | 11,8 ms (11,7–12,0) | 1,0 ms (0,9–1,1) |
+| Tippen, 25 % | 118,8 | 119,9 | 1 (1–1) | 0 (0–0) | 2,6 ms | 0,5 ms | 10,9 ms (10,8–11,2) | 1,5 ms (1,3–1,5) |
+| Zoomen mit Treffern | 112,6 | 119,8 | 24 (22–25) | 0 (0–1) | 3,9 ms | 0,8 ms | 34,7 ms (32,3–36,7) | 5,7 ms (4,6–6,3) |
+
+**`irs-p17-2023` (142 Seiten)**
+
+| | Bilder/s vorher | nachher | verpasst vorher | nachher | mittlere Arbeit vorher | nachher | längste Arbeit vorher | nachher |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Scrollen, 200 % | 120,1 | 120,1 | 1 (0–1) | 0 (0–1) | 1,2 ms | 1,3 ms | 3,6 ms (3,4–3,7) | 3,4 ms (3,3–3,5) |
+| 113 % | 120,1 | 120,0 | 0 (0–0) | 0 (0–0) | 2,1 ms | 0,5 ms | 5,2 ms (5,1–6,1) | 1,9 ms (1,6–1,9) |
+| 75 % | 120,2 | 120,0 | 0 (0–0) | 0 (0–0) | 3,4 ms | 0,4 ms | 6,8 ms (6,7–9,2) | 1,4 ms (1,4–1,5) |
+| 50 % | 119,4 | 120,0 | 0 (0–0) | 0 (0–0) | 5,0 ms | 0,4 ms | 8,3 ms (8,1–8,8) | 1,2 ms (1,1–1,2) |
+| 33 % | 103,5 | 120,0 | 6 (4–9) | 0 (0–0) | 6,6 ms | 0,4 ms | 11,2 ms (11,0–11,2) | 1,2 ms (1,1–1,2) |
+| 25 % | 89,6 | 120,0 | 43 (42–45) | 0 (0–0) | 8,9 ms | 0,4 ms | 14,4 ms (14,3–14,4) | 0,6 ms (0,6–0,6) |
+| Weiterschalten, 25 % | 72,0 | 120,0 | 90 (35–90) | 0 (0–0) | 11,6 ms | 0,3 ms | 18,2 ms (17,7–18,6) | 0,9 ms (0,8–0,9) |
+| Tippen, 25 % | 105,1 | 119,8 | 10 (9–10) | 0 (0–0) | 3,4 ms | 0,4 ms | 17,4 ms (17,1–17,6) | 1,1 ms (1,0–1,2) |
+| Zoomen mit Treffern | 98,3 | 119,6 | 63 (55–64) | 3 (3–4) | 6,7 ms | 0,7 ms | 46,6 ms (45,1–49,2) | 9,7 ms (9,4–10,2) |
+
+**Das erste Bild mit Hervorhebungen**, also die längste Arbeit für ein Bild nach der Suche nach „e“:
+
+| Zoom | Haushaltsanhang vorher | nachher | `irs-p17-2023` vorher | nachher |
+| --- | --- | --- | --- | --- |
+| 200 % | 2,2 ms (1,9–2,7) | 2,1 ms (1,9–2,1) | 4,7 ms (4,6–7,3) | 5,3 ms (5,0–7,4) |
+| 113 % | 0,9 ms (0,9–1,0) | 0,9 ms (0,9–0,9) | 2,3 ms (1,8–2,4) | 2,4 ms (2,3–2,4) |
+| 75 % | 8,4 ms (8,2–10,5) | 3,2 ms (3,2–3,5) | 8,3 ms (8,2–8,9) | 2,8 ms (2,6–3,0) |
+| 50 % | 18,3 ms (14,2–18,9) | 2,7 ms (2,6–2,7) | 11,6 ms (11,3–11,7) | 2,5 ms (2,3–2,6) |
+| 33 % | 11,8 ms (11,7–11,9) | 2,0 ms (1,9–2,1) | 15,7 ms (15,7–15,8) | 1,6 ms (1,6–2,0) |
+| 25 % | 13,6 ms (12,8–13,9) | 2,1 ms (1,4–2,3) | 18,3 ms (14,7–18,4) | 1,7 ms (1,7–1,8) |
+
+- **Woher die Zeit kam:** Von einem ersten Bild mit 10,2 ms entfielen 9,8 auf das Zeichnen. Slint wertet dabei die Eigenschaften jedes neuen Elements zum ersten Mal aus, und FemtoVG berechnet die Pfade. Das Anlegen der Elemente davor kostet nur 0,4 ms. Das überflüssig wirkende `visible` je Treffer wegzulassen half nicht.
+- **113 und 200 %:** An diesen Stellen stehen wenige Treffer auf den sichtbaren Seiten, deshalb bleibt es dort beim ersten Bild wie vorher. Werte für dichte Seiten stehen [oben](#viele-treffer).
+- **Zoomen mit Treffern:** Die drei verbliebenen langen Bilder bei `irs-p17-2023` haben 3 bis 8 ms Arbeit. Dort wird nach einem Schritt die ganze Ansicht neu gemalt.
+- **Eine Suche beginnen** dauert höchstens 0,3 statt bis zu 6,8 ms, weil keine tausend Elemente mehr wegfallen.
+- **Wenige Treffer:** `arxiv-maidr` mit `--bench-search` hält 120 Bilder/s wie vorher, längste Arbeit 2,7 statt 3,0 ms. Scrollen mit Treffern von „zoom page“ ist unverändert (0,5 ms je Bild).
+- **Ohne Suche:** `--bench` und der Start mit `irs-p17-2023` liegen in der Streuung der alten Fassung (erstes Bild 229 statt 231 ms, 7 Läufe).
+- **Privater Speicher am Ende:** 696 statt 697 MB beim Haushaltsanhang, 496 statt 518 MB bei `irs-p17-2023`.
 
 Nachmessen:
 
@@ -187,6 +273,7 @@ cargo run --release -p blatt-app --features bench -- --bench-type datei.pdf
 
 ## Geprüft
 
+- Gemalte Hervorhebungen: Bildschirmfotos vorher und nachher mit Suche nach „e“ in `irs-p17-2023`, nach dem Suchen, Weiterschalten und Scrollen. Mit OpenGL bei 25, 50, 100, 150 und 200 % höchstens eine Farbstufe Unterschied, mit dem Software-Renderer bei 25, 50, 100 und 200 % höchstens zwei. Ein Test vergleicht außerdem Streifen bei fünf Zoomstufen Pixel für Pixel mit einzeln übereinandergelegten Flächen.
 - Suchtext: 513.775 Suchen über den ganzen Testkorpus (5.551 Seiten, 27,5 Millionen Treffer) im Vergleich mit der Suche davor. Gesucht wurden feste Texte, darunter Striche, Leerzeichen, Sonderzeichen, Chinesisch, Japanisch und Arabisch, und zufällige Stellen jeder Seite, auch über Zeilenenden. Kein abweichender Treffer, die Rechtecke liegen höchstens 0,00397 Punkt daneben
 - `cargo test --workspace --locked` ohne Fehler, `cargo clippy --workspace --all-targets --all-features --locked` ohne Warnung; clippy zusätzlich ohne Features, nur mit `bench` und nur mit `pixel-check`
 - Alle 100 Dateien des Testkorpus geöffnet, jeweils gesucht, weitergeschaltet, Reiter gewechselt und in die Leiste geklickt: kein Absturz, keine Fehlerausgabe
@@ -206,7 +293,7 @@ cargo run --release -p blatt-app --features bench -- --bench-type datei.pdf
 
 - Das Fenster ist jetzt mindestens 620 statt 500 logische Pixel breit, weil die Leiste zwei Schaltflächen mehr hat.
 - Öffnet sich die Suchleiste, rutscht das Dokument um ihre Höhe nach unten.
-- Sehr viele Treffer bei kleinem Zoom kosten Bilder, siehe Messwerte.
+- Auf sehr großen Seiten bleiben Treffer Elemente. Bei 300 % Zoom kosten sie auf dichten Seiten 1,6 ms je Bild und 5,6 ms beim ersten.
 - Der Zoom, den manche Gliederungsziele verlangen, wird nicht übernommen. Einträge, die ins Web führen, sind ohne Funktion.
 - Miniaturen erscheinen nacheinander, bei aufwendigen Seiten sichtbar. Während Kacheln der Hauptansicht warten, kommt keine dazu.
 - Ein weicher Trennstrich (U+00AD) am Zeilenende verbindet die Zeilen nicht: Aus „Silben“ und „trennung“ wird kein Treffer für „silbentrennung“. Mit `-` und U+2010 geht es.

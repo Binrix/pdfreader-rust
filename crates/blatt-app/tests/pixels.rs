@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Pages of changing size full of bars, so that every misplaced tile shows, with
-/// some text to search for.
+/// some text to search for. A few lines overlap, and some reach past the page.
 fn striped_pdf(pages: usize) -> String {
     let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
     let mut objects = vec![
@@ -47,7 +47,10 @@ fn striped_pdf(pages: usize) -> String {
                 )
             })
             .collect();
-        let content = format!("{bars}BT 0 g /F 14 Tf\n{lines}ET");
+        let odd_lines: String = [(90, 408), (90, 401), (width - 60, 300), (-30, 200)]
+            .map(|(x, y)| format!("1 0 0 1 {x} {y} Tm (These letters are elsewhere) Tj\n"))
+            .concat();
+        let content = format!("{bars}BT 0 g /F 14 Tf\n{lines}{odd_lines}ET");
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
@@ -88,6 +91,14 @@ fn check(folder: &Path, pdf: &Path, percent: u32) {
     let report = String::from_utf8_lossy(&output.stdout);
     println!("start at {percent} %: {report}");
     assert!(output.status.success(), "start at {percent} %: {report}");
+    // Both ways to draw them have to be seen, or half of the test is missing.
+    let highlights = report.lines().find(|l| l.starts_with("HIGHLIGHTS"));
+    let numbers = highlights.unwrap_or_default().split(' ');
+    let counts: Vec<u32> = numbers.filter_map(|word| word.parse().ok()).collect();
+    assert!(
+        matches!(counts[..], [strips, elements] if strips > 50 && elements > 50),
+        "start at {percent} %: {report}"
+    );
 }
 
 #[test]

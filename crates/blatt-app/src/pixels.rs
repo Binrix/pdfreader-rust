@@ -31,7 +31,9 @@ impl Pixels {
 
 impl PixelBuffer for Pixels {
     fn with_size(width: u32, height: u32) -> Self {
-        Self(SharedPixelBuffer::new(width, height))
+        // About twice as fast as `new` for tiles and strips; the compiler does not vectorize its loop.
+        let zeros = vec![0u8; width as usize * height as usize * 4];
+        Self(SharedPixelBuffer::clone_from_slice(&zeros, width, height))
     }
 
     fn bytes_mut(&mut self) -> &mut [u8] {
