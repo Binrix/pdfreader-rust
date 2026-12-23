@@ -4,8 +4,8 @@
 //! The tile edge length is part of every request, so callers can trade
 //! call count against granularity: small tiles cancel quickly, large tiles
 //! avoid the fixed per-call cost that backends like PDFium pay on complex
-//! pages. The backend sits behind the [`Renderer`] trait so that PDFium can
-//! later be swapped for a pure-Rust renderer without touching callers.
+//! pages. The backend sits behind the [`Renderer`] trait: the application
+//! renders with hayro, and PDFium is there to compare it with.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

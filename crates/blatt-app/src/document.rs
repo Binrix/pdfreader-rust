@@ -317,7 +317,7 @@ fn load(path: &std::path::Path) -> Result<Loaded, OpenError> {
     })
 }
 
-/// ISO 32000 allows the header anywhere in the first 1024 bytes.
+/// Looks for the header, which need not be at the very start, in the first 1024 bytes.
 fn has_pdf_header(data: &[u8]) -> bool {
     data[..data.len().min(1024)]
         .windows(5)
