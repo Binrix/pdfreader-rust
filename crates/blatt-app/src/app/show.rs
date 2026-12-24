@@ -103,6 +103,7 @@ impl App {
         self.show_sidebar(&ui);
         self.want_texts(visible, frame.complete);
         self.update_hover();
+        self.watch_spot();
 
         if is_complete && !std::mem::replace(&mut self.navigation_asked, true) {
             Timer::single_shot(NAVIGATION_DELAY, || with_app(App::read_navigation));

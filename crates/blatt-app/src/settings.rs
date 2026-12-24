@@ -37,6 +37,8 @@ pub struct Settings {
     pub sidebar_tab: Tab,
     /// Width of the sidebar in logical pixels.
     pub sidebar_width: f32,
+    /// Whether Blatt keeps a list of the files opened, and where reading stopped in them.
+    pub remembers_files: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             sidebar_open: false,
             sidebar_tab: Tab::default(),
             sidebar_width: 240.0,
+            remembers_files: true,
         }
     }
 }
@@ -68,12 +71,17 @@ impl Settings {
     ///
     /// Returns an error if the folder or file cannot be written.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        // Nothing in the window changes this, so the file is right if somebody has edited it.
+        let settings = Self {
+            remembers_files: Self::load(path).remembers_files,
+            ..*self
+        };
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
         // Renaming replaces the file in one step, so a crash cannot leave half of it.
         let partial = path.with_extension("tmp");
-        fs::write(&partial, self.to_text())?;
+        fs::write(&partial, settings.to_text())?;
         fs::rename(&partial, path)
     }
 
@@ -119,6 +127,13 @@ impl Settings {
                         s.sidebar_width = v as f32;
                     }
                 }
+                "remember-files" => {
+                    s.remembers_files = match value.to_ascii_lowercase().as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => s.remembers_files,
+                    }
+                }
                 _ => {}
             }
         }
@@ -146,6 +161,7 @@ impl Settings {
         };
         let _ = writeln!(out, "sidebar-tab = {tab}");
         let _ = writeln!(out, "sidebar-width = {}", self.sidebar_width);
+        let _ = writeln!(out, "remember-files = {}", self.remembers_files);
         out
     }
 }
@@ -185,6 +201,11 @@ pub fn default_path() -> Option<PathBuf> {
     Some(folder.join("settings.txt"))
 }
 
+/// Returns where the list of recent files belongs: next to the settings.
+pub fn recent_path(settings: &Path) -> PathBuf {
+    settings.with_file_name("recent.txt")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +226,7 @@ mod tests {
                 sidebar_open: true,
                 sidebar_tab: Tab::Outline,
                 sidebar_width: 312.8,
+                remembers_files: false,
             };
             assert_eq!(Settings::parse(&s.to_text()), s);
         }
@@ -217,7 +239,7 @@ mod tests {
             "\u{0}\u{1}\u{fffd}",
             "=\n==\nzoom",
             "{\"zoom\": 3}",
-            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0",
+            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0\nremember-files = maybe",
         ] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
         }
@@ -231,6 +253,21 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::parse(text), expected);
+    }
+
+    #[test]
+    fn only_the_file_decides_whether_files_are_remembered() {
+        let folder = std::env::temp_dir().join(format!("blatt-remember-{}", std::process::id()));
+        let path = folder.join("settings.txt");
+        let s = Settings::default();
+        s.save(&path).unwrap();
+        // Somebody turns it off while Blatt is running.
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace("remember-files = true", "remember-files = False");
+        fs::write(&path, text).unwrap();
+        s.save(&path).unwrap();
+        assert!(!Settings::load(&path).remembers_files);
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

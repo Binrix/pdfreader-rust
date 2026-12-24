@@ -10,6 +10,7 @@ mod find;
 mod links;
 mod lists;
 mod motion;
+mod recent;
 mod select;
 mod show;
 
@@ -96,6 +97,9 @@ pub struct App {
     last_step: Instant,
     /// Whether the renderer announces its frames; without OpenGL it does not.
     frames_announced: bool,
+    recent: recent::RecentFiles,
+    /// The file that the error in the window is about.
+    failed: Option<PathBuf>,
     /// The dialog that has asked for a file last.
     open_dialog: Option<OpenDialog>,
     #[cfg(feature = "bench")]
@@ -152,6 +156,8 @@ impl App {
     /// Starts opening a file; the current document stays until the new one is there.
     pub fn open(&mut self, path: PathBuf) {
         self.latest += 1;
+        // It may be the same file again.
+        self.note_spot();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_loading(document::display_name(&path).into());
         }
@@ -160,7 +166,8 @@ impl App {
             view: self.view,
             zoom: self.zoom,
         };
-        document::open(path, self.latest, expected, self.outbox.clone());
+        let spots = self.recent.history().spots();
+        document::open(path, self.latest, expected, spots, self.outbox.clone());
     }
 
     fn choose_file(&mut self) {
@@ -196,14 +203,19 @@ impl App {
                 }
                 Message::Failed {
                     generation,
-                    name,
+                    path,
                     error,
                 } if generation == self.latest => {
                     if let Some(ui) = self.ui.upgrade() {
                         ui.set_loading("".into());
+                        ui.set_starting(false);
                     }
+                    let name = document::display_name(&path);
                     self.show_error(&format!("Cannot open “{name}”"), &error.to_string());
+                    self.failed = Some(path);
+                    self.show_whether_removable();
                 }
+                Message::Recent(list) => self.show_recent(list),
                 Message::Rendered {
                     generation,
                     job,
@@ -322,7 +334,9 @@ impl App {
 
     fn opened(&mut self, document: Opened) {
         let Some(ui) = self.ui.upgrade() else { return };
-        ui.set_document_name(document.name.as_str().into());
+        // The user can have read on while the new document was opening.
+        self.note_spot();
+        ui.set_document_name(document::display_name(&document.path).into());
         ui.set_page_count(document.viewer.layout().pages().len() as i32);
         ui.set_has_document(true);
         ui.set_loading("".into());
@@ -340,8 +354,9 @@ impl App {
         }
         self.show_labels();
         // The window may have changed since the document was asked for.
-        self.fit_view();
+        self.resume();
         self.show();
+        self.note_opened();
     }
 
     fn show_labels(&self) {
@@ -363,10 +378,12 @@ impl App {
         }
     }
 
-    fn show_error(&self, title: &str, text: &str) {
+    fn show_error(&mut self, title: &str, text: &str) {
+        self.failed = None;
         if let Some(ui) = self.ui.upgrade() {
             ui.set_error_title(title.into());
             ui.set_error_text(text.into());
+            ui.set_error_removable(false);
         }
     }
 

@@ -261,7 +261,7 @@ impl App {
         self.settings.view = (now.width, now.height);
         self.settings.device_scale = now.scale;
         self.remember_window(&ui);
-        self.fit_view();
+        self.fit_or_resume();
         self.show();
     }
 
