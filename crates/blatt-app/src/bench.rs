@@ -235,7 +235,8 @@ pub struct Bench {
     notches: u32,
     /// Start of the search and the time until its first match.
     search: Option<(Instant, Option<f64>)>,
-    search_finished: bool,
+    /// How long the search took, once it is finished.
+    search_took: Option<f64>,
     /// When the text was asked for that has not arrived yet.
     text_since: Option<Instant>,
     /// How long it took each time from asking for text until a page of it was there, in milliseconds.
@@ -720,7 +721,7 @@ impl Bench {
             visible: None,
             notches: 0,
             search: None,
-            search_finished: false,
+            search_took: None,
             text_since: None,
             text_delays: Vec::new(),
             rows_since: None,
@@ -824,11 +825,17 @@ impl Bench {
 
     /// Notes how far the search has come.
     pub fn searched(&mut self, has_match: bool, finished: bool) {
-        self.search_finished = finished;
-        if let Some((start, first @ None)) = &mut self.search
-            && has_match
-        {
-            *first = Some(start.elapsed().as_secs_f64() * 1000.0);
+        let Some((start, first)) = &mut self.search else {
+            return;
+        };
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        if has_match {
+            first.get_or_insert(elapsed);
+        }
+        if finished {
+            self.search_took.get_or_insert(elapsed);
+        } else {
+            self.search_took = None;
         }
     }
 
@@ -940,13 +947,13 @@ impl Bench {
                     self.search = Some((Instant::now(), None));
                     return Order::Find(&text[..self.notches as usize]);
                 }
-                Act::Searched if !self.search_finished => return Order::Nothing,
+                Act::Searched if self.search_took.is_none() => return Order::Nothing,
                 Act::Searched => {
-                    let (start, first) = self.search.take().unwrap_or((Instant::now(), None));
-                    let all = start.elapsed().as_secs_f64() * 1000.0;
+                    let first = self.search.take().and_then(|(_, first)| first);
                     println!(
-                        "SEARCH first match {} | all pages {all:.0} ms | private {} MB",
+                        "SEARCH first match {} | all pages {} ms | private {} MB",
                         ms(first),
+                        ms(self.search_took.take()),
                         memory().1
                     );
                     None
