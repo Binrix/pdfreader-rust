@@ -19,6 +19,7 @@ mod bench;
 #[cfg(feature = "pixel-check")]
 mod check;
 mod copy;
+mod counts;
 mod document;
 mod driver;
 mod edge_scroll;
@@ -28,6 +29,8 @@ mod keys;
 mod labels;
 mod links;
 mod list;
+mod match_list;
+mod match_texts;
 mod near_pages;
 mod open_dialog;
 mod outline;
@@ -41,6 +44,7 @@ mod search;
 mod selection;
 mod settings;
 mod sidebar;
+mod snippet;
 mod spot;
 mod strips;
 mod text;
@@ -62,7 +66,9 @@ use crate::settings::Settings;
 mod ui {
     slint::include_modules!();
 }
-use ui::{Action, Area, MainWindow, MarkSet, OutlineRow, PointedAt, SidebarTab, ThumbCell};
+use ui::{
+    Action, Area, MainWindow, MarkSet, MatchRow, OutlineRow, PointedAt, SidebarTab, ThumbCell,
+};
 
 fn main() -> ExitCode {
     #[cfg(feature = "bench")]

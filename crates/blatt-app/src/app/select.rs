@@ -162,15 +162,15 @@ impl App {
 
     /// Leaves the innermost of what is going on: a long copy, or the selection.
     ///
-    /// Returns `false` if there is neither. With the keyboard `in_search_field`,
+    /// Returns `false` if there is neither. With the keyboard `in_search`, its field or its list,
     /// the search is what the user wants to leave, and the selection stays.
-    pub(super) fn leave(&mut self, in_search_field: bool) -> bool {
+    pub(super) fn leave(&mut self, in_search: bool) -> bool {
         if self.copying.as_ref().is_some_and(|c| c.is_announced) {
             self.stop_copying();
             self.notify("Copying was cancelled");
             return true;
         }
-        if in_search_field || self.selector.span().is_none() {
+        if in_search || self.selector.span().is_none() {
             return false;
         }
         self.mouse = None;

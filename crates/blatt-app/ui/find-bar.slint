@@ -7,6 +7,8 @@ export component FindBar inherits Panel {
     // What has been found so far, worded for the user.
     in property <string> status;
     in property <bool> has-match;
+    // Whether the sidebar shows all matches.
+    in property <bool> lists-matches;
     out property <string> text <=> input.text;
     // Whether keys go to the search field.
     out property <bool> has-focus: input.has-focus;
@@ -14,8 +16,9 @@ export component FindBar inherits Panel {
     // Moves on by this many matches, back if negative.
     callback step(by: int);
     callback close;
-    // A key that scrolls the document, whatever has the focus.
-    callback scroll-key(text: string);
+    callback show-matches(shown: bool);
+    // A key that moves through the document, whatever has the focus.
+    callback document-key(text: string, alt: bool);
 
     property <bool> usable: root.open && !Modal.open;
 
@@ -73,7 +76,12 @@ export component FindBar inherits Panel {
                             return accept;
                         }
                         if event.text == Key.PageUp || event.text == Key.PageDown {
-                            root.scroll-key(event.text);
+                            root.document-key(event.text, false);
+                            return accept;
+                        }
+                        // Back and forward, after a jump from the list of matches.
+                        if event.modifiers.alt && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                            root.document-key(event.text, true);
                             return accept;
                         }
                         reject
@@ -120,6 +128,17 @@ export component FindBar inherits Panel {
                 icon: "M6 9l6 6 6-6";
                 enabled: root.open && root.has-match;
                 clicked => { root.step(1); }
+            }
+        }
+        Centered {
+            IconButton {
+                label: @tr("List all matches");
+                shortcut: "Ctrl+Shift+F";
+                icon: "M4 6h1M4 12h1M4 18h1M9 6h11M9 12h11M9 18h11";
+                enabled: root.open;
+                checkable: true;
+                checked: root.lists-matches;
+                clicked => { root.show-matches(!root.lists-matches); }
             }
         }
         Centered {

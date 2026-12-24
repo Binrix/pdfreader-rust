@@ -23,7 +23,7 @@ type LinkId = (u32, u32);
 /// Everything about links that belongs to the open document.
 #[derive(Default)]
 pub struct Links {
-    trail: Trail,
+    pub trail: Trail,
     /// Where the mouse is in logical pixels of the view, if it is there.
     mouse: Option<(f32, f32)>,
     hovered: Option<LinkId>,

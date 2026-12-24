@@ -8,6 +8,8 @@ use std::ops::Range;
 
 use blatt_text::Rect;
 
+use crate::counts::Counts;
+
 /// The matches on one page, stored compactly: a letter can occur a million times.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PageMatches {
@@ -69,7 +71,7 @@ pub struct PageResult {
 }
 
 /// One match: its page and its place among the matches there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub page: u32,
     pub index: usize,
@@ -91,7 +93,7 @@ pub struct Search {
     /// `None` for pages not searched yet.
     pages: Vec<Option<PageMatches>>,
     searched: usize,
-    total: usize,
+    counts: Counts,
     has_text: bool,
     is_garbled: bool,
     unreadable: bool,
@@ -117,7 +119,7 @@ impl Search {
             anchor,
             pages: vec![None; page_count],
             searched: 0,
-            total: 0,
+            counts: Counts::new(page_count),
             has_text: false,
             is_garbled: false,
             unreadable: false,
@@ -131,7 +133,7 @@ impl Search {
     pub fn add(&mut self, page: u32, result: PageResult) {
         if let Some(slot @ None) = self.pages.get_mut(page as usize) {
             self.searched += 1;
-            self.total += result.matches.len();
+            self.counts.add(page as usize, result.matches.len());
             self.has_text |= result.has_text;
             self.is_garbled |= result.is_garbled;
             *slot = Some(result.matches);
@@ -192,6 +194,34 @@ impl Search {
         }
     }
 
+    /// Makes a match the current one; one that does not exist changes nothing.
+    pub fn select(&mut self, hit: Hit) {
+        if self.matches(hit.page).is_some_and(|m| hit.index < m.len()) {
+            self.current = Some(hit);
+            self.steps = 0;
+            self.stepped = true;
+        }
+    }
+
+    /// Returns the number of matches so far.
+    pub fn total(&self) -> usize {
+        self.counts.total()
+    }
+
+    /// Returns how many matches there are before `hit`, as far as is known.
+    pub fn row_of(&self, hit: Hit) -> usize {
+        self.counts.before(hit.page as usize) + hit.index
+    }
+
+    /// Returns the match with this many before it.
+    pub fn hit_at(&self, row: usize) -> Option<Hit> {
+        let (page, index) = self.counts.find(row)?;
+        Some(Hit {
+            page: page as u32,
+            index,
+        })
+    }
+
     /// Returns the current match.
     pub fn current(&self) -> Option<Hit> {
         self.current
@@ -220,18 +250,30 @@ impl Search {
         let more = if self.is_finished() { "" } else { " …" };
         match self.current {
             Some(hit) => {
-                let earlier: usize = self.pages[..hit.page as usize]
-                    .iter()
-                    .flatten()
-                    .map(PageMatches::len)
-                    .sum();
-                format!("{} of {}{more}", earlier + hit.index + 1, self.total)
+                format!("{} of {}{more}", self.row_of(hit) + 1, self.total())
             }
             None if self.unreadable => "The text of this document cannot be read".into(),
             None if !self.is_finished() => "Searching …".into(),
             None if self.is_garbled => "No matches, but some text cannot be read".into(),
             None if self.has_text => "No matches".into(),
             None => "This document has no searchable text".into(),
+        }
+    }
+
+    /// Describes for the user how many matches there are; without any, why.
+    pub fn summary(&self) -> String {
+        let total = self.total();
+        if total == 0 {
+            return self.status();
+        }
+        let matches = counted(total, "match", "matches");
+        if self.is_finished() {
+            format!(
+                "{matches} on {}",
+                counted(self.counts.pages(), "page", "pages")
+            )
+        } else {
+            format!("{matches} so far …")
         }
     }
 
@@ -284,6 +326,19 @@ impl Search {
         }
         Seek::Nothing
     }
+}
+
+/// Returns a number with commas between thousands and the word for what it counts.
+fn counted(number: usize, one: &str, many: &str) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out + " " + if number == 1 { one } else { many }
 }
 
 #[cfg(test)]
@@ -453,6 +508,53 @@ mod tests {
         };
         s.add(1, garbled);
         assert_eq!(s.status(), "No matches, but some text cannot be read");
+    }
+
+    #[test]
+    fn a_chosen_match_becomes_the_current_one() {
+        let mut s = search(3, 1, 0.0);
+        s.add(0, page(&[1.0, 2.0]));
+        s.step(1);
+        // Even before the search knows where to begin.
+        s.select(Hit { page: 0, index: 1 });
+        assert!(!s.settle());
+        assert_eq!(s.current(), at(0, 1));
+        assert_eq!(s.next_anchor(), Anchor { page: 0, y: 2.0 });
+        for (page, index) in [(0, 2), (1, 0), (9, 0)] {
+            s.select(Hit { page, index });
+            assert_eq!(s.current(), at(0, 1));
+        }
+        s.add(1, page(&[3.0]));
+        s.step(1);
+        s.settle();
+        assert_eq!(s.current(), at(1, 0));
+    }
+
+    #[test]
+    fn rows_and_matches_belong_together() {
+        let mut s = search(4, 2, 0.0);
+        s.add(2, page(&[1.0, 2.0]));
+        assert_eq!((s.hit_at(1), s.hit_at(2)), (at(2, 1), None));
+        s.add(0, page(&[1.0]));
+        assert_eq!(s.row_of(Hit { page: 2, index: 1 }), 2);
+        assert_eq!(s.hit_at(0), at(0, 0));
+    }
+
+    #[test]
+    fn the_summary_counts_matches_and_pages() {
+        let mut s = search(3, 0, 0.0);
+        assert_eq!(s.summary(), "Searching …");
+        s.add(0, page(&[1.0]));
+        assert_eq!(s.summary(), "1 match so far …");
+        s.add(1, page(&[]));
+        s.add(2, page(&vec![1.0; 1_234_566]));
+        assert_eq!(s.summary(), "1,234,567 matches on 2 pages");
+        assert_eq!(counted(100, "", ""), "100 ");
+        for (ys, summary) in [(&[][..], "No matches"), (&[1.0], "1 match on 1 page")] {
+            let mut s = search(1, 0, 0.0);
+            s.add(0, page(ys));
+            assert_eq!(s.summary(), summary);
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use crate::SidebarTab;
 use crate::zoom::ZoomMode;
 
 /// What the sidebar shows.
@@ -17,6 +18,25 @@ pub enum Tab {
     /// The default, because every document has pages.
     #[default]
     Thumbnails,
+}
+
+impl From<SidebarTab> for Tab {
+    fn from(tab: SidebarTab) -> Self {
+        match tab {
+            SidebarTab::Outline => Self::Outline,
+            // Without a search there are no matches to list.
+            SidebarTab::Thumbnails | SidebarTab::Matches => Self::Thumbnails,
+        }
+    }
+}
+
+impl From<Tab> for SidebarTab {
+    fn from(tab: Tab) -> Self {
+        match tab {
+            Tab::Outline => Self::Outline,
+            Tab::Thumbnails => Self::Thumbnails,
+        }
+    }
 }
 
 /// Remembered window geometry, sidebar and zoom.

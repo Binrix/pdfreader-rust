@@ -8,6 +8,7 @@
 //! blatt --bench-search file.pdf   one search after another
 //! blatt --bench-type file.pdf   the same, but the first text is typed letter by letter
 //! blatt --bench-select file.pdf   select with the mouse, scroll with everything selected, copy it
+//! blatt --bench-matches file.pdf   scroll through the list of matches, also while searching
 //! blatt --bench-links file.pdf   move the mouse over the links near the end of the document
 //! ```
 //!
@@ -98,6 +99,23 @@ enum Act {
     Searched,
     /// Moves on by this many matches.
     FindStep(i32),
+    /// Scrolls the list in the sidebar smoothly.
+    List {
+        speed: f64,
+        seconds: f64,
+    },
+    /// Pulls the scroll bar of the list from one end to the other.
+    ListBar {
+        seconds: f64,
+    },
+    /// Goes to this share of the list.
+    ListTo(f32),
+    /// Clicks on this row of the list, counted from the first one in view.
+    OpenMatch(usize),
+    /// Waits for the text of the rows in view and notes how long that took.
+    RowsReady,
+    /// Reports how long the rows were without text each time, and what their text takes.
+    RowsReport,
     /// Goes to this share of the document.
     GoTo(f64),
     /// Moves the mouse between two places without pressing its button, as in [`Drag`](Self::Drag),
@@ -137,6 +155,10 @@ enum Order {
     Sidebar(Option<SidebarTab>),
     Find(&'static str),
     FindStep(i32),
+    /// Scrolls the list by a distance in logical pixels of the mouse wheel.
+    List(f32),
+    ListTo(f32),
+    OpenMatch(usize),
     /// Presses the mouse button at a place, in shares of the size of the view.
     Press((f32, f32)),
     /// Moves the mouse to these places one after another.
@@ -218,6 +240,12 @@ pub struct Bench {
     text_since: Option<Instant>,
     /// How long it took each time from asking for text until a page of it was there, in milliseconds.
     text_delays: Vec<f64>,
+    /// Since when a row of the list is in view without its text.
+    rows_since: Option<Instant>,
+    /// How long that took each time, in milliseconds.
+    row_delays: Vec<f64>,
+    /// Most bytes that the text of the rows has taken.
+    rows_size: usize,
     copy_finished: bool,
     /// Private memory before the copy, in megabytes.
     memory_before: usize,
@@ -405,6 +433,79 @@ fn select_script() -> VecDeque<Act> {
     script
 }
 
+/// Scrolls through the list of matches in every way, also while the first search goes on.
+fn matches_script() -> VecDeque<Act> {
+    let list = |speed| Act::List {
+        speed,
+        seconds: 2.0,
+    };
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(1.0),
+        Act::Sidebar(Some(SidebarTab::Matches)),
+        Act::Wait(0.3),
+        Act::Phase("next match while searching"),
+        Act::Find("program"),
+    ]);
+    for _ in 0..12 {
+        script.extend([
+            Act::FindStep(1),
+            Act::Wait(0.05),
+            Act::List {
+                speed: 1500.0,
+                seconds: 0.03,
+            },
+        ]);
+    }
+    script.extend([Act::Searched, Act::RowsReady, Act::RowsReport]);
+    for (text, [jump, smooth, fast, bar]) in [
+        (
+            "secretary",
+            [
+                "jump in the list, “secretary”",
+                "scroll it",
+                "scroll it fast",
+                "pull its bar",
+            ],
+        ),
+        (
+            "e",
+            [
+                "jump in the list, “e”",
+                "scroll it, “e”",
+                "scroll it fast, “e”",
+                "pull its bar, “e”",
+            ],
+        ),
+    ] {
+        script.extend([Act::Find(text), Act::Searched, Act::RowsReady]);
+        script.extend([Act::Wait(0.2), Act::RowsReport, Act::Phase(jump)]);
+        for i in 0..12 {
+            // 7 and 12 have no common factor, so these are all over the list.
+            let share = (i * 7 % 12) as f32 / 12.0;
+            script.extend([Act::ListTo(share), Act::Wait(0.1), Act::RowsReady]);
+        }
+        script.extend([Act::RowsReport, Act::Phase(smooth), list(800.0)]);
+        script.extend([Act::RowsReport, Act::Phase(fast), list(-6000.0)]);
+        script.extend([Act::RowsReport, Act::Phase(bar)]);
+        script.extend([Act::ListBar { seconds: 2.0 }, Act::RowsReady]);
+        script.push_back(Act::RowsReport);
+    }
+    script.push_back(Act::Phase("next match with the list"));
+    for _ in 0..10 {
+        script.extend([Act::FindStep(1), Act::Wait(0.1)]);
+    }
+    script.extend([
+        Act::Phase("scroll the document beside the list"),
+        Act::Scroll {
+            speed: SPEED,
+            seconds: 3.0,
+        },
+    ]);
+    script
+}
+
 /// Moves the mouse over pages with many links, on its own and while the document scrolls.
 ///
 /// In `irs-p17-2023`, the document of the corpus with the most links, these are the index pages.
@@ -457,6 +558,7 @@ fn check_script() -> VecDeque<Act> {
         every,
         seconds,
     };
+    let list = |speed, seconds| Act::List { speed, seconds };
     let mut script = VecDeque::from([
         Act::FirstSharp,
         wheel(125.0, 0.05, 3.0),
@@ -499,6 +601,25 @@ fn check_script() -> VecDeque<Act> {
         Act::Find("e"),
         Act::Sidebar(Some(SidebarTab::Outline)),
         wheel(125.0, 0.04, 0.5),
+        // The list scrolls while the document jumps to a match, and both at once.
+        Act::Sidebar(Some(SidebarTab::Matches)),
+        Act::Wait(0.2),
+        list(500.0, 0.5),
+        Act::FindStep(9),
+        list(-3000.0, 0.3),
+        Act::ListTo(0.7),
+        Act::OpenMatch(2),
+        Act::Wait(0.1),
+        wheel(125.0, 0.04, 0.5),
+        Act::Find("line"),
+        Act::ListTo(1.0),
+        Act::OpenMatch(1),
+        list(-800.0, 0.5),
+        Act::Zoom("beside the list", 75),
+        wheel(-250.0, 0.04, 0.5),
+        Act::Back,
+        Act::Wait(0.1),
+        Act::Zoom("beside the list", 25),
         Act::Find(""),
         Act::Sidebar(None),
         wheel(125.0, 0.04, 0.5),
@@ -573,6 +694,7 @@ impl Bench {
                 Some("--bench-find") => script = Some(find_script()),
                 Some("--bench-search") => script = Some(search_script(Act::Find("program"))),
                 Some("--bench-select") => script = Some(select_script()),
+                Some("--bench-matches") => script = Some(matches_script()),
                 Some("--bench-links") => script = Some(links_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
@@ -601,6 +723,9 @@ impl Bench {
             search_finished: false,
             text_since: None,
             text_delays: Vec::new(),
+            rows_since: None,
+            row_delays: Vec::new(),
+            rows_size: 0,
             copy_finished: false,
             memory_before: 0,
             #[cfg(feature = "pixel-check")]
@@ -720,6 +845,16 @@ impl Bench {
         }
     }
 
+    /// Notes whether a row of the list is in view without its text, and what all text takes.
+    pub fn rows_shown(&mut self, is_waiting: bool, size: usize) {
+        self.rows_size = self.rows_size.max(size);
+        if is_waiting {
+            self.rows_since.get_or_insert_with(Instant::now);
+        } else if let Some(since) = self.rows_since.take() {
+            self.row_delays.push(since.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
     /// Notes that a copy is in the clipboard, or has failed.
     pub fn copied(&mut self) {
         self.copy_finished = true;
@@ -817,6 +952,40 @@ impl Bench {
                     None
                 }
                 Act::FindStep(by) => Some(Order::FindStep(by)),
+                Act::List { speed, seconds } if elapsed < seconds => {
+                    self.notches += 1;
+                    let ticks = f64::from(self.notches) * 0.004;
+                    // One tick every 4 ms, or fewer if the UI thread is late.
+                    let behind = (elapsed - ticks).max(0.0);
+                    self.notches += (behind / 0.004) as u32;
+                    return Order::List((speed * (0.004 + behind)) as f32);
+                }
+                Act::ListBar { seconds } if elapsed < seconds => {
+                    return Order::ListTo((elapsed / seconds) as f32);
+                }
+                Act::List { .. } | Act::ListBar { .. } => {
+                    self.notches = 0;
+                    None
+                }
+                Act::ListTo(share) => Some(Order::ListTo(share)),
+                Act::OpenMatch(nth) => Some(Order::OpenMatch(nth)),
+                Act::RowsReady if self.rows_since.is_some() => return Order::Nothing,
+                Act::RowsReady => None,
+                Act::RowsReport => {
+                    let delays = Spread::of(std::mem::take(&mut self.row_delays).into_iter());
+                    if !delays.0.is_empty() {
+                        println!(
+                            "ROWS {}: {} times without text for p50 {:.1} | max {:.1} ms | text of rows {} KB | private {} MB",
+                            self.phases.last().map_or("", |phase| phase.name),
+                            delays.0.len(),
+                            delays.at(0.5),
+                            delays.at(1.0),
+                            self.rows_size >> 10,
+                            memory().1
+                        );
+                    }
+                    None
+                }
                 Act::GoTo(share) => Some(Order::GoTo(share)),
                 Act::Back => Some(Order::Back),
                 Act::TextReady if self.text_since.is_some() => return Order::Nothing,
@@ -1066,6 +1235,9 @@ fn tick(app: &mut App) {
             }
         }
         Order::FindStep(by) => app.find_step(by),
+        Order::List(distance) => app.list_wheel(-distance),
+        Order::ListTo(share) => app.list_scroll_bar(share),
+        Order::OpenMatch(nth) => app.open_nth_match(nth),
         Order::Press(at) => app.press(app.in_view(at), false),
         Order::Drag(places) => {
             for at in places {

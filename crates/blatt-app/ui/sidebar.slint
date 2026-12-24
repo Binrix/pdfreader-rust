@@ -2,7 +2,7 @@ import { Theme, Modal } from "theme.slint";
 import { ButtonBase, FocusRing, Panel, ScrollBar } from "controls.slint";
 import { Area } from "document-view.slint";
 
-export enum SidebarTab { outline, thumbnails }
+export enum SidebarTab { outline, thumbnails, matches }
 
 export struct OutlineRow {
     entry: int,
@@ -25,8 +25,23 @@ export struct ThumbCell {
     image: Area,
 }
 
+export struct MatchRow {
+    // Number in the list of all matches, counted from 0.
+    row: int,
+    // Device pixels from the origin of the list.
+    top: float,
+    page: string,
+    // The text around the match; all of it is empty until it has been read.
+    before: string,
+    hit: string,
+    after: string,
+}
+
 component TabButton inherits ButtonBase {
     in property <string> text;
+    // SVG path data in a 24 by 24 box; takes the place of the text where that has no room.
+    in property <string> icon;
+    in property <bool> narrow;
     in property <bool> selected;
 
     height: 34px;
@@ -36,15 +51,30 @@ component TabButton inherits ButtonBase {
     accessible-item-selectable: true;
     accessible-item-selected: root.selected;
 
-    Text {
+    property <color> label-color: root.selected || root.hovered ? Theme.ink : Theme.mute;
+
+    if !root.narrow: Text {
         text: root.text;
-        color: root.selected || root.hovered ? Theme.ink : Theme.mute;
+        color: root.label-color;
         font-size: Theme.small;
         font-weight: 500;
         overflow: elide;
-        width: min(self.preferred-width, parent.width - 8px);
+        width: min(self.preferred-width, parent.width - 4px);
         accessible-role: none;
     }
+    if root.narrow: Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        stroke: root.label-color;
+        stroke-width: 1.4px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        accessible-role: none;
+    }
+    if root.narrow: Tooltip { text: @markdown("\{root.text}"); }
 }
 
 // A long list of which only the visible rows exist.
@@ -57,6 +87,8 @@ component LongList inherits Rectangle {
     in property <float> visible-share: 1;
     // Which of the existing rows the keyboard is on.
     in property <int> focused-row: -1;
+    // Takes the focus as soon as this is set.
+    in property <bool> wants-focus;
     out property <bool> has-focus: scope.has-focus;
     callback wheel(dy: length);
     callback scroll-to(position: float);
@@ -64,6 +96,8 @@ component LongList inherits Rectangle {
     callback key(text: string) -> bool;
 
     clip: true;
+    init => { if root.wants-focus { scope.focus(); } }
+    changed wants-focus => { if root.wants-focus { scope.focus(); } }
 
     TouchArea {
         enabled: !Modal.open;
@@ -174,6 +208,63 @@ component OutlineItem inherits Rectangle {
     FocusRing { shown: root.focused; }
 }
 
+component MatchItem inherits Rectangle {
+    in property <MatchRow> item;
+    in property <bool> current;
+    in property <bool> focused;
+    callback activated;
+    callback pointed(is-there: bool);
+
+    border-radius: 6px;
+    background: root.current ? Theme.soft : touch.has-hover ? Theme.soft.with-alpha(0.6) : transparent;
+
+    accessible-role: list-item;
+    accessible-label: @tr("Page {}: {}{}{}", root.item.page, root.item.before, root.item.hit, root.item.after);
+    accessible-item-index: root.item.row;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.activated(); }
+
+    if root.current: Rectangle {
+        x: 0px;
+        y: 6px;
+        width: 3px;
+        height: parent.height - 12px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    // The margins are known to `match_list.rs`, which cuts the text.
+    page := Text {
+        x: parent.width - self.width - 8px;
+        y: 6px;
+        width: min(self.preferred-width, parent.width * 0.35);
+        text: root.item.page;
+        color: root.current ? Theme.ink : Theme.mute;
+        font-size: Theme.small;
+        font-weight: root.current ? 600 : 400;
+        overflow: elide;
+        accessible-role: none;
+    }
+    StyledText {
+        x: 10px;
+        y: 6px;
+        width: page.x - self.x - 8px;
+        height: parent.height - 8px;
+        text: @markdown("\{root.item.before}**\{root.item.hit}**\{root.item.after}");
+        default-color: Theme.ink;
+        default-font-size: Theme.small;
+        max-lines: 2;
+        accessible-role: none;
+    }
+    // Above the text, which would keep the clicks for its links.
+    touch := TouchArea {
+        enabled: !Modal.open;
+        clicked => { root.activated(); }
+        changed has-hover => { root.pointed(self.has-hover); }
+    }
+    FocusRing { shown: root.focused; }
+}
+
 component Thumbnail inherits Rectangle {
     in property <ThumbCell> thumb;
     in property <image> picture;
@@ -266,6 +357,21 @@ export component Sidebar inherits Panel {
     in property <int> page;
     in property <int> page-cell: -1;
 
+    in property <[MatchRow]> match-rows;
+    in property <int> match-count;
+    // How many matches there are, or why there is no list, worded for the user.
+    in property <string> match-summary;
+    // Height of a row in device pixels.
+    in property <float> match-row-height;
+    // Rows of the current match and of the one the keyboard is on, and which of the existing
+    // rows the latter is.
+    in property <int> current-match: -1;
+    in property <int> match-cursor: -1;
+    in property <int> match-cursor-row: -1;
+    // Whether keys go to the list of matches.
+    out property <bool> matches-focused;
+    property <bool> matches-want-focus;
+
     in property <float> list-origin;
     in property <float> list-position;
     in property <float> list-share: 1;
@@ -283,6 +389,25 @@ export component Sidebar inherits Panel {
     callback open-entry(entry: int);
     callback toggle-entry(entry: int);
     callback open-page(page: int);
+    callback open-match(row: int);
+    // The mouse has come to a row, or has left it.
+    callback point-at-match(row: int, is-there: bool);
+    // The list that had the focus is gone.
+    callback focus-lost;
+
+    property <bool> narrow: root.width < 236px;
+    property <bool> lists-matches: root.open && root.tab == SidebarTab.matches && root.match-count > 0;
+
+    // Moves the keyboard to the list of matches, if there is one.
+    public function focus-matches() {
+        root.matches-want-focus = root.match-count > 0;
+    }
+    changed lists-matches => {
+        if !root.lists-matches && root.matches-focused {
+            root.matches-focused = false;
+            root.focus-lost();
+        }
+    }
 
     width: root.open ? root.sharp(clamp(root.wanted-width, 160px, root.widest)) : 0px;
     visible: root.open;
@@ -305,6 +430,8 @@ export component Sidebar inherits Panel {
                         horizontal-stretch: 1;
                         text: @tr("Outline");
                         label: self.text;
+                        icon: "M4 6h16M8 12h12M8 18h12";
+                        narrow: root.narrow;
                         selected: root.tab == SidebarTab.outline;
                         clicked => {
                             root.tab = SidebarTab.outline;
@@ -315,13 +442,40 @@ export component Sidebar inherits Panel {
                         horizontal-stretch: 1;
                         text: @tr("Thumbnails");
                         label: self.text;
+                        icon: "M4 4h6v7H4zM14 4h6v7h-6zM4 14h6v7H4zM14 14h6v7h-6z";
+                        narrow: root.narrow;
                         selected: root.tab == SidebarTab.thumbnails;
                         clicked => {
                             root.tab = SidebarTab.thumbnails;
                             root.tab-changed();
                         }
                     }
+                    TabButton {
+                        horizontal-stretch: 1;
+                        text: @tr("Matches");
+                        label: self.text;
+                        icon: "M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM19 20l-4.8-5M7.5 8.5h5M7.5 11.5h5";
+                        narrow: root.narrow;
+                        selected: root.tab == SidebarTab.matches;
+                        clicked => {
+                            root.tab = SidebarTab.matches;
+                            root.tab-changed();
+                        }
+                    }
                 }
+            }
+        }
+        Rectangle {
+            height: root.lists-matches ? root.sharp(26px) : 0px;
+            if root.lists-matches: Text {
+                x: 16px;
+                width: parent.width - 32px;
+                height: 18px;
+                y: 0px;
+                text: root.match-summary;
+                color: Theme.mute;
+                font-size: Theme.small;
+                overflow: elide;
             }
         }
         lists := Rectangle {
@@ -374,6 +528,42 @@ export component Sidebar inherits Panel {
                     focused: parent.has-focus && self.current;
                     activated => { root.open-page(self.thumb.page); }
                 }
+            }
+            if root.lists-matches: LongList {
+                label: @tr("Matches");
+                count: root.match-count;
+                origin: root.list-origin;
+                position: root.list-position;
+                visible-share: root.list-share;
+                focused-row: root.match-cursor-row;
+                wants-focus: root.matches-want-focus;
+                wheel(dy) => { root.wheel(dy); }
+                scroll-to(position) => { root.scroll-to(position); }
+                key(text) => { root.key(text) }
+                changed has-focus => {
+                    root.matches-focused = self.has-focus;
+                    root.matches-want-focus = false;
+                }
+                for row in root.match-rows: MatchItem {
+                    x: 6px;
+                    y: row.top * 1phx;
+                    width: parent.width - 20px;
+                    height: root.match-row-height * 1phx;
+                    item: row;
+                    current: row.row == root.current-match;
+                    focused: parent.has-focus && row.row == root.match-cursor;
+                    activated => { root.open-match(row.row); }
+                    pointed(is-there) => { root.point-at-match(row.row, is-there); }
+                }
+            }
+            if root.open && root.tab == SidebarTab.matches && root.match-count == 0 && root.has-document: Text {
+                x: 16px;
+                y: 12px;
+                width: parent.width - 32px;
+                text: root.match-summary;
+                color: Theme.mute;
+                font-size: Theme.small;
+                wrap: word-wrap;
             }
         }
     }

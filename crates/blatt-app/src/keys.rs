@@ -30,6 +30,8 @@ pub enum ListKey {
     Right,
     First,
     Last,
+    PageUp,
+    PageDown,
     /// Go to the selected row.
     Activate,
 }
@@ -48,6 +50,8 @@ impl ListKey {
             _ if is(Key::RightArrow) => Self::Right,
             _ if is(Key::Home) => Self::First,
             _ if is(Key::End) => Self::Last,
+            _ if is(Key::PageUp) => Self::PageUp,
+            _ if is(Key::PageDown) => Self::PageDown,
             _ => return None,
         })
     }
@@ -61,6 +65,8 @@ pub enum Command {
     EnterPage,
     /// Open the search bar.
     Find,
+    /// Show the list of all matches and move the keyboard focus there.
+    ListMatches,
     FindNext,
     FindPrevious,
     /// Leave what is going on: a copy, the selection or the search.
@@ -108,6 +114,7 @@ impl Command {
             return Some(match key.to_ascii_lowercase() {
                 'o' => Self::Open,
                 'g' => Self::EnterPage,
+                'f' if shift => Self::ListMatches,
                 'f' => Self::Find,
                 'c' => Self::Copy,
                 'a' => Self::SelectAll,
@@ -202,6 +209,14 @@ mod tests {
             ..Modifiers::default()
         };
         let back = Command::from_key(&f3, shift);
+        let list = Command::from_key(
+            "F",
+            Modifiers {
+                ctrl: true,
+                ..shift
+            },
+        );
+        assert_eq!(list, Some(Command::ListMatches));
         assert_eq!(back, Some(Command::FindPrevious));
         assert_eq!(plain(Key::Escape), Some(Command::Leave));
         assert_eq!(plain('f'), None);
@@ -212,7 +227,7 @@ mod tests {
         let key = |k: Key| ListKey::from_key(&char::from(k).to_string());
         assert_eq!(key(Key::DownArrow), Some(ListKey::Down));
         assert_eq!(key(Key::Return), Some(ListKey::Activate));
-        assert_eq!(key(Key::PageDown), None);
+        assert_eq!(key(Key::PageDown), Some(ListKey::PageDown));
         assert_eq!(key(Key::F3), None);
         assert_eq!(ListKey::from_key(""), None);
     }

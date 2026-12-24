@@ -1,4 +1,4 @@
-//! Shows outline and thumbnails in the sidebar.
+//! Shows outline, thumbnails and matches in the sidebar.
 //!
 //! Only the rows in view exist in the window, so that documents with
 //! thousands of pages or headings cost no more than short ones.
@@ -13,9 +13,11 @@ use slint::{Image, Model, VecModel};
 use crate::keys::ListKey;
 use crate::labels::Labels;
 use crate::list::{Extent, ListScroll};
+use crate::match_list::{MatchList, View};
 use crate::outline::Outline;
 use crate::rows::{self, Change};
 use crate::scroll::Bar;
+use crate::search::Search;
 use crate::thumbs::Thumbs;
 use crate::{Area, MainWindow, OutlineRow, SidebarTab, ThumbCell};
 
@@ -37,6 +39,7 @@ pub struct Contents<'a> {
     pub outline: Option<&'a Outline>,
     pub thumbs: &'a mut Thumbs,
     pub labels: &'a Labels,
+    pub search: Option<&'a Search>,
     /// The current page.
     pub page: u32,
     /// The place on the current page that decides about the current section.
@@ -53,6 +56,7 @@ pub struct Sidebar {
     scale: f64,
     outline_scroll: ListScroll,
     thumb_scroll: ListScroll,
+    pub matches: MatchList,
     /// Entry the keyboard is on.
     cursor: Option<u32>,
     /// Entry the user has gone to, until the document is scrolled.
@@ -79,6 +83,7 @@ impl Sidebar {
             scale: 1.0,
             outline_scroll: ListScroll::default(),
             thumb_scroll: ListScroll::default(),
+            matches: MatchList::new(ui),
             cursor: None,
             pinned: None,
             section: None,
@@ -125,6 +130,7 @@ impl Sidebar {
 
     /// Forgets everything about the previous document.
     pub fn clear(&mut self) {
+        self.matches.clear();
         self.outline_scroll = ListScroll::default();
         self.thumb_scroll = ListScroll::default();
         self.cursor = None;
@@ -141,23 +147,46 @@ impl Sidebar {
 
     /// Returns `true` while a list is scrolling by itself.
     pub fn is_active(&self) -> bool {
-        self.outline_scroll.is_active() || self.thumb_scroll.is_active()
+        let matches = &self.matches.scroll;
+        self.outline_scroll.is_active() || self.thumb_scroll.is_active() || matches.is_active()
     }
 
     /// Continues the scrolling.
     pub fn advance(&mut self, elapsed: Duration) {
         self.outline_scroll.advance(elapsed);
         self.thumb_scroll.advance(elapsed);
+        self.matches.scroll.advance(elapsed);
+    }
+
+    /// Returns whether the sidebar is open, and what it shows then.
+    pub fn state(&self) -> (bool, SidebarTab) {
+        (self.open, self.tab)
+    }
+
+    /// Returns whether the list of matches is in the window.
+    pub fn shows_matches(&self) -> bool {
+        self.open && self.tab == SidebarTab::Matches
+    }
+
+    /// Returns the size of the lists.
+    pub fn view(&self) -> View {
+        View {
+            width: self.width,
+            height: self.height,
+            scale: self.scale,
+        }
     }
 
     /// Scrolls the visible list by a distance in device pixels.
     pub fn scroll_by(&mut self, distance: f64, contents: &Contents, smooth: bool) {
+        self.matches.catch_up(contents.search, self.view());
         let extent = self.extent(contents);
         self.scroll().scroll_by(distance, extent, smooth);
     }
 
     /// Scrolls the visible list as its scroll bar asks for, from 0 to 1.
     pub fn scroll_bar(&mut self, position: f32, contents: &Contents) {
+        self.matches.catch_up(contents.search, self.view());
         let extent = self.extent(contents);
         let offset = Bar::offset(position, extent.view, extent.content);
         self.scroll().scroll_to(offset, extent, false);
@@ -176,7 +205,14 @@ impl Sidebar {
         self.cursor = Some(entry);
     }
 
-    /// Carries out a key press in the visible list.
+    /// Returns whether the visible list has a use for a key.
+    ///
+    /// Where the rows follow the document, the keys for a page are better off there.
+    pub fn takes(&self, key: ListKey) -> bool {
+        self.shows_matches() || !matches!(key, ListKey::PageUp | ListKey::PageDown)
+    }
+
+    /// Carries out a key press in the outline or the thumbnails.
     ///
     /// Returns where to go in the document, if anywhere.
     pub fn key(
@@ -197,6 +233,7 @@ impl Sidebar {
                 ListKey::First => 0,
                 ListKey::Last => last,
                 ListKey::Activate => page,
+                ListKey::PageUp | ListKey::PageDown => return None,
             };
             return (page <= last).then_some(Goal::Page(page));
         }
@@ -220,6 +257,7 @@ impl Sidebar {
                 outline.set_expanded(entry, key == ListKey::Right);
                 Some(entry)
             }
+            ListKey::PageUp | ListKey::PageDown => return None,
             ListKey::Activate => return Some(Goal::Entry(entry)),
         };
         self.cursor = next.or(Some(entry));
@@ -237,6 +275,12 @@ impl Sidebar {
             return Vec::new();
         }
         contents.thumbs.set_view(self.width, self.scale);
+        if self.tab == SidebarTab::Matches {
+            contents.thumbs.cancel_all();
+            let view = self.view();
+            self.matches
+                .show(ui, contents.search, contents.labels, view);
+        }
         let extent = self.extent(&contents);
         self.scroll().fit(extent);
         match self.tab {
@@ -247,6 +291,7 @@ impl Sidebar {
                 }
             }
             SidebarTab::Thumbnails => self.show_thumbs(ui, &mut contents),
+            SidebarTab::Matches => {}
         }
 
         let offset = self.scroll().offset();
@@ -409,6 +454,7 @@ impl Sidebar {
         match self.tab {
             SidebarTab::Outline => &mut self.outline_scroll,
             SidebarTab::Thumbnails => &mut self.thumb_scroll,
+            SidebarTab::Matches => &mut self.matches.scroll,
         }
     }
 
@@ -420,6 +466,7 @@ impl Sidebar {
                     rows as f64 * self.row_height()
                 }
                 SidebarTab::Thumbnails => contents.thumbs.height(),
+                SidebarTab::Matches => return MatchList::extent(contents.search, self.view()),
             },
             view: self.height,
         }
@@ -427,11 +474,12 @@ impl Sidebar {
 }
 
 /// Returns the position that rows in the window refer to.
-fn origin(offset: f64) -> f64 {
+pub fn origin(offset: f64) -> f64 {
     (offset / ORIGIN_STEP).floor() * ORIGIN_STEP
 }
 
-fn position_in(range: Range<usize>, row: Option<usize>) -> i32 {
+/// Returns which of the rows in `range` this is, or -1.
+pub fn position_in(range: Range<usize>, row: Option<usize>) -> i32 {
     row.filter(|row| range.contains(row))
         .map_or(-1, |row| (row - range.start) as i32)
 }

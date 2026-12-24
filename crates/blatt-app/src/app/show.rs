@@ -93,6 +93,20 @@ impl App {
         self.highlights.show_selection(&ui, &self.marked, &scene);
         let status = self.search.as_ref().map(Search::status);
         ui.set_find_status(status.unwrap_or_default().into());
+        if self.sidebar.shows_matches() {
+            let summary = match &self.search {
+                Some(search) => search.summary(),
+                None if !ui.get_find_open() => {
+                    "Press Ctrl+F and type to list all matches here.".into()
+                }
+                None if ui.get_find_text().trim().is_empty() => {
+                    "Type in the search field to list all matches here.".into()
+                }
+                // The search begins anew once the first page of another document is there.
+                None => "Searching …".into(),
+            };
+            ui.set_match_summary(summary.into());
+        }
         ui.set_has_match(self.search.as_ref().is_some_and(|s| s.current().is_some()));
         ui.set_outline_loading(document.outline.is_none());
         let entries = document.outline.as_ref().map_or(0, |o| o.len());
@@ -101,6 +115,11 @@ impl App {
         ui.set_fits_width(self.zoom == ZoomMode::FitWidth);
         ui.set_fits_page(self.zoom == ZoomMode::FitPage);
         self.show_sidebar(&ui);
+        #[cfg(feature = "bench")]
+        if let Some(bench) = self.bench.as_mut().filter(|_| self.sidebar.shows_matches()) {
+            let matches = &self.sidebar.matches;
+            bench.rows_shown(matches.is_waiting(), matches.size());
+        }
         self.want_texts(visible, frame.complete);
         self.update_hover();
         self.watch_spot();

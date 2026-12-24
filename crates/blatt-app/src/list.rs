@@ -72,6 +72,13 @@ impl ListScroll {
         }
     }
 
+    /// Follows rows that have moved down by `distance`, up if negative, so that they stay in place.
+    pub fn shift(&mut self, distance: f64) {
+        self.offset += distance;
+        self.position += distance;
+        self.target = self.target.map(|t| t + distance);
+    }
+
     /// Keeps the position valid after the list or the view has changed its size.
     pub fn fit(&mut self, extent: Extent) {
         self.offset = extent.clamp(self.offset);
@@ -142,6 +149,18 @@ mod tests {
             last = s.offset();
         }
         assert_eq!(last, 100.0);
+    }
+
+    #[test]
+    fn rows_that_come_in_above_do_not_disturb_the_easing() {
+        let mut s = at(100.0);
+        s.scroll_by(50.0, LIST, true);
+        s.advance(Duration::from_millis(8));
+        let before = s.offset();
+        s.shift(300.0);
+        assert_eq!(s.offset(), before + 300.0);
+        s.advance(Duration::from_secs(5));
+        assert_eq!(s.offset(), 450.0);
     }
 
     #[test]

@@ -6,11 +6,9 @@ use blatt_view::{Point, Rect};
 use slint::TimerMode;
 
 use super::{App, view, with_app};
-use crate::SidebarTab;
 use crate::keys::Command;
 use crate::pixels::Viewer;
 use crate::scroll::{self, Bar};
-use crate::settings::Tab;
 use crate::zoom::{self, ZoomMode};
 
 /// Slint reports 60 pixels per wheel notch; browsers scroll by about 100.
@@ -45,6 +43,7 @@ impl App {
             Command::Open
             | Command::EnterPage
             | Command::Find
+            | Command::ListMatches
             | Command::Leave
             | Command::ToggleSidebar => {}
             Command::Copy => self.copy(),
@@ -237,13 +236,10 @@ impl App {
     /// Reads the size of the document view and adapts to it.
     pub(super) fn view_changed(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        let old = self.sidebar.state();
         let sidebar_changed = self.sidebar.read_window(&ui);
-        self.settings.sidebar_open = ui.get_sidebar_open();
+        self.sidebar_changed(old);
         self.settings.sidebar_width = ui.get_sidebar_width();
-        self.settings.sidebar_tab = match ui.get_sidebar_tab() {
-            SidebarTab::Outline => Tab::Outline,
-            SidebarTab::Thumbnails => Tab::Thumbnails,
-        };
         let (width, height) = (ui.get_view_width(), ui.get_view_height());
         let now = view(
             f64::from(width).round(),

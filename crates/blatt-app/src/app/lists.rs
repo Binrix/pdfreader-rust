@@ -22,6 +22,7 @@ impl App {
             place: self.scroller.current_place(layout, viewport),
             thumbs: &mut document.thumbs,
             labels: &document.labels,
+            search: self.search.as_ref(),
         };
         Some(f(&mut self.sidebar, contents))
     }
@@ -34,9 +35,12 @@ impl App {
         if let (Some(jobs), Some(document)) = (jobs, &self.document) {
             document.queue.replace_spare(jobs);
         }
+        if let (Some(pages), Some(document)) = (self.sidebar.matches.wanted(), &mut self.document) {
+            document.match_reader.want(pages);
+        }
     }
 
-    pub(super) fn list_wheel(&mut self, dy: f32) {
+    pub fn list_wheel(&mut self, dy: f32) {
         let distance = -f64::from(dy * WHEEL_FACTOR * self.view.scale);
         let notch = dy.abs() >= NOTCH;
         self.with_sidebar(|sidebar, contents| sidebar.scroll_by(distance, &contents, notch));
@@ -44,14 +48,22 @@ impl App {
         self.show();
     }
 
-    pub(super) fn list_scroll_bar(&mut self, position: f32) {
+    pub fn list_scroll_bar(&mut self, position: f32) {
         self.with_sidebar(|sidebar, contents| sidebar.scroll_bar(position, &contents));
         self.show();
     }
 
-    pub(super) fn list_key(&mut self, key: ListKey) {
+    /// Carries out a key press in the visible list. Returns `false` if it means nothing there.
+    pub(super) fn list_key(&mut self, key: ListKey) -> bool {
+        if !self.sidebar.takes(key) {
+            return false;
+        }
+        if self.sidebar.shows_matches() {
+            self.match_key(key);
+            return true;
+        }
         let Some(document) = &mut self.document else {
-            return;
+            return false;
         };
         let (layout, viewport) = document.layout_and_viewport();
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
@@ -68,6 +80,7 @@ impl App {
             Some(Goal::Entry(entry)) => self.go_to_entry(entry),
             None => self.show(),
         }
+        true
     }
 
     pub(super) fn toggle_entry(&mut self, entry: u32) {
