@@ -1,19 +1,25 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
 import { DocumentView, Area, MarkSet, PointedAt } from "document-view.slint";
-import { StartView, Banner, DropHint, LinkTarget, Notice, AboutDialog } from "panels.slint";
+import { Banner, DropHint, LinkTarget, Notice, AboutDialog } from "panels.slint";
+import { StartView, RecentFile } from "start-view.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Area, MarkSet, OutlineRow, PointedAt, SidebarTab, Theme, ThumbCell }
+export { Action, Area, MarkSet, OutlineRow, PointedAt, RecentFile, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
     in property <string> document-name;
     in property <bool> has-document;
     in property <string> loading;
+    // Whether that is the document Blatt was started with.
+    in property <bool> starting;
     in property <string> error-title;
     in property <string> error-text;
+    // Whether the message is about a file in the list of recent files.
+    in property <bool> error-removable;
+    in property <[RecentFile]> recent-files;
     in property <bool> dragging-file;
 
     in property <[Area]> pages <=> view.pages;
@@ -98,6 +104,10 @@ export component MainWindow inherits Window {
     callback run(action: Action);
     callback quit;
     callback dismiss-error;
+    callback remove-failed;
+    callback open-recent(index: int);
+    callback remove-recent(index: int);
+    callback clear-recent;
     callback go-to(text: string);
     callback view-changed;
     callback find-edited(text: string);
@@ -124,6 +134,13 @@ export component MainWindow inherits Window {
     // Returns whether the key meant something.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
+    property <int> focus-calls;
+    // Gives the keyboard to the document, or to the recent files while there is none.
+    function focus-content() {
+        view.focus();
+        // The list still exists for a moment after a document has opened.
+        if !root.has-document { root.focus-calls += 1; }
+    }
     public function edit-page() { toolbar.edit-page(); }
     public function open-find() {
         if !root.find-open {
@@ -138,12 +155,12 @@ export component MainWindow inherits Window {
             root.find-open = false;
             root.find-closed();
         }
-        view.focus();
+        root.focus-content();
     }
     public function toggle-sidebar() {
         root.sidebar-open = !root.sidebar-open;
         root.sidebar-changed();
-        if !root.sidebar-open { view.focus(); }
+        if !root.sidebar-open { root.focus-content(); }
     }
 
     title: root.document-name == "" ? "Blatt" : root.document-name + " – Blatt";
@@ -154,6 +171,10 @@ export component MainWindow inherits Window {
     background: Theme.desk;
     forward-focus: view;
 
+    // Whatever had the focus before can be gone.
+    property <bool> has-recent: root.recent-files.length > 0;
+    changed has-recent => { if !root.has-recent && !root.has-document { view.focus(); } }
+    changed has-document => { root.focus-content(); }
     changed view-width => { root.view-changed(); }
     changed view-height => { root.view-changed(); }
     changed device-scale => { root.view-changed(); }
@@ -186,23 +207,31 @@ export component MainWindow inherits Window {
                 sidebar-open: root.sidebar-open;
                 find-open: root.find-open;
                 has-selection: root.has-selection;
+                recent-files: root.recent-files;
                 zoom-percent: root.zoom-percent;
                 fits-width: root.fits-width;
                 fits-page: root.fits-page;
                 run(action) => { root.run(action); }
+                open-recent(index) => { root.open-recent(index); }
+                clear-recent => { root.clear-recent(); }
                 about => { Modal.open = true; }
                 quit => { root.quit(); }
                 go-to(text) => { root.go-to(text); }
-                leave-page-field => { view.focus(); }
+                leave-page-field => { root.focus-content(); }
                 toggle-sidebar => { root.toggle-sidebar(); }
                 toggle-find => { if root.find-open { root.close-find(); } else { root.open-find(); } }
             }
             if root.error-title != "": Banner {
                 title: root.error-title;
                 text: root.error-text;
+                removable: root.error-removable;
+                remove => {
+                    root.remove-failed();
+                    root.focus-content();
+                }
                 dismiss => {
                     root.dismiss-error();
-                    view.focus();
+                    root.focus-content();
                 }
             }
             find-bar := FindBar {
@@ -240,7 +269,13 @@ export component MainWindow inherits Window {
                     if root.notice != "": Notice { text: root.notice; }
                     if !root.has-document: StartView {
                         loading: root.loading;
+                        starting: root.starting;
+                        files: root.recent-files;
+                        focus-calls: root.focus-calls;
                         open => { root.run(Action.open); }
+                        open-file(index) => { root.open-recent(index); }
+                        remove-file(index) => { root.remove-recent(index); }
+                        clear-files => { root.clear-recent(); }
                     }
                     if root.dragging-file: DropHint { }
                 }
@@ -252,7 +287,7 @@ export component MainWindow inherits Window {
         version: root.version;
         close => {
             Modal.open = false;
-            view.focus();
+            root.focus-content();
         }
     }
 }

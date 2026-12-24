@@ -2,48 +2,14 @@ import { AboutSlint } from "std-widgets.slint";
 import { Theme, Modal } from "theme.slint";
 import { BottomLine, Centered, IconButton, Panel, TextButton } from "controls.slint";
 
-// Shown while no document is open.
-export component StartView inherits Rectangle {
-    // Name of the document being opened, if any.
-    in property <string> loading;
-    callback open;
-
-    background: Theme.desk;
-
-    VerticalLayout {
-        alignment: center;
-        spacing: 18px;
-        if root.loading == "": Text {
-            text: @tr("Open a PDF or drop one here");
-            color: Theme.ink;
-            font-size: 20px;
-            font-weight: 600;
-            horizontal-alignment: center;
-        }
-        if root.loading == "": HorizontalLayout {
-            alignment: center;
-            TextButton {
-                primary: true;
-                text: @tr("Open…");
-                label: @tr("Open a PDF");
-                clicked => { root.open(); }
-            }
-        }
-        if root.loading != "": Text {
-            text: @tr("Opening {} …", root.loading);
-            color: Theme.mute;
-            font-size: Theme.text;
-            horizontal-alignment: center;
-            overflow: elide;
-        }
-    }
-}
-
 // A message above the document that stays until it is dismissed.
 export component Banner inherits Panel {
     in property <string> title;
     in property <string> text;
+    // Whether the message is about a file in the list of recent files.
+    in property <bool> removable;
     callback dismiss;
+    callback remove;
 
     height: root.sharp-up(layout.preferred-height);
     background: Theme.card;
@@ -73,6 +39,13 @@ export component Banner inherits Panel {
                 font-size: Theme.small;
                 wrap: word-wrap;
                 accessible-role: none;
+            }
+        }
+        if root.removable: Centered {
+            TextButton {
+                text: @tr("Remove from list");
+                label: @tr("Remove the file from the list of recent files");
+                clicked => { root.remove(); }
             }
         }
         Centered {

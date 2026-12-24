@@ -9,12 +9,14 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEve
 use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
 
 use super::links::Links;
+use super::recent::RecentFiles;
 use super::{APP, App, view, with_app};
 use crate::address;
 use crate::backlog::Backlog;
 use crate::copy::{self, Copier};
 use crate::document::{self, Inbox, Outbox};
 use crate::highlights::Highlights;
+use crate::history::History;
 use crate::keys::{Command, ListKey, Modifiers};
 use crate::scroll::Scroller;
 use crate::selection::{MarkedPages, Selector};
@@ -33,6 +35,7 @@ use crate::{MainWindow, PointedAt, SidebarTab};
 /// Returns an error if there is no way to show a window.
 pub fn create(
     settings: Settings,
+    history: History,
     outbox: Outbox,
     inbox: Inbox,
     loading: Option<&Path>,
@@ -57,6 +60,7 @@ pub fn create(
     ui.set_sidebar_width(settings.sidebar_width);
     if let Some(path) = loading {
         ui.set_loading(document::display_name(path).into());
+        ui.set_starting(true);
     }
 
     connect(&ui);
@@ -109,6 +113,8 @@ pub fn create(
         animation: Timer::default(),
         last_step: Instant::now(),
         frames_announced,
+        recent: RecentFiles::new(&ui, history),
+        failed: None,
         open_dialog: None,
         #[cfg(feature = "bench")]
         bench: None,
@@ -126,6 +132,10 @@ fn connect(ui: &MainWindow) {
         let _ = slint::quit_event_loop();
     });
     ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
+    ui.on_remove_failed(|| with_app(App::remove_failed));
+    ui.on_open_recent(|row| with_app(|app| app.open_recent(row as usize)));
+    ui.on_remove_recent(|row| with_app(|app| app.remove_recent(row as usize)));
+    ui.on_clear_recent(|| with_app(App::clear_recent));
     ui.on_go_to(|text| with_app(|app| app.go_to(&text)));
     ui.on_view_changed(|| with_app(App::view_changed));
     ui.on_wheel(|dx, dy, x, y, ctrl, shift| {

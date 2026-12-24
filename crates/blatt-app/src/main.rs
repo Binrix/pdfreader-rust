@@ -23,6 +23,7 @@ mod document;
 mod driver;
 mod edge_scroll;
 mod highlights;
+mod history;
 mod keys;
 mod labels;
 mod links;
@@ -31,12 +32,14 @@ mod open_dialog;
 mod outline;
 mod page_texts;
 mod pixels;
+mod recent;
 mod rows;
 mod scroll;
 mod search;
 mod selection;
 mod settings;
 mod sidebar;
+mod spot;
 mod strips;
 mod text;
 mod texts;
@@ -50,6 +53,7 @@ use std::process::ExitCode;
 use slint::ComponentHandle;
 
 use crate::document::ExpectedView;
+use crate::history::History;
 use crate::settings::Settings;
 
 #[allow(clippy::all)]
@@ -69,6 +73,13 @@ fn main() -> ExitCode {
         .as_deref()
         .map(Settings::load)
         .unwrap_or_default();
+    // Measurements must not change what the user finds at the next start.
+    #[cfg(feature = "bench")]
+    let writes = bench.is_none();
+    #[cfg(not(feature = "bench"))]
+    let writes = true;
+    let recent_path = settings_path.as_deref().map(settings::recent_path);
+    let mut history = History::new(recent_path.clone().filter(|_| settings.remembers_files));
 
     let (outbox, inbox) = document::channel(app::wake);
     if let Some(path) = &path {
@@ -77,11 +88,16 @@ fn main() -> ExitCode {
             view: app::view(width, height, settings.device_scale),
             zoom: settings.zoom,
         };
-        document::open(path.clone(), 0, expected, outbox.clone());
+        document::open(path.clone(), 0, expected, history.spots(), outbox.clone());
+    }
+    // Only now, because nothing may delay the document.
+    history.start(outbox.clone(), writes);
+    if let Some(path) = recent_path.filter(|_| writes && !settings.remembers_files) {
+        history::forget(path);
     }
 
     driver::watch();
-    let ui = match app::create(settings, outbox, inbox, path.as_deref()) {
+    let ui = match app::create(settings, history, outbox, inbox, path.as_deref()) {
         Ok(ui) => ui,
         Err(e) => {
             return fail(&format!("Blatt cannot create a window: {e}"));
@@ -101,13 +117,14 @@ fn main() -> ExitCode {
     if let Err(e) = ui.run() {
         return fail(&format!("The window failed: {e}"));
     }
-    if let Some(path) = settings_path {
-        app::with_app(|app| {
-            if let Err(e) = app.settings().save(&path) {
-                eprintln!("blatt: cannot save the settings: {e}");
-            }
-        });
-    }
+    app::with_app(|app| {
+        if let Some(path) = settings_path.filter(|_| writes)
+            && let Err(e) = app.settings().save(&path)
+        {
+            eprintln!("blatt: cannot save the settings: {e}");
+        }
+        app.finish();
+    });
     #[cfg(feature = "pixel-check")]
     if checking && !check::passed() {
         return ExitCode::FAILURE;

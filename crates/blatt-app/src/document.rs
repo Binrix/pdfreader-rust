@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,12 +15,15 @@ use blatt_text::SelectableText;
 use blatt_view::{Config, Job, JobQueue, Layout, Rect};
 
 use crate::copy::{Copied, CopyError};
+use crate::history::Spots;
 use crate::labels::Labels;
 use crate::links::PageLinks;
 use crate::outline::Outline;
 use crate::page_texts::{self, PageCache, PageReader};
 use crate::pixels::{Outcome, Viewer};
+use crate::recent::{self, Entry};
 use crate::search::PageResult;
+use crate::spot::Spot;
 use crate::text::{Navigation, Source, TextReader};
 use crate::thumbs::Thumbs;
 use crate::zoom::{View, ZoomMode};
@@ -90,9 +93,11 @@ pub enum Message {
     Opened(Box<Opened>),
     Failed {
         generation: u64,
-        name: String,
+        path: PathBuf,
         error: OpenError,
     },
+    /// The files opened lately, the last one first.
+    Recent(Vec<Entry>),
     Rendered {
         generation: u64,
         job: Job,
@@ -137,7 +142,10 @@ pub enum Message {
 pub struct Opened {
     /// Number of the opening, as in [`Message`].
     pub generation: u64,
-    pub name: String,
+    /// Absolute.
+    pub path: PathBuf,
+    /// Where reading stopped the last time; the viewer is already there.
+    pub spot: Option<Spot>,
     pub viewer: Viewer,
     pub queue: RenderQueue,
     pub thumbs: Thumbs,
@@ -261,23 +269,26 @@ pub struct ExpectedView {
     pub zoom: ZoomMode,
 }
 
-/// Opens a document on a background thread and starts rendering its first page.
+/// Opens a document on a background thread and starts rendering where reading stopped.
 ///
-/// The first page renders for the expected view, before the UI has even
-/// heard of the document; at start this happens while the window is created.
-pub fn open(path: PathBuf, generation: u64, expected: ExpectedView, outbox: Outbox) {
-    let name = display_name(&path);
+/// That page renders for the expected view, before the UI has even heard of the document; at
+/// start this happens while the window is created.
+pub fn open(path: PathBuf, generation: u64, expected: ExpectedView, spots: Spots, outbox: Outbox) {
+    let path = recent::absolute(&path);
     let opening = {
         let outbox = outbox.clone();
-        let name = name.clone();
+        let path = path.clone();
         thread::Builder::new()
             .name("open".into())
             .spawn(move || match load(&path) {
-                Ok(loaded) => start(loaded, name, generation, expected, outbox),
+                Ok(loaded) => {
+                    let spot = spots.find(&path);
+                    start(loaded, path, spot, generation, expected, outbox);
+                }
                 Err(error) => {
                     outbox.send(Message::Failed {
                         generation,
-                        name,
+                        path,
                         error,
                     });
                 }
@@ -286,14 +297,14 @@ pub fn open(path: PathBuf, generation: u64, expected: ExpectedView, outbox: Outb
     if let Err(e) = opening {
         outbox.send(Message::Failed {
             generation,
-            name,
+            path,
             error: e.into(),
         });
     }
 }
 
 /// Returns the name of a file as shown to the user.
-pub fn display_name(path: &std::path::Path) -> String {
+pub fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(OsStr::new("Untitled"))
         .to_string_lossy()
@@ -307,7 +318,7 @@ struct Loaded {
     sizes: Vec<Size>,
 }
 
-fn load(path: &std::path::Path) -> Result<Loaded, OpenError> {
+fn load(path: &Path) -> Result<Loaded, OpenError> {
     let data: Arc<[u8]> = match std::fs::read(path) {
         Ok(data) => data.into(),
         // Windows calls this a missing permission.
@@ -356,7 +367,14 @@ fn is_usable(size: &Size) -> bool {
 }
 
 /// Hands the document to the UI and turns the calling thread into its first render thread.
-fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, outbox: Outbox) {
+fn start(
+    loaded: Loaded,
+    path: PathBuf,
+    spot: Option<Spot>,
+    generation: u64,
+    expected: ExpectedView,
+    outbox: Outbox,
+) {
     let Loaded {
         renderer,
         doc,
@@ -364,22 +382,27 @@ fn start(loaded: Loaded, name: String, generation: u64, expected: ExpectedView, 
         sizes,
     } = loaded;
     let view = expected.view;
-    let zoom = expected.zoom.zoom(sizes[0], view);
+    let spot = spot.map(|spot| spot.within(sizes.len()));
+    let page = spot.map_or(0, |spot| spot.page as usize);
+    let zoom = expected.zoom.zoom(sizes[page], view);
     let thumbs = Thumbs::new(sizes.clone());
     let mut viewer = Viewer::new(sizes, Config::default());
     // The zoom decides the layout, and only the layout tells where the pages start.
     viewer.set_view(zoom, view.scale, Rect::default());
-    let top = viewer
-        .layout()
-        .clamp_viewport(Rect::new(0.0, 0.0, view.width, view.height));
-    let plan = viewer.set_viewport(top);
+    let top = Rect::new(0.0, 0.0, view.width, view.height);
+    let layout = viewer.layout();
+    let viewport = spot
+        .and_then(|spot| spot.viewport(layout, top))
+        .unwrap_or_else(|| layout.clamp_viewport(top));
+    let plan = viewer.set_viewport(viewport);
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
     let source = Arc::new(Source::new(Arc::clone(&data)));
     let opened = Message::Opened(Box::new(Opened {
         generation,
-        name,
+        path,
+        spot,
         viewer,
         queue: RenderQueue(Arc::clone(&queue)),
         thumbs,
@@ -448,7 +471,6 @@ fn render(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Duration;
 
     use super::*;
@@ -509,7 +531,7 @@ mod tests {
     fn opening_delivers_the_document_and_then_its_first_page() {
         let file = TempFile::new("two.pdf", &empty_pages(2));
         let (outbox, inbox) = channel(|| {});
-        open(file.0.clone(), 7, VIEW, outbox);
+        open(file.0.clone(), 7, VIEW, Spots::none(), outbox);
 
         let wait = || {
             inbox
@@ -540,10 +562,67 @@ mod tests {
     }
 
     #[test]
+    fn reading_goes_on_in_the_very_first_job() {
+        use crate::history::History;
+        use crate::recent::Change;
+
+        // Pages of three sizes, so that the zoom depends on the page.
+        let sizes = ["200 300", "300 200", "150 210"];
+        let file = TempFile::new(
+            "long.pdf",
+            &blatt_testkit::pdf::document(
+                (0..900).map(|page| (format!("/MediaBox [0 0 {}]", sizes[page % 3]), "")),
+            ),
+        );
+        let spot = Spot {
+            page: 700,
+            corner: None,
+        };
+        let history = History::new(Some(std::env::temp_dir().join("blatt-no-such-list.txt")));
+        history.note(Change::Opened {
+            path: file.0.clone(),
+            spot,
+            pages: 900,
+        });
+        let fitted = ExpectedView {
+            zoom: ZoomMode::FitWidth,
+            ..VIEW
+        };
+        let (outbox, inbox) = channel(|| {});
+        open(file.0.clone(), 1, fitted, history.spots(), outbox);
+
+        let Some(Message::Opened(document)) = inbox.wait(Duration::from_secs(20)) else {
+            panic!("the document comes first");
+        };
+        assert_eq!(document.spot, Some(spot));
+        let viewer = &document.viewer;
+        assert_eq!(
+            viewer.zoom(),
+            fitted
+                .zoom
+                .zoom(viewer.layout().page(700).unwrap().size, VIEW.view)
+        );
+        assert_eq!(
+            viewer
+                .layout()
+                .pages_in(viewer.viewport())
+                .next()
+                .unwrap()
+                .index,
+            700
+        );
+        let first = inbox.wait(Duration::from_secs(20));
+        let Some(Message::Rendered { job, .. }) = first else {
+            panic!("a tile follows");
+        };
+        assert!((699..=702).contains(&job.request.page), "{:?}", job.request);
+    }
+
+    #[test]
     fn closing_a_document_ends_its_threads() {
         let file = TempFile::new("close.pdf", &empty_pages(1));
         let (outbox, inbox) = channel(|| {});
-        open(file.0.clone(), 1, VIEW, outbox);
+        open(file.0.clone(), 1, VIEW, Spots::none(), outbox);
         // Dropping the messages drops the document; the channel then loses its last sender.
         while inbox
             .messages
@@ -556,17 +635,19 @@ mod tests {
     #[test]
     fn failures_name_the_file() {
         let (outbox, inbox) = channel(|| {});
-        open(PathBuf::from("no/such/report.pdf"), 3, VIEW, outbox);
+        let path = PathBuf::from("no/such/report.pdf");
+        open(path.clone(), 3, VIEW, Spots::none(), outbox);
         let message = inbox.messages.recv_timeout(Duration::from_secs(20));
         let Ok(Message::Failed {
             generation: 3,
-            name,
+            path: failed,
             error,
         }) = message
         else {
             panic!("expected a failure");
         };
-        assert_eq!((name.as_str(), error), ("report.pdf", OpenError::NotFound));
+        assert_eq!(failed, std::env::current_dir().unwrap().join(path));
+        assert_eq!(error, OpenError::NotFound);
     }
 
     #[test]
@@ -578,7 +659,7 @@ mod tests {
         let send = || {
             outbox.send(Message::Failed {
                 generation: 0,
-                name: String::new(),
+                path: PathBuf::new(),
                 error: OpenError::NoPages,
             })
         };

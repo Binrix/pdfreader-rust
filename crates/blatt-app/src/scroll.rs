@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use blatt_view::{Layout, PagePoint, Point, Rect};
 
+use crate::spot::Spot;
+
 /// Part of the view above a match that had to be scrolled to.
 const ABOVE_MATCH: f64 = 0.3;
 /// Part of the view at each edge where a match does not count as visible.
@@ -162,6 +164,30 @@ impl Scroller {
             y: area.bottom(),
         });
         moved
+    }
+
+    /// Goes to where somebody has stopped reading.
+    pub fn resume(&mut self, layout: &Layout, viewport: Rect, spot: Spot) -> Option<Rect> {
+        let goal = spot.viewport(layout, viewport)?;
+        self.target = None;
+        self.pinned = None;
+        // Another window can show more or less of the pages below, or the user had jumped there.
+        if self.current_page(layout, goal) != Some(spot.page) {
+            let slot = layout.page(spot.page)?;
+            let place = goal.y + goal.height * ABOVE_MATCH - slot.rect.y;
+            self.pinned = Some(PagePoint {
+                page: spot.page,
+                x: 0.0,
+                y: (place / slot.scale_y).max(0.0),
+            });
+        }
+        (goal != viewport).then_some(goal)
+    }
+
+    /// Returns where the user is, to [`resume`](Self::resume) there later.
+    pub fn spot(&self, layout: &Layout, viewport: Rect) -> Option<Spot> {
+        let page = self.current_page(layout, viewport)?;
+        Some(Spot::of(layout, viewport, page))
     }
 
     /// Returns `true` from a jump until the user scrolls.
@@ -510,5 +536,27 @@ mod tests {
         let bar = Bar::new(0.0, 1000.0, 400.0);
         assert_eq!((bar.position, bar.size), (0.0, 1.0));
         assert_eq!(Bar::offset(1.0, 1000.0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn the_current_page_is_the_same_after_coming_back() {
+        let layout = layout(5);
+        // The end of the document stops both jumps at the same place.
+        for page in [3, 4] {
+            let mut before = Scroller::default();
+            let viewport = Rect {
+                height: 600.0,
+                ..at(0.0)
+            };
+            let there = before.go_to_page(&layout, viewport, page).unwrap();
+            let spot = before.spot(&layout, there).unwrap();
+            assert_eq!(spot.page, page);
+
+            let mut after = Scroller::default();
+            let moved = after.resume(&layout, viewport, spot);
+            assert_eq!(moved, Some(there));
+            assert_eq!(after.current_page(&layout, there), Some(page));
+            assert_eq!(after.resume(&layout, there, spot), None);
+        }
     }
 }

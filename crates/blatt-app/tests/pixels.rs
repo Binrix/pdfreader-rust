@@ -76,12 +76,19 @@ fn pdf(
 }
 
 /// Runs the check with settings that start at a zoom of `percent` and returns its report.
-fn check(folder: &Path, pdf: &Path, percent: u32) -> String {
+///
+/// Reading begins at the upper edge of `page`, counted from 1, and a bit further down.
+fn check(folder: &Path, pdf: &Path, percent: u32, page: u32) -> String {
+    let recent = format!(
+        "file = {}\npage = {page}\ncorner = {page}, 0, 100\n",
+        pdf.display()
+    );
     // Where the settings are on Windows, macOS and Linux.
     for place in ["Blatt", "Library/Application Support/Blatt", "blatt"] {
         let place = folder.join(place);
         std::fs::create_dir_all(&place).unwrap();
         std::fs::write(place.join("settings.txt"), format!("zoom = {percent}\n")).unwrap();
+        std::fs::write(place.join("recent.txt"), &recent).unwrap();
     }
     let output = Command::new(env!("CARGO_BIN_EXE_blatt"))
         .arg("--check-pixels")
@@ -95,6 +102,11 @@ fn check(folder: &Path, pdf: &Path, percent: u32) -> String {
     let report = String::from_utf8_lossy(&output.stdout);
     println!("start at {percent} %: {report}");
     assert!(output.status.success(), "start at {percent} %: {report}");
+    let first = format!("first page {page}\n");
+    assert!(report.replace('\r', "").contains(&first), "{report}");
+    // Measuring leaves the list alone.
+    let list = std::fs::read_to_string(folder.join("Blatt/recent.txt")).unwrap();
+    assert_eq!(list, recent);
     // Both ways to draw them have to be seen, for matches as well as for selected text, or
     // part of the test is missing.
     for (name, kinds) in [
@@ -122,13 +134,13 @@ fn every_frame_shows_what_the_viewer_core_asked_for() {
     let pdf = folder.join("stripes.pdf");
     std::fs::write(&pdf, striped_pdf(60)).unwrap();
     // Starting large, some stand-ins end within the last row of pixels of a page.
-    for percent in [100, 220] {
-        check(&folder, &pdf, percent);
+    for (percent, page) in [(100, 1), (220, 23)] {
+        check(&folder, &pdf, percent, page);
     }
 
     let pdf = folder.join("black.pdf");
     std::fs::write(&pdf, black_pdf(60)).unwrap();
-    let report = check(&folder, &pdf, 100);
+    let report = check(&folder, &pdf, 100, 12);
     assert!(report.contains("EDGES light in 0 frames"), "{report}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
