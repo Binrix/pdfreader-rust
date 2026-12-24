@@ -81,6 +81,17 @@ impl Rect {
         }
     }
 
+    /// Returns the overlap of both, or `None` if it has no area.
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        let r = Self {
+            x0: self.x0.max(other.x0),
+            y0: self.y0.max(other.y0),
+            x1: self.x1.min(other.x1),
+            y1: self.y1.min(other.y1),
+        };
+        (r.x0 < r.x1 && r.y0 < r.y1).then_some(r)
+    }
+
     /// Returns the distance between the left and the right side.
     pub fn width(&self) -> f32 {
         self.x1 - self.x0

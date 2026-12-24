@@ -11,6 +11,7 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod address;
 mod app;
 mod backlog;
 #[cfg(feature = "bench")]
@@ -24,6 +25,7 @@ mod edge_scroll;
 mod highlights;
 mod keys;
 mod labels;
+mod links;
 mod list;
 mod open_dialog;
 mod outline;
@@ -40,6 +42,7 @@ mod text;
 mod texts;
 mod thumbs;
 mod tiles;
+mod trail;
 mod zoom;
 
 use std::process::ExitCode;
@@ -53,7 +56,7 @@ use crate::settings::Settings;
 mod ui {
     slint::include_modules!();
 }
-use ui::{Action, Area, MainWindow, MarkSet, OutlineRow, SidebarTab, ThumbCell};
+use ui::{Action, Area, MainWindow, MarkSet, OutlineRow, PointedAt, SidebarTab, ThumbCell};
 
 fn main() -> ExitCode {
     #[cfg(feature = "bench")]

@@ -18,6 +18,8 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl oder Seitenname („iv“), Enter; Esc bricht ab |
 | Text auswählen | ziehen; Doppelklick Wort, Dreifachklick Zeile, Umschalt+Klick erweitert; Strg+A alles |
 | Kopieren | Strg+C, Rechtsklick, Menü |
+| Link folgen | Klick; das Ziel einer Adresse steht unten links, Rechtsklick kopiert sie |
+| Zurück und vor nach einem Sprung | Alt+Pfeil links, Alt+Pfeil rechts |
 | Auswahl aufheben | Klick, Esc |
 | Suchen | Strg+F, Schaltfläche, Menü; Esc im Suchfeld schließt, im Dokument erst nach der Auswahl |
 | Nächster, vorheriger Treffer | F3 oder Enter im Suchfeld; mit Umschalt rückwärts |
@@ -30,7 +32,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 

@@ -62,7 +62,15 @@ fn pdf(
     blatt_testkit::pdf::document((0..pages).map(|page| {
         let (width, height) = sizes[page % 3];
         let rotate = if page % 4 == 3 { 90 } else { 0 };
-        let entries = format!("/MediaBox [0 0 {width} {height}] /Rotate {rotate}");
+        // The upper half of every page leads to another one, a strip below it to the web.
+        let (middle, next) = (height / 2.0, (page + 1) % pages);
+        let entries = format!(
+            "/MediaBox [0 0 {width} {height}] /Rotate {rotate} /Annots [\
+             << /Subtype /Link /Rect [0 {middle} {width} {height}] /Dest [{next} /XYZ 0 300 0] >> \
+             << /Subtype /Link /Rect [0 {} {width} {middle}] \
+                /A << /S /URI /URI (https://example.org/a/page/on/the/web) >> >>]",
+            middle - 90.0
+        );
         (entries, content(page, width, height))
     }))
 }
@@ -89,7 +97,12 @@ fn check(folder: &Path, pdf: &Path, percent: u32) -> String {
     assert!(output.status.success(), "start at {percent} %: {report}");
     // Both ways to draw them have to be seen, for matches as well as for selected text, or
     // part of the test is missing.
-    for (name, kinds) in [("HIGHLIGHTS", 2), ("SELECTION", 2), ("MIXED", 1)] {
+    for (name, kinds) in [
+        ("HIGHLIGHTS", 2),
+        ("SELECTION", 2),
+        ("MIXED", 1),
+        ("TARGETS", 1),
+    ] {
         let line = report.lines().find(|l| l.starts_with(name));
         let numbers = line.unwrap_or_default().split(' ');
         let counts: Vec<u32> = numbers.filter_map(|word| word.parse().ok()).collect();

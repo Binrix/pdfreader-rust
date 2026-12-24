@@ -18,6 +18,9 @@ component Hit inherits Rectangle {
     height: (round((self.area.y + self.area.height) * self.page.height) - self.top) * 1phx;
 }
 
+// What the mouse is on.
+export enum PointedAt { nothing, text, link }
+
 // Highlights of one color.
 export struct MarkSet {
     // Pages with very many of them come as images of all of them.
@@ -87,6 +90,8 @@ export component DocumentView inherits Rectangle {
     in property <int> current-hit-end;
     in property <MarkSet> selected;
     in property <bool> has-selection;
+    // Whether the mouse is on a link whose address can be copied, or was when the menu opened.
+    in property <bool> has-link-address;
     // Changes whenever the text of a page has arrived.
     in property <int> text-version;
     in property <float> scroll-x;
@@ -101,9 +106,15 @@ export component DocumentView inherits Rectangle {
     callback press(x: length, y: length, extend: bool);
     callback drag(x: length, y: length);
     callback release;
-    // Whether there is text at a position; the other arguments tell when to ask again.
-    pure callback text-at(x: length, y: length, origin-x: float, origin-y: float, version: int) -> bool;
+    // Something else has taken the mouse while the button was down.
+    callback cancel-press;
+    // The mouse is at a position, whether the button is down or not, or has left the view.
+    callback hover(x: length, y: length);
+    callback leave-view;
+    // What is at a position; the other arguments tell when to ask again.
+    pure callback pointed-at(x: length, y: length, origin-x: float, origin-y: float, version: int) -> PointedAt;
     callback copy;
+    callback copy-link-address;
     callback select-all;
 
     clip: true;
@@ -188,6 +199,10 @@ export component DocumentView inherits Rectangle {
                 enabled: root.has-selection;
                 activated => { root.copy(); }
             }
+            if root.has-link-address: MenuItem {
+                title: @tr("Copy link address");
+                activated => { root.copy-link-address(); }
+            }
             MenuItem {
                 title: @tr("Select all");
                 activated => { root.select-all(); }
@@ -201,12 +216,19 @@ export component DocumentView inherits Rectangle {
         }
         touch := TouchArea {
             enabled: !Modal.open;
-            mouse-cursor: (self.pressed && root.has-selection) || root.text-at(self.mouse-x, self.mouse-y, root.origin-x, root.origin-y, root.text-version) ? MouseCursor.text : MouseCursor.default;
+            property <PointedAt> pointed-at: self.pressed && root.has-selection ? PointedAt.text : root.pointed-at(self.mouse-x, self.mouse-y, root.origin-x, root.origin-y, root.text-version);
+            mouse-cursor: self.pointed-at == PointedAt.link ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
+            changed has-hover => {
+                if !self.has-hover { root.leave-view(); }
+            }
             pointer-event(event) => {
-                if event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                if event.kind == PointerEventKind.cancel {
+                    root.cancel-press();
+                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
                     root.release();
-                } else if event.kind == PointerEventKind.move && self.pressed {
-                    root.drag(self.mouse-x, self.mouse-y);
+                } else if event.kind == PointerEventKind.move {
+                    if self.pressed { root.drag(self.mouse-x, self.mouse-y); }
+                    root.hover(self.mouse-x, self.mouse-y);
                 } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                     scope.focus();
                     root.press(self.mouse-x, self.mouse-y, event.modifiers.shift);

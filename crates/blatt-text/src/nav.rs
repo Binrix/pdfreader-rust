@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hayro_interpret::hayro_syntax::object::dict::keys::{
-    A, ANNOTS, COUNT, D, DEST, DESTS, FIRST, KIDS, NAMES, NEXT, NUMS, OUTLINES, P, PAGE_LABELS,
-    RECT, S, ST, SUBTYPE, TITLE, URI,
+    A, ANNOTS, COUNT, D, DEST, DESTS, F, FIRST, KIDS, N, NAMES, NEXT, NUMS, OUTLINES, P,
+    PAGE_LABELS, QUADPOINTS, RECT, S, ST, SUBTYPE, TITLE, URI,
 };
 use hayro_interpret::hayro_syntax::object::{
     Array, Dict, MaybeRef, Name, ObjRef, Object, ObjectIdentifier, Rect as PdfRect,
@@ -25,6 +25,13 @@ use crate::{Point, Rect};
 const MAX_DEPTH: u32 = 64;
 /// Upper bound for outline items, so a cyclic or huge outline cannot stall the viewer.
 const MAX_OUTLINE_ITEMS: usize = 100_000;
+/// Upper bound for the clickable areas of a page. The fullest page of the test corpus has 238.
+const MAX_LINK_AREAS: usize = 10_000;
+/// Longest web address in bytes that is kept whole; no program opens one that long, and many
+/// links can share the same one.
+const MAX_URI: usize = 4096;
+/// Annotation flags that make a link neither visible nor clickable: `Hidden` and `NoView`.
+const NOT_SHOWN: u32 = 1 << 1 | 1 << 5;
 
 /// A place in the document to jump to.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,9 +65,10 @@ pub enum Fit {
 pub enum Target {
     /// A place in this document.
     Dest(Destination),
-    /// A web address or other URI.
+    /// A web address or other URI, exactly as the document has it. It can be anything, so
+    /// check it before use. Beyond 4 KB the rest is missing.
     Uri(String),
-    /// Another kind of action, by its PDF name (for example `GoToR` or `Named`).
+    /// Another kind of action, by its PDF name (for example `GoToR` or `Launch`).
     Action(String),
 }
 
@@ -76,10 +84,13 @@ pub struct OutlineItem {
 }
 
 /// A link annotation on a page.
+///
+/// Among overlapping links, the one that comes later on the page is on top.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Link {
-    /// The clickable area.
-    pub rect: Rect,
+    /// The clickable areas inside the page, at least one; a link that goes on in the next line
+    /// has several.
+    pub areas: Vec<Rect>,
     pub target: Target,
 }
 
@@ -152,7 +163,7 @@ impl<'a> Nav<'a, '_> {
             b"GoTo" => self.dest(action.get(D)?).map(Target::Dest),
             b"URI" => action
                 .get::<PdfString<'_>>(URI)
-                .map(|uri| Target::Uri(String::from_utf8_lossy(uri.as_bytes()).into_owned())),
+                .map(|uri| Target::Uri(decode_uri(uri.as_bytes()))),
             other => Some(Target::Action(String::from_utf8_lossy(other).into_owned())),
         }
     }
@@ -347,36 +358,103 @@ impl<'a> Nav<'a, '_> {
     }
 
     /// Returns the link annotations of a page; `page` must be in range.
+    ///
+    /// Links that cannot be clicked or lead nowhere are left out.
     pub fn links(&self, page: usize) -> Vec<Link> {
-        let page = &self.pages[page];
-        let Some(annots) = page.raw().get::<Array<'_>>(ANNOTS) else {
+        let page_obj = &self.pages[page];
+        let Some(annots) = page_obj.raw().get::<Array<'_>>(ANNOTS) else {
             return Vec::new();
         };
-        let transform = page_transform(page);
+        let mut budget = MAX_LINK_AREAS;
         annots
             .filter_iter::<Dict<'_>>()
             .filter(|a| {
                 a.get::<Name<'_>>(SUBTYPE)
                     .is_some_and(|s| s.as_ref() == b"Link")
             })
+            .filter(|a| a.get::<u32>(F).unwrap_or(0) & NOT_SHOWN == 0)
             .filter_map(|annot| {
-                let r = annot.get::<PdfRect>(RECT)?;
-                let rect = Rect::from_points(
-                    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| {
-                        let p = transform * KurboPoint::new(x, y);
-                        Point {
-                            x: p.x as f32,
-                            y: p.y as f32,
-                        }
-                    }),
-                )?;
-                Some(Link {
-                    rect,
-                    target: self.target(&annot)?,
+                let areas = link_areas(&annot, page_obj);
+                let target = match self.target(&annot)? {
+                    Target::Action(kind) if kind == "Named" => self.named_action(&annot, page),
+                    target => Some(target),
+                };
+                (!areas.is_empty()).then_some(Link {
+                    areas,
+                    target: target?,
                 })
+            })
+            .take_while(|link| {
+                let fits = link.areas.len() <= budget;
+                budget = budget.saturating_sub(link.areas.len());
+                fits
             })
             .collect()
     }
+
+    /// Resolves the named action of a link on `page`, or keeps its name if it does not turn pages.
+    fn named_action(&self, annot: &Dict<'a>, page: usize) -> Option<Target> {
+        let name = annot.get::<Dict<'_>>(A)?.get::<Name<'_>>(N)?;
+        let page = match name.as_ref() {
+            b"NextPage" => page + 1,
+            b"PrevPage" => page.checked_sub(1)?,
+            b"FirstPage" => 0,
+            b"LastPage" => self.pages.len() - 1,
+            other => return Some(Target::Action(String::from_utf8_lossy(other).into_owned())),
+        };
+        (page < self.pages.len()).then_some(Target::Dest(Destination {
+            page,
+            at: None,
+            fit: Fit::Xyz { zoom: None },
+        }))
+    }
+}
+
+/// Returns where a link can be clicked: its quadrilaterals, or the rectangle around it if it has none.
+///
+/// The rectangle of a link that goes on in the next line contains text that is not part of it.
+fn link_areas(annot: &Dict<'_>, page: &Page<'_>) -> Vec<Rect> {
+    let transform = page_transform(page);
+    let (width, height) = page.render_dimensions();
+    let visible = Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: width,
+        y1: height,
+    };
+    let area = |corners: [(f64, f64); 4]| {
+        Rect::from_points(corners.map(|(x, y)| {
+            let p = transform * KurboPoint::new(x, y);
+            Point {
+                x: p.x as f32,
+                y: p.y as f32,
+            }
+        }))
+    };
+    let Some(whole) = annot
+        .get::<PdfRect>(RECT)
+        .and_then(|r| area([(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]))
+        .and_then(|r| r.intersection(visible))
+    else {
+        return Vec::new();
+    };
+    let quads: Vec<f64> = annot
+        .get::<Array<'_>>(QUADPOINTS)
+        .map(|quads| {
+            let numbers = quads.iter::<f32>().map(f64::from);
+            numbers.take(MAX_LINK_AREAS * 8).collect()
+        })
+        .unwrap_or_default();
+    let areas: Vec<Rect> = quads
+        .as_chunks::<8>()
+        .0
+        .iter()
+        // Producers disagree on the order of the corners, so only their extent counts.
+        .filter_map(|&[x0, y0, x1, y1, x2, y2, x3, y3]| {
+            area([(x0, y0), (x1, y1), (x2, y2), (x3, y3)])?.intersection(whole)
+        })
+        .collect();
+    if areas.is_empty() { vec![whole] } else { areas }
 }
 
 /// Maps PDF user space of `page` to page space (see the crate docs).
@@ -480,6 +558,16 @@ pub(crate) fn decode_text(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| pdf_doc_char(b)).collect()
 }
 
+/// Decodes a URI, which should be ASCII but can be anything, and cuts it at [`MAX_URI`].
+fn decode_uri(bytes: &[u8]) -> String {
+    let mut uri = match std::str::from_utf8(bytes) {
+        Ok(uri) => uri.to_owned(),
+        Err(_) => decode_text(bytes),
+    };
+    uri.truncate(uri.floor_char_boundary(MAX_URI));
+    uri
+}
+
 fn pdf_doc_char(b: u8) -> char {
     const LOW: [char; 8] = [
         '\u{02D8}', '\u{02C7}', '\u{02C6}', '\u{02D9}', '\u{02DD}', '\u{02DB}', '\u{02DA}',
@@ -509,6 +597,15 @@ mod tests {
         assert_eq!(decode_text(&[0xFE, 0xFF, 0x00, 0xDC, 0x00, 0x62]), "Üb");
         assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF, 0xC3, 0xA4]), "ä");
         assert_eq!(decode_text(&[0x84, 0xA0, 0xE4]), "—€ä");
+    }
+
+    #[test]
+    fn decodes_uris_and_cuts_endless_ones() {
+        assert_eq!(decode_uri("https://e.org/ü".as_bytes()), "https://e.org/ü");
+        assert_eq!(decode_uri(b"https://e.org/\xFC"), "https://e.org/ü");
+        assert_eq!(decode_uri(&[0xFE, 0xFF, 0x00, 0x68, 0x00, 0x69]), "hi");
+        let long = format!("x{}", "ü".repeat(MAX_URI));
+        assert_eq!(decode_uri(long.as_bytes()).len(), MAX_URI - 1);
     }
 
     #[test]

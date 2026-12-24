@@ -8,7 +8,9 @@ use blatt_view::{Point, Rect};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
 
+use super::links::Links;
 use super::{APP, App, view, with_app};
+use crate::address;
 use crate::backlog::Backlog;
 use crate::copy::{self, Copier};
 use crate::document::{self, Inbox, Outbox};
@@ -20,7 +22,7 @@ use crate::settings::{Settings, Tab};
 use crate::sidebar::Sidebar;
 use crate::tiles::TileList;
 use crate::zoom::WheelZoom;
-use crate::{MainWindow, SidebarTab};
+use crate::{MainWindow, PointedAt, SidebarTab};
 
 /// Creates the window, connects it and stores the application for [`with_app`].
 ///
@@ -91,6 +93,8 @@ pub fn create(
         selection_changed: false,
         copier: Copier::new(copy::system_clipboard()),
         copying: None,
+        links: Links::default(),
+        opener: address::system_opener(),
         notice: Timer::default(),
         news: false,
         navigation_asked: false,
@@ -132,11 +136,15 @@ fn connect(ui: &MainWindow) {
     ui.on_press(|x, y, extend| with_app(|app| app.press((x, y), extend)));
     ui.on_drag(|x, y| with_app(|app| app.drag((x, y))));
     ui.on_release(|| with_app(App::release));
-    ui.on_text_at(|x, y, _, _, _| {
-        let mut found = false;
-        with_app(|app| found = app.has_text_at((x, y)));
+    ui.on_cancel_press(|| with_app(App::cancel_press));
+    ui.on_pointed_at(|x, y, _, _, _| {
+        let mut found = PointedAt::Nothing;
+        with_app(|app| found = app.pointed_at((x, y)));
         found
     });
+    ui.on_hover(|x, y| with_app(|app| app.hover((x, y))));
+    ui.on_leave_view(|| with_app(App::leave_view));
+    ui.on_copy_link_address(|| with_app(App::copy_address));
     ui.on_find_edited(|text| with_app(|app| app.find(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));
     ui.on_find_closed(|| with_app(App::end_search));
@@ -145,7 +153,7 @@ fn connect(ui: &MainWindow) {
     ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
     ui.on_open_entry(|entry| with_app(|app| app.go_to_entry(entry as u32)));
     ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
-    ui.on_open_page(|page| with_app(|app| app.go_to_page(page as u32)));
+    ui.on_open_page(|page| with_app(|app| app.jump_to_page(page as u32)));
     ui.on_list_key(|text| {
         let key = ListKey::from_key(&text);
         if let Some(key) = key {

@@ -46,6 +46,11 @@ slint = { version = "=1.19.1", default-features = false, features = [
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 # The clipboard; Slint uses the same crate but keeps it to its text fields.
 arboard = { version = "3.7.0", default-features = false }
+# Opens the addresses of links. The feature is not optional: with it, Windows gets the address as
+# it is, without it on the command line of a PowerShell.
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
+# Reads addresses the way browsers do; Slint brings it along on every system.
+url = { version = "2.5.9", default-features = false, features = ["std"] }
 # FemtoVG reports programs the driver rejects only through this.
 log = "0.4.35"
 memory-stats = { version = "1.2.0", optional = true }

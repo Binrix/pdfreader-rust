@@ -13,7 +13,8 @@ use super::{App, with_app};
 use crate::copy::{self, Copier};
 use crate::copy::{Copied, CopyError};
 use crate::edge_scroll::EdgeScroll;
-use crate::selection::Span;
+use crate::links::PageLinks;
+use crate::selection::{CLICK_DISTANCE, Span};
 
 /// How long the view has to rest before the text in it is read ahead, so that pages
 /// that only pass by are not read.
@@ -28,6 +29,10 @@ const NOTICE: Duration = Duration::from_secs(5);
 pub struct Mouse {
     /// Position in logical pixels of the view; can be outside of it.
     at: (f32, f32),
+    /// Where the button went down, if that can become a click that follows a link.
+    click: Option<PagePoint>,
+    /// Whether it still is where it went down on a link.
+    rests_on_link: bool,
     edge: EdgeScroll,
 }
 
@@ -47,7 +52,8 @@ impl Mouse {
 #[derive(Debug)]
 pub struct Copying {
     id: u64,
-    span: Span,
+    /// The passage; `None` for anything else.
+    span: Option<Span>,
     pages: u32,
     /// Whether the user has been told, and with that how to stop it.
     is_announced: bool,
@@ -73,19 +79,21 @@ pub fn range(pages: &[PageSlot]) -> Range<u32> {
 impl App {
     /// Begins to select at a position of the view in logical pixels, or extends the selection to it.
     pub fn press(&mut self, at: (f32, f32), extend: bool) {
-        let Some(document) = &self.document else {
+        let now = Instant::now();
+        let is_repeated = self.selector.is_repeated(at, now);
+        // Can move the view, so this comes before everything else.
+        self.settle_click(is_repeated);
+        let Some(point) = self.page_point(at) else {
             return;
         };
-        let mouse = Mouse {
+        self.selector.press(at, now, point, extend);
+        self.mouse = Some(Mouse {
             at,
+            click: (!is_repeated && !extend).then_some(point),
+            rests_on_link: self.link_at(at).is_some(),
             edge: EdgeScroll::new(at),
-        };
-        let (layout, viewport) = document.layout_and_viewport();
-        if let Some(point) = mouse.point(layout, viewport, self.view.scale) {
-            self.selector.press(at, Instant::now(), point, extend);
-            self.mouse = Some(mouse);
-            self.selection_moved();
-        }
+        });
+        self.selection_moved();
     }
 
     /// Selects up to a position of the view in logical pixels.
@@ -93,14 +101,34 @@ impl App {
     /// A mouse can report its position eight times per frame, so this only notes it.
     pub fn drag(&mut self, at: (f32, f32)) {
         if let Some(mouse) = &mut self.mouse {
+            // A hand that trembles while it clicks does not mean to select a character.
+            if mouse.rests_on_link && (mouse.at.0 - at.0).hypot(mouse.at.1 - at.1) <= CLICK_DISTANCE
+            {
+                return;
+            }
+            mouse.rests_on_link = false;
             mouse.at = at;
             self.animate();
             self.selection_moved();
         }
     }
 
-    /// Ends selecting; what is selected stays.
+    /// Ends selecting; what is selected stays. If that is nothing, it was a click.
     pub fn release(&mut self) {
+        let mouse = self.mouse;
+        self.cancel_press();
+        if let Some(Mouse {
+            click: Some(pressed),
+            at,
+            ..
+        }) = mouse
+        {
+            self.clicked(pressed, at);
+        }
+    }
+
+    /// Ends selecting because something else has taken the mouse.
+    pub(super) fn cancel_press(&mut self) {
         // The position that was reported last has not been looked at yet.
         self.show();
         self.mouse = None;
@@ -119,20 +147,15 @@ impl App {
     }
 
     /// Returns whether there is text at a position of the view in logical pixels.
-    pub fn has_text_at(&self, at: (f32, f32)) -> bool {
-        let Some(document) = &self.document else {
+    pub(super) fn has_text_at(&self, at: (f32, f32)) -> bool {
+        let (Some(document), Some(p)) = (&self.document, self.page_point(at)) else {
             return false;
         };
-        let (layout, viewport) = document.layout_and_viewport();
-        let pixels = |position: f32| f64::from(position * self.view.scale);
-        let point = Point::new(viewport.x + pixels(at.0), viewport.y + pixels(at.1));
-        layout.to_page(point).is_some_and(|p| {
-            let text = document.page_texts.get(p.page);
-            text.is_some_and(|text| {
-                text.has_text_at(blatt_text::Point {
-                    x: p.x as f32,
-                    y: p.y as f32,
-                })
+        let text = document.page_texts.get(p.page);
+        text.is_some_and(|text| {
+            text.has_text_at(blatt_text::Point {
+                x: p.x as f32,
+                y: p.y as f32,
             })
         })
     }
@@ -258,7 +281,13 @@ impl App {
         }
     }
 
-    pub(super) fn text_arrived(&mut self, generation: u64, page: u32, text: Arc<SelectableText>) {
+    pub(super) fn text_arrived(
+        &mut self,
+        generation: u64,
+        page: u32,
+        text: Arc<SelectableText>,
+        links: PageLinks,
+    ) {
         let Some(document) = self.document_of(generation) else {
             return;
         };
@@ -267,7 +296,7 @@ impl App {
         let first = in_view.next().unwrap_or(0);
         let in_view = first..in_view.last().unwrap_or(first) + 1;
         let is_in_view = in_view.contains(&page);
-        document.page_texts.insert(page, text, in_view);
+        document.page_texts.insert(page, text, links, in_view);
         document.page_reader.arrived(page);
         #[cfg(feature = "bench")]
         if let Some(bench) = &mut self.bench {
@@ -285,6 +314,8 @@ impl App {
         self.selection_changed |= is_awaited || is_in_view && is_selected;
         // The list no longer says what is missing.
         self.wanted_texts.retain(|&p| p != page);
+        self.update_hover();
+        self.follow_click();
     }
 
     /// Copies the selected text; the clipboard gets it as soon as it has been read.
@@ -293,17 +324,28 @@ impl App {
             return;
         };
         // Whoever presses the keys again because nothing seems to happen must not start anew.
-        if self.copying.as_ref().is_some_and(|c| c.span == span) {
+        if self.copying.as_ref().is_some_and(|c| c.span == Some(span)) {
             return;
         }
         let pages = span.start.page..=span.end.page;
         let known = document.page_texts.in_range(pages.clone()).collect();
         let source = Arc::clone(&document.source);
         let id = self.copier.copy(source, span, known, self.outbox.clone());
+        self.copying(id, Some(span), pages.end() - pages.start() + 1);
+    }
+
+    /// Copies a text that is at hand.
+    pub(super) fn copy_text(&mut self, text: String) {
+        let id = self.copier.copy_text(text, self.outbox.clone());
+        self.copying(id, None, 1);
+    }
+
+    /// Notes that the copy of this number has begun, and tells the user if it takes long.
+    fn copying(&mut self, id: u64, span: Option<Span>, pages: u32) {
         let replaced = self.copying.replace(Copying {
             id,
             span,
-            pages: pages.end() - pages.start() + 1,
+            pages,
             is_announced: false,
         });
         if replaced.is_some_and(|c| c.is_announced) {
@@ -352,7 +394,7 @@ impl App {
     }
 
     /// Shows a short message for a while.
-    fn notify(&mut self, text: &str) {
+    pub(super) fn notify(&mut self, text: &str) {
         self.show_notice(text, Some(NOTICE));
     }
 

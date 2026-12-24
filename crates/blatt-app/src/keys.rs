@@ -66,6 +66,10 @@ pub enum Command {
     /// Leave what is going on: a copy, the selection or the search.
     Leave,
     ToggleSidebar,
+    /// Return to where the last jump began.
+    Back,
+    /// Undo going back.
+    Forward,
     Copy,
     SelectAll,
     ZoomIn,
@@ -91,10 +95,15 @@ impl Command {
     pub fn from_key(text: &str, modifiers: Modifiers) -> Option<Self> {
         let key = single_char(text)?;
         let Modifiers { ctrl, shift, alt } = modifiers;
-        if alt {
-            return None;
-        }
         let is = |k: Key| key == char::from(k);
+        if alt {
+            return match key {
+                _ if ctrl || shift => None,
+                _ if is(Key::LeftArrow) => Some(Self::Back),
+                _ if is(Key::RightArrow) => Some(Self::Forward),
+                _ => None,
+            };
+        }
         if ctrl {
             return Some(match key.to_ascii_lowercase() {
                 'o' => Self::Open,
@@ -216,6 +225,20 @@ mod tests {
         assert_eq!(ctrl('c'), Some(Command::Copy));
         assert_eq!(ctrl('a'), Some(Command::SelectAll));
         assert_eq!((plain('o'), plain('c'), plain('a')), (None, None, None));
+    }
+
+    #[test]
+    fn alt_and_the_arrows_go_back_and_forward() {
+        const ALT: Modifiers = Modifiers {
+            ctrl: false,
+            shift: false,
+            alt: true,
+        };
+        let key = |key: Key, modifiers| Command::from_key(&char::from(key).to_string(), modifiers);
+        assert_eq!(key(Key::LeftArrow, ALT), Some(Command::Back));
+        assert_eq!(key(Key::RightArrow, ALT), Some(Command::Forward));
+        assert_eq!(key(Key::UpArrow, ALT), None);
+        assert_eq!(key(Key::LeftArrow, Modifiers { ctrl: true, ..ALT }), None);
     }
 
     #[test]

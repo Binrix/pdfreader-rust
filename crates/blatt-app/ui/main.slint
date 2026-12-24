@@ -1,11 +1,11 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
-import { DocumentView, Area, MarkSet } from "document-view.slint";
-import { StartView, Banner, DropHint, Notice, AboutDialog } from "panels.slint";
+import { DocumentView, Area, MarkSet, PointedAt } from "document-view.slint";
+import { StartView, Banner, DropHint, LinkTarget, Notice, AboutDialog } from "panels.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Area, MarkSet, OutlineRow, SidebarTab, Theme, ThumbCell }
+export { Action, Area, MarkSet, OutlineRow, PointedAt, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -36,6 +36,11 @@ export component MainWindow inherits Window {
     in property <bool> has-selection <=> view.has-selection;
     in property <int> text-version <=> view.text-version;
     in property <string> notice;
+    // Where the link under the mouse leads; empty if there is nothing to tell.
+    in property <string> link-target <=> link-target.text;
+    // Shows it on the right, because the mouse is where it would be otherwise.
+    in property <bool> link-target-right;
+    in property <bool> has-link-address <=> view.has-link-address;
 
     // Counted from 1.
     in property <int> page;
@@ -82,6 +87,13 @@ export component MainWindow inherits Window {
     // Its position in the window.
     out property <float> view-x: view.absolute-position.x / 1phx;
     out property <float> view-y: view.absolute-position.y / 1phx;
+    // The label with the target of a link, as x, y, width and height.
+    out property <Area> link-target-area: {
+        x: link-target.absolute-position.x / 1phx,
+        y: link-target.absolute-position.y / 1phx,
+        width: link-target.width / 1phx,
+        height: link-target.height / 1phx,
+    };
 
     callback run(action: Action);
     callback quit;
@@ -104,7 +116,11 @@ export component MainWindow inherits Window {
     callback press <=> view.press;
     callback drag <=> view.drag;
     callback release <=> view.release;
-    pure callback text-at <=> view.text-at;
+    callback cancel-press <=> view.cancel-press;
+    callback hover <=> view.hover;
+    callback leave-view <=> view.leave-view;
+    pure callback pointed-at <=> view.pointed-at;
+    callback copy-link-address <=> view.copy-link-address;
     // Returns whether the key meant something.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
@@ -215,6 +231,11 @@ export component MainWindow inherits Window {
                         page-count: root.page-count;
                         copy => { root.run(Action.copy); }
                         select-all => { root.run(Action.select-all); }
+                    }
+                    link-target := LinkTarget {
+                        widest: parent.width - 16px;
+                        x: root.link-target-right ? parent.width - self.width - 16px : 0px;
+                        y: parent.height - self.height - (root.share-x < 1 ? 16px : 0px);
                     }
                     if root.notice != "": Notice { text: root.notice; }
                     if !root.has-document: StartView {

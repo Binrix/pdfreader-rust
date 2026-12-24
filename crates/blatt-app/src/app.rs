@@ -7,6 +7,7 @@ mod connect;
 #[cfg(feature = "pixel-check")]
 mod expected;
 mod find;
+mod links;
 mod lists;
 mod motion;
 mod select;
@@ -21,6 +22,7 @@ use blatt_render::Priority;
 use blatt_view::{Config, Point, Rect};
 use slint::{ComponentHandle, Timer, VecModel};
 
+use crate::address::Opener;
 use crate::backlog::{Backlog, PIXELS_PER_FRAME};
 use crate::copy::Copier;
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
@@ -69,6 +71,8 @@ pub struct App {
     selection_changed: bool,
     copier: Copier,
     copying: Option<select::Copying>,
+    links: links::Links,
+    opener: Opener,
     /// Removes the notice.
     notice: Timer,
     /// Whether results have arrived that the window does not show yet.
@@ -254,8 +258,12 @@ impl App {
                     generation,
                     page,
                     text,
-                } => self.text_arrived(generation, page, text),
+                    links,
+                } => self.text_arrived(generation, page, text, links),
                 Message::Copied { copy, result } => self.copied(copy, result),
+                Message::NotOpened { reason } => {
+                    self.notify(&format!("The link could not be opened: {reason}"));
+                }
                 Message::Opened(_) | Message::Failed { .. } => {}
             }
         }
@@ -326,6 +334,7 @@ impl App {
         self.search_from = None;
         self.navigation_asked = false;
         self.forget_selection();
+        self.forget_links(&ui);
         if let Some(old) = self.document.replace(document) {
             free(old);
         }
