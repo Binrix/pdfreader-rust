@@ -3,7 +3,7 @@ import { BottomLine, Centered, IconButton, Panel, TextButton, PageField } from "
 import { RecentFile } from "start-view.slint";
 
 // What a button or menu entry asks the application to do; keys.rs turns it into a command.
-export enum Action { open, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page }
+export enum Action { open, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page, toggle-pairs, toggle-cover, toggle-paged }
 
 export component Toolbar inherits Panel {
     in property <string> document-name;
@@ -16,6 +16,10 @@ export component Toolbar inherits Panel {
     in property <int> zoom-percent;
     in property <bool> fits-width;
     in property <bool> fits-page;
+    // Entries of the menu change these themselves; what counts is what the application makes of it.
+    in-out property <bool> two-pages;
+    in-out property <bool> cover-page;
+    in-out property <bool> page-by-page;
     in property <bool> sidebar-open;
     in property <bool> find-open;
     in property <bool> has-selection;
@@ -99,6 +103,28 @@ export component Toolbar inherits Panel {
                         title: @tr("Fit page");
                         enabled: root.has-document;
                         activated => { root.run(Action.fit-page); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Two pages");
+                        enabled: root.has-document;
+                        checkable: true;
+                        checked <=> root.two-pages;
+                        activated => { root.run(Action.toggle-pairs); }
+                    }
+                    MenuItem {
+                        title: @tr("Cover page on its own");
+                        enabled: root.has-document && root.two-pages;
+                        checkable: true;
+                        checked <=> root.cover-page;
+                        activated => { root.run(Action.toggle-cover); }
+                    }
+                    MenuItem {
+                        title: @tr("Page by page");
+                        enabled: root.has-document;
+                        checkable: true;
+                        checked <=> root.page-by-page;
+                        activated => { root.run(Action.toggle-paged); }
                     }
                     MenuSeparator { }
                     // The licence of Slint asks for this entry; see docs/lizenz-slint.md.
@@ -217,6 +243,17 @@ export component Toolbar inherits Panel {
                 checkable: true;
                 checked: root.has-document && root.fits-page;
                 clicked => { root.run(Action.fit-page); }
+            }
+        }
+        Centered {
+            IconButton {
+                label: @tr("Two pages");
+                shortcut: "Ctrl+3";
+                icon: "M3 5h8v14H3zM13 5h8v14h-8z";
+                enabled: root.has-document;
+                checkable: true;
+                checked: root.has-document && root.two-pages;
+                clicked => { root.run(Action.toggle-pairs); }
             }
         }
         Centered {

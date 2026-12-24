@@ -3,6 +3,7 @@
 //! Nothing here waits. Files are read, opened and rendered by the threads in
 //! [`document`](crate::document); their results arrive through an inbox.
 
+mod arrange;
 mod connect;
 #[cfg(feature = "pixel-check")]
 mod expected;
@@ -30,6 +31,7 @@ use crate::copy::Copier;
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
 use crate::highlights::Highlights;
 use crate::open_dialog::{self, OpenDialog};
+use crate::page_turns::PageTurns;
 #[cfg(feature = "bench")]
 use crate::pixels::Viewer;
 use crate::scroll::Scroller;
@@ -57,6 +59,9 @@ pub struct App {
     view: View,
     scroller: Scroller,
     wheel_zoom: WheelZoom,
+    page_turns: PageTurns,
+    /// Where the pages were last arranged anew, until the view moves.
+    arranged: Option<arrange::Arranged>,
     tiles: TileList,
     pages: Rc<VecModel<Area>>,
     highlights: Highlights,
@@ -145,12 +150,18 @@ fn free<T: Send + 'static>(value: T) {
 
 /// Describes a document view of the given size in device pixels.
 pub fn view(width: f64, height: f64, scale: f32) -> View {
-    let gap = f64::from(Config::default().page_gap * scale).round();
+    let Config {
+        page_gap,
+        spine_gap,
+        ..
+    } = Config::default();
+    let pixels = |logical: f32| f64::from(logical * scale).round();
     View {
         width,
         height,
         scale,
-        gap,
+        gap: pixels(page_gap),
+        spine: pixels(spine_gap),
     }
 }
 
@@ -167,6 +178,7 @@ impl App {
         let expected = ExpectedView {
             view: self.view,
             zoom: self.zoom,
+            arrangement: self.settings.arrangement,
         };
         let spots = self.recent.history().spots();
         document::open(path, self.latest, expected, spots, self.outbox.clone());
@@ -349,6 +361,7 @@ impl App {
         ui.set_has_document(true);
         ui.set_loading("".into());
         self.scroller = Scroller::default();
+        self.arranged = None;
         self.tiles.clear();
         self.backlog.clear();
         self.sidebar.clear();

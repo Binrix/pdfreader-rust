@@ -2,21 +2,21 @@
 
 use std::collections::VecDeque;
 
-use blatt_view::PagePoint;
+use crate::spot::Spot;
 
 /// Most places to remember in each direction.
 const LIMIT: usize = 100;
 
-/// Where the user has been. Each place is what was in the top left corner of the view.
+/// Where the user has been.
 #[derive(Debug, Clone, Default)]
 pub struct Trail {
-    behind: VecDeque<PagePoint>,
-    ahead: Vec<PagePoint>,
+    behind: VecDeque<Spot>,
+    ahead: Vec<Spot>,
 }
 
 impl Trail {
     /// Notes a jump that leaves `here`. From now on there is nothing to go forward to.
-    pub fn leave(&mut self, here: PagePoint) {
+    pub fn leave(&mut self, here: Spot) {
         self.ahead.clear();
         if self.behind.len() == LIMIT {
             self.behind.pop_front();
@@ -25,14 +25,14 @@ impl Trail {
     }
 
     /// Returns the place before the last jump. `here` is where to come back to.
-    pub fn back(&mut self, here: PagePoint) -> Option<PagePoint> {
+    pub fn back(&mut self, here: Spot) -> Option<Spot> {
         let to = self.behind.pop_back()?;
         self.ahead.push(here);
         Some(to)
     }
 
     /// Returns the place that the last [`back`](Self::back) has left.
-    pub fn forward(&mut self, here: PagePoint) -> Option<PagePoint> {
+    pub fn forward(&mut self, here: Spot) -> Option<Spot> {
         let to = self.ahead.pop()?;
         self.behind.push_back(here);
         Some(to)
@@ -43,12 +43,8 @@ impl Trail {
 mod tests {
     use super::*;
 
-    fn on(page: u32) -> PagePoint {
-        PagePoint {
-            page,
-            x: 0.0,
-            y: 7.0,
-        }
+    fn on(page: u32) -> Spot {
+        Spot { page, corner: None }
     }
 
     #[test]

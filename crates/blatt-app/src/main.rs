@@ -35,6 +35,7 @@ mod near_pages;
 mod open_dialog;
 mod outline;
 mod page_texts;
+mod page_turns;
 mod pixels;
 mod recent;
 mod requests;
@@ -95,6 +96,7 @@ fn main() -> ExitCode {
         let expected = ExpectedView {
             view: app::view(width, height, settings.device_scale),
             zoom: settings.zoom,
+            arrangement: settings.arrangement,
         };
         document::open(path.clone(), 0, expected, history.spots(), outbox.clone());
     }

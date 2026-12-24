@@ -83,6 +83,12 @@ pub enum Command {
     ActualSize,
     FitWidth,
     FitPage,
+    /// Show two pages side by side, or one again.
+    TogglePairs,
+    /// Give the first page a row of its own, or a partner again.
+    ToggleCover,
+    /// Turn pages instead of scrolling from one to the next, or scroll again.
+    TogglePaged,
     LineUp,
     LineDown,
     LineLeft,
@@ -124,6 +130,8 @@ impl Command {
                 '0' => Self::ActualSize,
                 '1' => Self::FitPage,
                 '2' => Self::FitWidth,
+                '3' => Self::TogglePairs,
+                '4' => Self::TogglePaged,
                 _ if is(Key::Home) => Self::Start,
                 _ if is(Key::End) => Self::End,
                 _ => return None,
@@ -160,6 +168,9 @@ impl From<Action> for Command {
             Action::ActualSize => Self::ActualSize,
             Action::FitWidth => Self::FitWidth,
             Action::FitPage => Self::FitPage,
+            Action::TogglePairs => Self::TogglePairs,
+            Action::ToggleCover => Self::ToggleCover,
+            Action::TogglePaged => Self::TogglePaged,
         }
     }
 }
@@ -197,6 +208,13 @@ mod tests {
         assert_eq!(ctrl('='), Some(Command::ZoomIn));
         assert_eq!(ctrl('-'), Some(Command::ZoomOut));
         assert_eq!(ctrl('0'), Some(Command::ActualSize));
+    }
+
+    #[test]
+    fn the_arrangement_has_the_keys_next_to_those_of_the_zoom() {
+        assert_eq!(ctrl('3'), Some(Command::TogglePairs));
+        assert_eq!(ctrl('4'), Some(Command::TogglePaged));
+        assert_eq!((plain('3'), ctrl('5')), (None, None));
     }
 
     #[test]

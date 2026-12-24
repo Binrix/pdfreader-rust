@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use blatt_view::{Layout, PagePoint, Point, Rect};
+use blatt_view::{Layout, PagePoint, Point, Rect, Row};
 
 use crate::spot::Spot;
 
@@ -39,6 +39,9 @@ impl Scroller {
 
     /// Scrolls by a distance, continuing from the target of a movement under way.
     ///
+    /// In a paged arrangement this ends at the ends of the row in view; to go on, see
+    /// [`turn_to`](Self::turn_to).
+    ///
     /// With `smooth`, [`advance`](Self::advance) moves the viewport there;
     /// otherwise the new viewport is returned right away.
     pub fn scroll_by(
@@ -51,7 +54,8 @@ impl Scroller {
     ) -> Option<Rect> {
         let from = self.target.unwrap_or(Point::new(viewport.x, viewport.y));
         let to = Point::new(from.x + dx, from.y + dy);
-        self.scroll_to(layout, viewport, to, smooth)
+        let page = layout.row_in(viewport).map_or(0, |row| row.pages.start);
+        self.scroll_on(layout, viewport, page, to, smooth)
     }
 
     /// Scrolls to a position; see [`scroll_by`](Self::scroll_by) for `smooth`.
@@ -62,12 +66,30 @@ impl Scroller {
         to: Point,
         smooth: bool,
     ) -> Option<Rect> {
+        let there = Rect {
+            y: to.y,
+            ..viewport
+        };
+        let page = layout.row_in(there).map_or(0, |row| row.pages.start);
+        self.scroll_on(layout, viewport, page, to, smooth)
+    }
+
+    /// Scrolls to a position, but not out of the [`room`](Layout::room) of `page`.
+    fn scroll_on(
+        &mut self,
+        layout: &Layout,
+        viewport: Rect,
+        page: u32,
+        to: Point,
+        smooth: bool,
+    ) -> Option<Rect> {
         self.pinned = None;
-        let goal = layout.clamp_viewport(Rect {
+        let moved = Rect {
             x: to.x,
             y: to.y,
             ..viewport
-        });
+        };
+        let goal = layout.clamp_to(moved, page);
         if (goal.x, goal.y) == (viewport.x, viewport.y) {
             self.target = None;
             return None;
@@ -83,6 +105,46 @@ impl Scroller {
         None
     }
 
+    /// Returns whether there is nothing left to scroll in a direction: down if `dy` is
+    /// positive, up otherwise. A movement under way counts as done.
+    ///
+    /// In a paged arrangement, that means the end of the row in view.
+    pub fn is_at_end(&self, layout: &Layout, viewport: Rect, dy: f64) -> bool {
+        let y = self.target.map_or(viewport.y, |target| target.y);
+        let page = layout.row_in(viewport).map_or(0, |row| row.pages.start);
+        let room = layout.room(page);
+        if dy > 0.0 {
+            // Half a pixel is lost to rounding if the view has no whole height.
+            y + viewport.height + 1.0 > room.bottom()
+        } else {
+            y <= room.y
+        }
+    }
+
+    /// Goes to the row of `page` as if it had been reached by scrolling: to its start, or to
+    /// its end if the way there leads `up`.
+    pub fn turn_to(
+        &mut self,
+        layout: &Layout,
+        viewport: Rect,
+        page: u32,
+        up: bool,
+    ) -> Option<Rect> {
+        let y = if up { f64::MAX / 2.0 } else { f64::MIN / 2.0 };
+        self.scroll_on(layout, viewport, page, Point::new(viewport.x, y), false)
+    }
+
+    /// Scrolls to a position on the row of `page`, or as close to it as that goes.
+    pub fn scroll_in(
+        &mut self,
+        layout: &Layout,
+        viewport: Rect,
+        page: u32,
+        to: Point,
+    ) -> Option<Rect> {
+        self.scroll_on(layout, viewport, page, to, false)
+    }
+
     /// Jumps to the top of a page.
     pub fn go_to_page(&mut self, layout: &Layout, viewport: Rect, page: u32) -> Option<Rect> {
         self.go_to_place(layout, viewport, page, None)
@@ -91,7 +153,7 @@ impl Scroller {
     /// Jumps to a point on a page, given in points from its top left corner.
     ///
     /// Without a point, or if the page fits into the width of the view, the
-    /// page is placed as by [`go_to_page`](Self::go_to_page).
+    /// page is placed as by [`page_origin`].
     pub fn go_to_place(
         &mut self,
         layout: &Layout,
@@ -113,7 +175,7 @@ impl Scroller {
             },
             origin.y + down,
         );
-        let moved = self.scroll_to(layout, viewport, to, false);
+        let moved = self.scroll_on(layout, viewport, page, to, false);
         self.pinned = Some(PagePoint {
             page,
             x,
@@ -157,7 +219,7 @@ impl Scroller {
                 ((start.x + end.x - viewport.width) / 2.0).min(start.x - viewport.width * EDGE)
             }
         };
-        let moved = self.scroll_to(layout, viewport, Point::new(x, y), false);
+        let moved = self.scroll_on(layout, viewport, page, Point::new(x, y), false);
         self.pinned = Some(PagePoint {
             page,
             x: area.x,
@@ -169,19 +231,39 @@ impl Scroller {
     /// Goes to where somebody has stopped reading.
     pub fn resume(&mut self, layout: &Layout, viewport: Rect, spot: Spot) -> Option<Rect> {
         let goal = spot.viewport(layout, viewport)?;
+        self.arrive(layout, viewport, goal, spot.page)
+    }
+
+    /// Goes back to where a jump began.
+    pub fn go_back_to(&mut self, layout: &Layout, viewport: Rect, spot: Spot) -> Option<Rect> {
+        let goal = spot.same_viewport(layout, viewport)?;
+        self.arrive(layout, viewport, goal, spot.page)
+    }
+
+    /// Goes to the viewport `goal` and makes `page` the current one there.
+    fn arrive(&mut self, layout: &Layout, viewport: Rect, goal: Rect, page: u32) -> Option<Rect> {
         self.target = None;
         self.pinned = None;
         // Another window can show more or less of the pages below, or the user had jumped there.
-        if self.current_page(layout, goal) != Some(spot.page) {
-            let slot = layout.page(spot.page)?;
+        if self.current_page(layout, goal) != Some(page) {
+            let slot = layout.page(page)?;
             let place = goal.y + goal.height * ABOVE_MATCH - slot.rect.y;
             self.pinned = Some(PagePoint {
-                page: spot.page,
+                page,
                 x: 0.0,
                 y: (place / slot.scale_y).max(0.0),
             });
         }
         (goal != viewport).then_some(goal)
+    }
+
+    /// Brings the place last jumped to, if there is one, into another arrangement of the pages.
+    ///
+    /// `goal` is the viewport that shows `spot` in it.
+    pub fn rearrange(&mut self, layout: &Layout, goal: Rect, spot: Spot) {
+        let pinned = self.pinned;
+        self.arrive(layout, goal, goal, spot.page);
+        self.pinned = pinned.or(self.pinned);
     }
 
     /// Returns where the user is, to [`resume`](Self::resume) there later.
@@ -224,16 +306,20 @@ impl Scroller {
     /// the document scrolls past, so the first and the last page are reached
     /// even when several pages fit into the view. A page jumped to counts
     /// until the next scroll, wherever the end of the document stopped it.
+    /// Of a pair, it is the left page, unless a larger part of the right one is in view.
     pub fn current_page(&self, layout: &Layout, viewport: Rect) -> Option<u32> {
         let pages = layout.pages();
         let last = pages.len().checked_sub(1)?;
         if let Some(place) = self.pinned.filter(|p| p.page as usize <= last) {
             return Some(place.page);
         }
-        let probe = probe(layout, viewport);
-        // The gap above a page belongs to it: that is where a jump ends up.
-        let index = pages.partition_point(|p| p.rect.bottom() <= probe);
-        Some(index.min(last) as u32)
+        let row = if layout.arrangement().paged {
+            layout.row_in(viewport)
+        } else {
+            // The gap above a page belongs to it: that is where a jump ends up.
+            layout.row_below(probe(layout, viewport))
+        };
+        Some(best_visible(layout, viewport, &row?))
     }
 
     /// Returns the place in the document the user is at, on the current page.
@@ -251,8 +337,33 @@ impl Scroller {
     }
 }
 
+/// Returns the page of a row that is best to see, the left one if they are equal.
+fn best_visible(layout: &Layout, viewport: Rect, row: &Row) -> u32 {
+    /// Less than a difference anybody could see.
+    const NOISE: f64 = 1e-6;
+    let share = |page: u32| {
+        let area = layout.page(page).map(|slot| slot.rect)?;
+        // How much of its height is in view depends on the other page of a different size.
+        Some(area.intersection(&viewport)?.width / area.width)
+    };
+    let shares = |page| share(page).unwrap_or(0.0);
+    let (first, last) = (row.pages.start, row.pages.end - 1);
+    if first != last && shares(last) > shares(first) + NOISE {
+        last
+    } else {
+        first
+    }
+}
+
 /// Returns the height in the document that decides where the user is.
 fn probe(layout: &Layout, viewport: Rect) -> f64 {
+    if layout.arrangement().paged {
+        let page = layout.row_in(viewport).map_or(0, |row| row.pages.start);
+        let room = layout.room(page);
+        let progress = fraction(viewport.y - room.y, room.height - viewport.height);
+        // Whoever turns to a page sees what it begins with, not only what went on before.
+        return viewport.y + viewport.height * (ABOVE_MATCH + (1.0 - ABOVE_MATCH) * progress);
+    }
     let progress = fraction(viewport.y, layout.height() - viewport.height);
     viewport.y + viewport.height * progress
 }
@@ -262,25 +373,46 @@ pub fn eased(elapsed: Duration) -> f64 {
     1.0 - (-elapsed.as_secs_f64() / EASING).exp()
 }
 
-/// Returns the viewport origin that shows the top of `page`, centered if it fits.
+/// Returns the viewport origin that shows the top of `page`.
+///
+/// A page or pair that fits into the view is centered. Of a pair that does not, the page itself
+/// is in view and as much of the other one as there is room for.
 pub fn page_origin(layout: &Layout, viewport: Rect, page: u32) -> Option<Point> {
     let rect = layout.page(page)?.rect;
-    // The layout leaves the same gap above the first page as between pages.
-    let gap = layout.pages().first().map_or(0.0, |p| p.rect.y);
-    let x = if rect.width + 2.0 * gap > viewport.width {
+    let row = layout.row_of(page)?.rect;
+    let (gap, spine) = (layout.spacing().gap, layout.spacing().spine);
+    let fits = |width: f64| width + 2.0 * gap <= viewport.width;
+    let is_right = rect.x > row.x;
+    let x = if fits(row.width) {
+        row.center().x - viewport.width / 2.0
+    } else if !is_right {
         rect.x - gap
+    } else if fits(rect.width) {
+        row.right() + gap - viewport.width
     } else {
-        rect.center().x - viewport.width / 2.0
+        rect.x - spine
     };
     Some(Point::new(x, rect.y - gap))
 }
 
-/// Returns `true` if `page` including the gap around it fits into the viewport's height.
-pub fn page_fits(layout: &Layout, viewport: Rect, page: u32) -> bool {
-    let gap = layout.pages().first().map_or(0.0, |p| p.rect.y);
+/// Returns `viewport` if it reaches down to `page`, or else one that does.
+pub fn with_page(layout: &Layout, viewport: Rect, page: u32) -> Rect {
+    let Some(slot) = layout.page(page) else {
+        return viewport;
+    };
+    if slot.rect.y - layout.spacing().gap <= viewport.bottom() {
+        return viewport;
+    }
+    let y = slot.rect.y - viewport.height * ABOVE_MATCH;
+    layout.clamp_to(Rect { y, ..viewport }, page)
+}
+
+/// Returns `true` if the row of `page` including the gap around it fits into the viewport's
+/// height.
+pub fn row_fits(layout: &Layout, viewport: Rect, page: u32) -> bool {
     layout
-        .page(page)
-        .is_some_and(|p| p.rect.height + 2.0 * gap <= viewport.height)
+        .row_of(page)
+        .is_some_and(|row| row.rect.height + 2.0 * layout.spacing().gap <= viewport.height)
 }
 
 /// One scroll bar: where the visible part starts and how large it is, both 0 to 1.
@@ -322,6 +454,7 @@ fn fraction(value: f64, max: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use blatt_render::Size;
+    use blatt_view::{Arrangement, Spacing};
 
     use super::*;
 
@@ -517,10 +650,10 @@ mod tests {
     }
 
     #[test]
-    fn page_fits_counts_the_gap() {
+    fn row_fits_counts_the_gap() {
         let l = layout(2);
-        assert!(page_fits(&l, Rect::new(0.0, 0.0, 200.0, 220.0), 0));
-        assert!(!page_fits(&l, Rect::new(0.0, 0.0, 200.0, 219.0), 0));
+        assert!(row_fits(&l, Rect::new(0.0, 0.0, 200.0, 220.0), 0));
+        assert!(!row_fits(&l, Rect::new(0.0, 0.0, 200.0, 219.0), 0));
     }
 
     #[test]
@@ -557,6 +690,141 @@ mod tests {
             assert_eq!(moved, Some(there));
             assert_eq!(after.current_page(&layout, there), Some(page));
             assert_eq!(after.resume(&layout, there, spot), None);
+        }
+    }
+
+    const PAIRS: Arrangement = Arrangement {
+        pairs: true,
+        cover: false,
+        paged: false,
+    };
+
+    /// Pairs of pages at y = 10, 220, 430, ..., each page 100 wide and 4 apart.
+    fn pairs(pages: usize, scale: f32) -> Layout {
+        let spacing = Spacing {
+            gap: 10.0,
+            spine: 4.0,
+            view_height: 0.0,
+        };
+        Layout::arranged(&vec![PAGE; pages], scale, PAIRS, spacing)
+    }
+
+    /// The same pages one by one, in a view of 150 pixels, or of 300, into which they fit.
+    fn paged(pages: usize, view_height: f64) -> Layout {
+        let spacing = Spacing {
+            gap: 10.0,
+            spine: 4.0,
+            view_height,
+        };
+        let arrangement = Arrangement {
+            paged: true,
+            ..Arrangement::default()
+        };
+        Layout::arranged(&vec![PAGE; pages], 1.0, arrangement, spacing)
+    }
+
+    #[test]
+    fn the_left_page_of_a_pair_is_the_current_one_if_both_are_in_view() {
+        let l = pairs(8, 1.0);
+        let s = Scroller::default();
+        let end = l.height() - 150.0;
+        let mut seen: Vec<u32> = (0..=end as u32)
+            .filter_map(|y| s.current_page(&l, Rect::new(-20.0, f64::from(y), 300.0, 150.0)))
+            .collect();
+        seen.dedup();
+        assert_eq!(seen, [0, 2, 4, 6]);
+    }
+
+    #[test]
+    fn the_page_in_view_is_the_current_one_if_a_pair_is_too_wide() {
+        let l = pairs(8, 5.0);
+        let s = Scroller::default();
+        let at = |x| s.current_page(&l, Rect::new(x, 1300.0, 300.0, 150.0));
+        assert_eq!(at(0.0), Some(2));
+        // The gap between them is in the middle of the view.
+        assert_eq!(at(512.0 - 150.0), Some(2));
+        assert_eq!(at(512.0 - 140.0), Some(3));
+        assert_eq!(at(700.0), Some(3));
+    }
+
+    #[test]
+    fn a_jump_to_the_right_page_shows_it() {
+        // The pair is 208 pixels wide and does not fit, a page of 100 does.
+        let l = pairs(8, 1.0);
+        let mut s = Scroller::default();
+        let view = Rect::new(0.0, 0.0, 150.0, 150.0);
+        for page in [3, 2, 7] {
+            let v = s.go_to_page(&l, view, page).unwrap();
+            let area = l.page(page).unwrap().rect;
+            assert!(v.x <= area.x && v.right() >= area.right(), "{page}: {v:?}");
+            assert_eq!(s.current_page(&l, v), Some(page));
+            assert_eq!(Scroller::default().current_page(&l, v), Some(page));
+        }
+        // Neither fits: the place itself has to be in view.
+        let l = pairs(8, 5.0);
+        for x in [0.0, 30.0, 60.0] {
+            let v = s.go_to_place(&l, view, 3, Some((x, 50.0))).unwrap();
+            let at = l.from_page(PagePoint {
+                page: 3,
+                x: f64::from(x),
+                y: 50.0,
+            });
+            let at = at.unwrap();
+            assert!(v.x <= at.x && at.x < v.right() && v.y <= at.y && at.y < v.bottom());
+        }
+    }
+
+    #[test]
+    fn a_match_on_the_right_page_is_brought_in() {
+        let l = pairs(8, 5.0);
+        let mut s = Scroller::default();
+        let view = Rect::new(0.0, 0.0, 200.0, 150.0);
+        let v = s.reveal(&l, view, 5, Rect::new(70.0, 100.0, 10.0, 4.0));
+        let v = v.unwrap();
+        let left = l.page(5).unwrap().rect.x + 350.0;
+        assert!(v.x <= left && v.right() >= left + 50.0);
+        assert_eq!(s.current_page(&l, v), Some(5));
+    }
+
+    #[test]
+    fn a_paged_view_scrolls_to_the_ends_of_its_row_only() {
+        let l = paged(5, 150.0);
+        let mut s = Scroller::default();
+        let first = l.clamp_to(at(0.0), 2);
+        assert!(s.is_at_end(&l, first, -1.0) && !s.is_at_end(&l, first, 1.0));
+        let last = s.scroll_by(&l, first, 0.0, 1e9, false).unwrap();
+        assert_eq!(last.bottom(), l.room(2).bottom());
+        assert!(s.is_at_end(&l, last, 1.0) && !s.is_at_end(&l, last, -1.0));
+        assert_eq!(s.current_page(&l, last), Some(2));
+        // The end counts as reached while the view is on its way there.
+        s.scroll_by(&l, first, 0.0, 1e9, true);
+        assert!(s.is_at_end(&l, first, 1.0));
+
+        let next = s.turn_to(&l, last, 3, false).unwrap();
+        assert_eq!(next.y, l.room(3).y);
+        let back = s.turn_to(&l, next, 2, true).unwrap();
+        assert_eq!(back, last);
+    }
+
+    #[test]
+    fn jumps_reach_every_page_of_a_paged_view() {
+        for height in [150.0, 300.0] {
+            let l = paged(5, height);
+            let view = Rect {
+                height,
+                ..at(l.room(4).y)
+            };
+            let mut s = Scroller::default();
+            for page in 0..4 {
+                let v = s.go_to_page(&l, view, page).unwrap();
+                assert_eq!(v.y, l.room(page).y);
+                assert_eq!(l.row_in(v).unwrap().pages, page..page + 1);
+                // Right at the start of the page, where the view would reach above it.
+                let area = Rect::new(0.0, 5.0, 10.0, 10.0);
+                let v = s.reveal(&l, view, page, area).unwrap();
+                assert_eq!(l.row_in(v).unwrap().pages, page..page + 1);
+                assert_eq!(s.current_page(&l, v), Some(page));
+            }
         }
     }
 }

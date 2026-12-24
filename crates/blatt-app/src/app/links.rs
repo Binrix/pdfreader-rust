@@ -8,6 +8,7 @@ use super::App;
 use crate::address::{self, Address};
 use crate::links::{Goal, PageLinks};
 use crate::outline::Place;
+use crate::spot::Spot;
 use crate::trail::Trail;
 use crate::{MainWindow, PointedAt};
 
@@ -44,9 +45,17 @@ struct Click {
 
 /// What a click on a link has changed.
 struct Jumped {
-    from: Rect,
+    from: Spot,
     to: Rect,
     trail: Trail,
+}
+
+impl Links {
+    /// Forgets what depends on where the pages are, because they have been arranged anew.
+    pub(super) fn forget_positions(&mut self) {
+        self.click = None;
+        self.jumped = None;
+    }
 }
 
 impl App {
@@ -186,12 +195,10 @@ impl App {
         match goal {
             Goal::Place(place) => {
                 let trail = self.links.trail.clone();
-                let view = |app: &Self| app.document.as_ref().map(|d| d.viewer.viewport());
-                let from = view(self);
+                let from = self.here();
                 self.jump_to(place, None);
-                self.links.jumped =
-                    from.zip(view(self))
-                        .map(|(from, to)| Jumped { from, to, trail });
+                let to = self.document.as_ref().map(|d| d.viewer.viewport());
+                self.links.jumped = from.zip(to).map(|(from, to)| Jumped { from, to, trail });
             }
             Goal::Address(address) => {
                 address::open(address, &self.opener, self.outbox.clone());
@@ -207,29 +214,26 @@ impl App {
     pub(super) fn settle_click(&mut self, is_repeated: bool) {
         self.links.click = None;
         let jumped = self.links.jumped.take().filter(|_| is_repeated);
-        if let (Some(jumped), Some(document)) = (jumped, &self.document) {
-            let (layout, viewport) = document.layout_and_viewport();
-            if viewport == jumped.to {
-                let back = Point::new(jumped.from.x, jumped.from.y);
-                let moved = self.scroller.scroll_to(layout, viewport, back, false);
-                self.links.trail = jumped.trail;
-                self.move_to(moved);
-            }
+        let view = self.document.as_ref().map(|d| d.viewer.viewport());
+        if let Some(jumped) = jumped.filter(|jumped| Some(jumped.to) == view) {
+            self.links.trail = jumped.trail;
+            self.go_back_to(jumped.from);
         }
     }
 
     /// Goes to a place and remembers the one it leaves; `entry` is the one of the outline that
     /// leads there.
     pub(super) fn jump_to(&mut self, place: Place, entry: Option<u32>) {
+        let here = self.here();
+        let fitted = self.fit_row(place.page);
         let Some(document) = &self.document else {
             return;
         };
         let (layout, viewport) = document.layout_and_viewport();
-        let here = layout.to_page(Point::new(viewport.x, viewport.y));
         let moved = self
             .scroller
             .go_to_place(layout, viewport, place.page, place.at);
-        if let Some(here) = here.filter(|_| moved.is_some()) {
+        if let Some(here) = here.filter(|_| fitted || moved.is_some()) {
             self.links.trail.leave(here);
         }
         self.sidebar.pin(entry);
@@ -252,17 +256,27 @@ impl App {
         self.travel(Trail::forward);
     }
 
-    fn travel(&mut self, step: fn(&mut Trail, PagePoint) -> Option<PagePoint>) {
+    fn travel(&mut self, step: fn(&mut Trail, Spot) -> Option<Spot>) {
+        let here = self.here();
+        if let Some(to) = here.and_then(|here| step(&mut self.links.trail, here)) {
+            self.go_back_to(to);
+        }
+    }
+
+    /// Returns where the user is.
+    pub(super) fn here(&self) -> Option<Spot> {
+        let (layout, viewport) = self.document.as_ref()?.layout_and_viewport();
+        self.scroller.spot(layout, viewport)
+    }
+
+    /// Goes to where the user has been before.
+    fn go_back_to(&mut self, spot: Spot) {
+        self.fit_row(spot.page);
         let Some(document) = &self.document else {
             return;
         };
         let (layout, viewport) = document.layout_and_viewport();
-        let here = layout.to_page(Point::new(viewport.x, viewport.y));
-        let to = here.and_then(|here| step(&mut self.links.trail, here));
-        let Some(to) = to.and_then(|to| layout.from_page(to)) else {
-            return;
-        };
-        let moved = self.scroller.scroll_to(layout, viewport, to, false);
+        let moved = self.scroller.go_back_to(layout, viewport, spot);
         self.search_from = None;
         self.move_to(moved);
     }

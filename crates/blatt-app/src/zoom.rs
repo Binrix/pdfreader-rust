@@ -4,8 +4,8 @@
 //! percent of the real size instead: at 100 % one inch on the page takes the
 //! 96 logical pixels every desktop assigns to an inch.
 
-use blatt_render::Size;
-use blatt_view::{MAX_ZOOM, MIN_ZOOM};
+use blatt_render::{Size, TileGrid};
+use blatt_view::{Arrangement, MAX_ZOOM, MIN_ZOOM};
 
 /// Zoom of the viewer core at which a page appears in its real size.
 pub const ACTUAL_SIZE: f32 = 96.0 / 72.0;
@@ -24,9 +24,9 @@ const STEPS: [u16; 21] = [
 pub enum ZoomMode {
     /// A fixed zoom in percent, always one of the steps.
     Percent(u16),
-    /// The current page fills the width of the view.
+    /// The current page, or the pair it belongs to, fills the width of the view.
     FitWidth,
-    /// The current page fits into the view as a whole.
+    /// The current page, or the pair it belongs to, fits into the view as a whole.
     FitPage,
 }
 
@@ -49,14 +49,60 @@ impl ZoomMode {
 
     /// Returns the zoom for the viewer core.
     ///
-    /// `page` is the page the fit modes refer to.
-    pub fn zoom(self, page: Size, view: View) -> f32 {
+    /// `row` holds the pages the fit modes refer to.
+    pub fn zoom(self, row: RowSize, view: View) -> f32 {
         match self {
             Self::Percent(p) => step_zoom(p),
-            Self::FitWidth => fit(page.width, view.width, view),
+            Self::FitWidth => row.fit_width(view),
             Self::FitPage => {
-                fit(page.width, view.width, view).min(fit(page.height, view.height, view))
+                let height = view.height - 2.0 * view.gap;
+                row.fit_width(view).min(fit(row.height, height, view))
             }
+        }
+    }
+}
+
+/// The size of a row of pages in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowSize {
+    left: Size,
+    /// In a pair, the other page; an empty place is as large as its neighbor.
+    right: Option<Size>,
+    height: f32,
+}
+
+impl RowSize {
+    /// Returns the size of the row that `page` is in, or `None` if there is no such page.
+    pub fn of(arrangement: Arrangement, sizes: &[Size], page: u32) -> Option<Self> {
+        sizes.get(page as usize)?;
+        let row = arrangement.row(page, sizes.len());
+        let (left, right) = match sizes.get(row.start as usize..row.end as usize)? {
+            [left, right] => (*left, Some(*right)),
+            [page] if arrangement.pairs && sizes.len() > 1 => (*page, Some(*page)),
+            [page] => (*page, None),
+            _ => return None,
+        };
+        Some(Self {
+            left,
+            right,
+            height: right.map_or(left.height, |right| right.height.max(left.height)),
+        })
+    }
+
+    fn fit_width(self, view: View) -> f32 {
+        let available = view.width - 2.0 * view.gap;
+        let Some(right) = self.right else {
+            return fit(self.left.width, available, view);
+        };
+        let available = available - view.spine;
+        let points = self.left.width + right.width;
+        let zoom = fit(points, available, view);
+        // Each page is rounded up to whole pixels, together at most one too many.
+        let width = |page| f64::from(TileGrid::new(page, zoom * view.scale).width_px);
+        if width(self.left) + width(right) > available {
+            fit(points, available - 1.0, view)
+        } else {
+            zoom
         }
     }
 }
@@ -70,12 +116,13 @@ pub struct View {
     pub scale: f32,
     /// Space around pages in device pixels, as in the viewer's layout.
     pub gap: f64,
+    /// Space between the pages of a pair in device pixels, as in the viewer's layout.
+    pub spine: f64,
 }
 
-/// Returns the core zoom at which `points` fill `pixels` minus the gap on both sides.
+/// Returns the core zoom at which `points` fill `pixels`.
 fn fit(points: f32, pixels: f64, view: View) -> f32 {
-    let available = pixels - 2.0 * view.gap;
-    let zoom = available / f64::from(points.max(1.0)) / f64::from(view.scale);
+    let zoom = pixels / f64::from(points.max(1.0)) / f64::from(view.scale);
     (zoom as f32).clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
@@ -134,7 +181,7 @@ impl WheelZoom {
 
 #[cfg(test)]
 mod tests {
-    use blatt_view::Layout;
+    use blatt_view::{Layout, Spacing};
 
     use super::*;
 
@@ -149,7 +196,12 @@ mod tests {
             height,
             scale,
             gap: f64::from(16.0 * scale).round(),
+            spine: f64::from(4.0 * scale).round(),
         }
+    }
+
+    fn one(page: Size) -> RowSize {
+        RowSize::of(Arrangement::default(), &[page], 0).unwrap()
     }
 
     fn step_from(percent: u16, count: i32) -> ZoomMode {
@@ -197,7 +249,7 @@ mod tests {
         assert_eq!(percent(ACTUAL_SIZE), 100);
         assert_eq!(percent(step_zoom(67)), 67);
         // A4 is 210 mm wide, which is 794 logical pixels at 96 per inch.
-        let width = A4.width * ZoomMode::Percent(100).zoom(A4, view(1.0, 1.0, 1.0));
+        let width = A4.width * ZoomMode::Percent(100).zoom(one(A4), view(1.0, 1.0, 1.0));
         assert_eq!(width.ceil(), 794.0);
     }
 
@@ -213,7 +265,7 @@ mod tests {
         for width in (300..3000).map(f64::from) {
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 let v = view(width, 900.0, scale);
-                let zoom = ZoomMode::FitWidth.zoom(A4, v);
+                let zoom = ZoomMode::FitWidth.zoom(one(A4), v);
                 let layout = Layout::new(&[A4], zoom * scale, v.gap);
                 assert_eq!(layout.width(), width, "{width} px at {scale}");
             }
@@ -223,7 +275,7 @@ mod tests {
     #[test]
     fn fitted_page_is_limited_by_the_tighter_side() {
         for v in [view(1250.0, 900.0, 1.25), view(500.0, 2000.0, 1.0)] {
-            let zoom = ZoomMode::FitPage.zoom(A4, v);
+            let zoom = ZoomMode::FitPage.zoom(one(A4), v);
             let layout = Layout::new(&[A4], zoom * v.scale, v.gap);
             assert!(layout.width() <= v.width && layout.height() <= v.height);
             assert!(layout.width() == v.width || layout.height() == v.height);
@@ -231,8 +283,53 @@ mod tests {
     }
 
     #[test]
+    fn a_fitted_pair_never_needs_a_scroll_bar() {
+        let wide = Size {
+            width: 841.89,
+            height: 595.276,
+        };
+        let pairs = Arrangement {
+            pairs: true,
+            ..Arrangement::default()
+        };
+        for sizes in [[A4, A4], [A4, wide], [wide, wide]] {
+            let row = RowSize::of(pairs, &sizes, 1).unwrap();
+            for width in (300..3000).map(f64::from) {
+                for scale in [1.0, 1.25, 1.5] {
+                    let v = view(width, 700.0, scale);
+                    let spacing = Spacing {
+                        gap: v.gap,
+                        spine: v.spine,
+                        view_height: 0.0,
+                    };
+                    let layout = |zoom: f32| Layout::arranged(&sizes, zoom * scale, pairs, spacing);
+                    let filled = layout(ZoomMode::FitWidth.zoom(row, v)).width();
+                    assert!((width - 2.0..=width).contains(&filled), "{width}: {filled}");
+                    let whole = layout(ZoomMode::FitPage.zoom(row, v));
+                    assert!(whole.width() <= width && whole.height() <= 700.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_without_a_partner_is_as_large_as_in_a_pair() {
+        let book = Arrangement {
+            pairs: true,
+            cover: true,
+            paged: false,
+        };
+        let sizes = [A4; 4];
+        let v = view(1000.0, 700.0, 1.25);
+        let zoom = |page| ZoomMode::FitWidth.zoom(RowSize::of(book, &sizes, page).unwrap(), v);
+        assert_eq!((zoom(0), zoom(3)), (zoom(1), zoom(1)));
+        assert_eq!(RowSize::of(book, &sizes, 4), None);
+        assert_eq!(RowSize::of(book, &sizes[..1], 0), Some(one(A4)));
+    }
+
+    #[test]
     fn fitting_into_no_space_stays_valid() {
-        let zoom = ZoomMode::FitPage.zoom(A4, view(0.0, 0.0, 1.0));
+        let zoom = ZoomMode::FitPage.zoom(one(A4), view(0.0, 0.0, 1.0));
         assert_eq!(zoom, MIN_ZOOM);
     }
 

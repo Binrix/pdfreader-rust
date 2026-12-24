@@ -36,20 +36,24 @@ impl App {
         };
         let (layout, viewport) = document.layout_and_viewport();
         let top = layout.to_page(Point::new(viewport.x, viewport.y));
-        let page = top.map_or(0, |p| p.page);
-        // Nothing of the page may be left in view.
-        let ends_above = layout
-            .page(page)
-            .is_some_and(|p| p.rect.bottom() <= viewport.y);
-        if ends_above {
-            return Anchor {
-                page: page + 1,
+        let Some(row) = top.and_then(|top| layout.row_of(top.page)) else {
+            return Anchor::default();
+        };
+        let mut in_view = row.pages.clone().filter_map(|page| layout.page(page));
+        match in_view.find(|slot| slot.rect.intersects(&viewport)) {
+            Some(slot) => Anchor {
+                page: slot.index,
+                y: ((viewport.y - slot.rect.y) / slot.scale_y) as f32,
+            },
+            // Nothing of these pages is left in view.
+            None if viewport.y >= row.rect.bottom() => Anchor {
+                page: row.pages.end,
                 y: 0.0,
-            };
-        }
-        Anchor {
-            page,
-            y: top.map_or(0.0, |p| p.y as f32),
+            },
+            None => Anchor {
+                page: row.pages.start,
+                y: ((viewport.y - row.rect.y) / f64::from(layout.scale())) as f32,
+            },
         }
     }
 
@@ -80,26 +84,41 @@ impl App {
 
     /// Scrolls to the current match unless it is in view. Returns whether the view has moved.
     pub(super) fn scroll_to_match(&mut self) -> bool {
-        let (Some(document), Some(search)) = (&self.document, &self.search) else {
+        let Some(search) = &self.search else {
             return false;
         };
         self.search_from = Some(search.next_anchor());
-        let rects = search.current_rects().iter().copied();
-        let area = rects.reduce(blatt_text::Rect::union);
-        if let (Some(hit), Some(area)) = (search.current(), area) {
-            let area = Rect::new(
-                f64::from(area.x0),
-                f64::from(area.y0),
-                f64::from(area.width()),
-                f64::from(area.height()),
-            );
-            let (layout, viewport) = document.layout_and_viewport();
-            let moved = self.scroller.reveal(layout, viewport, hit.page, area);
-            self.move_to(moved);
-            moved.is_some()
+        if let Some((page, area)) = self.current_match() {
+            self.reveal(page, area)
         } else {
             self.show();
             false
         }
+    }
+
+    /// Returns the page of the current match and its area there in points.
+    pub(super) fn current_match(&self) -> Option<(u32, Rect)> {
+        let search = self.search.as_ref()?;
+        let rects = search.current_rects().iter().copied();
+        let area = rects.reduce(blatt_text::Rect::union)?;
+        let area = Rect::new(
+            f64::from(area.x0),
+            f64::from(area.y0),
+            f64::from(area.width()),
+            f64::from(area.height()),
+        );
+        Some((search.current()?.page, area))
+    }
+
+    /// Scrolls to an area of a page unless it is in view. Returns whether the view has moved.
+    pub(super) fn reveal(&mut self, page: u32, area: Rect) -> bool {
+        let fitted = self.fit_row(page);
+        let Some(document) = &self.document else {
+            return false;
+        };
+        let (layout, viewport) = document.layout_and_viewport();
+        let moved = self.scroller.reveal(layout, viewport, page, area);
+        self.move_to(moved);
+        fitted || moved.is_some()
     }
 }

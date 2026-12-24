@@ -1,7 +1,6 @@
 //! The list of all matches in the sidebar, and when it is there.
 
 use blatt_text::MatchedText;
-use blatt_view::Point;
 
 use super::App;
 use crate::keys::ListKey;
@@ -103,10 +102,7 @@ impl App {
         search.select(hit);
         let view = self.sidebar.view();
         self.sidebar.matches.choose(hit, search, view);
-        let here = self.document.as_ref().and_then(|document| {
-            let (layout, viewport) = document.layout_and_viewport();
-            layout.to_page(Point::new(viewport.x, viewport.y))
-        });
+        let here = self.here();
         if self.scroll_to_match()
             && let Some(here) = here
         {

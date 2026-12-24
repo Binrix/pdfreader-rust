@@ -12,7 +12,7 @@ use std::thread;
 use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
 use blatt_text::{MatchedText, SelectableText};
-use blatt_view::{Config, Job, JobQueue, Layout, Rect};
+use blatt_view::{Arrangement, Config, Job, JobQueue, Layout, Rect};
 
 use crate::copy::{Copied, CopyError};
 use crate::history::Spots;
@@ -27,7 +27,7 @@ use crate::search::PageResult;
 use crate::spot::Spot;
 use crate::text::{Navigation, Source, TextReader};
 use crate::thumbs::Thumbs;
-use crate::zoom::{View, ZoomMode};
+use crate::zoom::{RowSize, View, ZoomMode};
 
 /// Size used for pages whose own size cannot be read: A4.
 const FALLBACK_PAGE: Size = Size {
@@ -276,6 +276,7 @@ impl Inbox {
 pub struct ExpectedView {
     pub view: View,
     pub zoom: ZoomMode,
+    pub arrangement: Arrangement,
 }
 
 /// Opens a document on a background thread and starts rendering where reading stopped.
@@ -390,20 +391,21 @@ fn start(
         data,
         sizes,
     } = loaded;
-    let view = expected.view;
+    let ExpectedView {
+        view,
+        zoom,
+        arrangement,
+    } = expected;
     let spot = spot.map(|spot| spot.within(sizes.len()));
-    let page = spot.map_or(0, |spot| spot.page as usize);
-    let zoom = expected.zoom.zoom(sizes[page], view);
+    let row = RowSize::of(arrangement, &sizes, spot.map_or(0, |spot| spot.page));
     let thumbs = Thumbs::new(sizes.clone());
     let mut viewer = Viewer::new(sizes, Config::default());
-    // The zoom decides the layout, and only the layout tells where the pages start.
-    viewer.set_view(zoom, view.scale, Rect::default());
-    let top = Rect::new(0.0, 0.0, view.width, view.height);
-    let layout = viewer.layout();
-    let viewport = spot
-        .and_then(|spot| spot.viewport(layout, top))
-        .unwrap_or_else(|| layout.clamp_viewport(top));
-    let plan = viewer.set_viewport(viewport);
+    let zoom = row.map_or(viewer.zoom(), |row| zoom.zoom(row, view));
+    let size = (view.width, view.height);
+    let plan = viewer.arrange(arrangement, zoom, view.scale, size, |layout, start| {
+        spot.and_then(|spot| spot.viewport(layout, start))
+            .unwrap_or(start)
+    });
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
@@ -484,6 +486,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::history::History;
 
     const VIEW: ExpectedView = ExpectedView {
         view: View {
@@ -491,8 +494,14 @@ mod tests {
             height: 300.0,
             scale: 1.0,
             gap: 16.0,
+            spine: 4.0,
         },
         zoom: ZoomMode::Percent(100),
+        arrangement: Arrangement {
+            pairs: false,
+            cover: false,
+            paged: false,
+        },
     };
 
     struct TempFile(PathBuf);
@@ -573,7 +582,6 @@ mod tests {
 
     #[test]
     fn reading_goes_on_in_the_very_first_job() {
-        use crate::history::History;
         use crate::recent::Change;
 
         // Pages of three sizes, so that the zoom depends on the page.
@@ -598,34 +606,45 @@ mod tests {
             zoom: ZoomMode::FitWidth,
             ..VIEW
         };
+        for arrangement in [(false, false), (true, false), (true, true)] {
+            let (pairs, paged) = arrangement;
+            let arrangement = Arrangement {
+                pairs,
+                paged,
+                cover: false,
+            };
+            goes_on_at(
+                700,
+                &file,
+                &history,
+                ExpectedView {
+                    arrangement,
+                    ..fitted
+                },
+            );
+        }
+    }
+
+    /// Checks that a file opens on a page noted before, and that its row is what is rendered.
+    fn goes_on_at(page: u32, file: &TempFile, history: &History, fitted: ExpectedView) {
         let (outbox, inbox) = channel(|| {});
         open(file.0.clone(), 1, fitted, history.spots(), outbox);
 
         let Some(Message::Opened(document)) = inbox.wait(Duration::from_secs(20)) else {
             panic!("the document comes first");
         };
-        assert_eq!(document.spot, Some(spot));
+        assert_eq!(document.spot.unwrap().page, page);
         let viewer = &document.viewer;
-        assert_eq!(
-            viewer.zoom(),
-            fitted
-                .zoom
-                .zoom(viewer.layout().page(700).unwrap().size, VIEW.view)
-        );
-        assert_eq!(
-            viewer
-                .layout()
-                .pages_in(viewer.viewport())
-                .next()
-                .unwrap()
-                .index,
-            700
-        );
+        let row = RowSize::of(fitted.arrangement, viewer.sizes(), page).unwrap();
+        assert_eq!(viewer.zoom(), fitted.zoom.zoom(row, VIEW.view));
+        let mut in_view = viewer.layout().pages_in(viewer.viewport());
+        assert_eq!(in_view.next().unwrap().index, page);
         let first = inbox.wait(Duration::from_secs(20));
         let Some(Message::Rendered { job, .. }) = first else {
             panic!("a tile follows");
         };
-        assert!((699..=702).contains(&job.request.page), "{:?}", job.request);
+        let near = page - 1..=page + 3;
+        assert!(near.contains(&job.request.page), "{:?}", job.request);
     }
 
     #[test]

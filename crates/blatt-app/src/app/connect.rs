@@ -8,6 +8,7 @@ use blatt_view::{Point, Rect};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
 
+use super::arrange::show_arrangement;
 use super::links::Links;
 use super::recent::RecentFiles;
 use super::{APP, App, view, with_app};
@@ -18,6 +19,7 @@ use crate::document::{self, Inbox, Outbox};
 use crate::highlights::Highlights;
 use crate::history::History;
 use crate::keys::{Command, ListKey, Modifiers};
+use crate::page_turns::PageTurns;
 use crate::scroll::Scroller;
 use crate::selection::{MarkedPages, Selector};
 use crate::settings::Settings;
@@ -55,6 +57,7 @@ pub fn create(
     ui.set_sidebar_open(settings.sidebar_open);
     ui.set_sidebar_tab(settings.sidebar_tab.into());
     ui.set_sidebar_width(settings.sidebar_width);
+    show_arrangement(&ui, settings.arrangement);
     if let Some(path) = loading {
         ui.set_loading(document::display_name(path).into());
         ui.set_starting(true);
@@ -82,6 +85,8 @@ pub fn create(
         view: view(settings.view.0, settings.view.1, settings.device_scale),
         scroller: Scroller::default(),
         wheel_zoom: WheelZoom::default(),
+        page_turns: PageTurns::default(),
+        arranged: None,
         tiles,
         pages,
         highlights: Highlights::new(&ui),
