@@ -130,6 +130,7 @@ impl App {
         out.ignore(Rect::new(list.right() - bar, list.y, bar, list.height));
         out.ignore(Rect::new(clip.right() - bar, clip.y, bar, clip.height));
         out.ignore(Rect::new(clip.x, clip.bottom() - bar, clip.width, bar));
+        out.lists_matches = ui.get_match_count() > 0 && self.sidebar.shows_matches();
         out.shows_target = !ui.get_link_target().is_empty();
         if out.shows_target {
             let label = ui.get_link_target_area();
