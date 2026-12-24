@@ -15,7 +15,8 @@ Kurzfassung: Der Start ist gleich schnell geblieben (408 statt 409 ms, auch mit 
 | Öffnen | Strg+F, Lupe in der Leiste, Menü |
 | Nächster Treffer | Enter im Suchfeld, F3 |
 | Vorheriger Treffer | Umschalt+Enter, Umschalt+F3 |
-| Schließen | Esc, Lupe, Kreuz |
+| Alle Treffer auflisten | Strg+Umschalt+F, Schaltfläche in der Suchleiste, siehe [trefferliste.md](trefferliste.md) |
+| Schließen | Esc, Lupe, Kreuz; eine offene Trefferliste geht mit |
 
 - Gesucht wird beim Tippen, ab dem oberen Rand der Ansicht und am Ende von vorn weiter. Wer weitertippt, bleibt beim selben Ausgangspunkt, der Treffer springt also nicht mit jedem Buchstaben weiter.
 - Die Anzeige nennt Treffer und Anzahl, etwa „3 of 17“, während der Suche mit „…“ dahinter. Solange Seiten vor dem Treffer noch fehlen, wachsen beide Zahlen.
@@ -26,12 +27,13 @@ Kurzfassung: Der Start ist gleich schnell geblieben (408 statt 409 ms, auch mit 
 
 ### Seitenleiste
 
-F4, die Schaltfläche links oder das Menü öffnen und schließen sie. Zustand, Reiter und Breite stehen in `settings.txt` (`sidebar`, `sidebar-tab`, `sidebar-width`). Die Breite lässt sich am Rand ziehen oder dort mit Pfeil links/rechts ändern.
+F4, die Schaltfläche links oder das Menü öffnen und schließen sie. Zustand, Reiter und Breite stehen in `settings.txt` (`sidebar`, `sidebar-tab`, `sidebar-width`); die Trefferliste wird nicht gemerkt, weil ihr beim Start die Suche fehlt. Die Breite lässt sich am Rand ziehen oder dort mit Pfeil links/rechts ändern.
 
 | Liste | Eingabe |
 | --- | --- |
 | Gliederung | Klick springt, Klick auf den Pfeil klappt auf und zu; Pfeil hoch/runter, Pos1/Ende wählen, Pfeil rechts/links klappt, Enter oder Leertaste springt |
 | Miniaturen | Klick springt; Pfeiltasten und Pos1/Ende wechseln die Seite |
+| Treffer | Klick springt; Pfeil hoch/runter, Bild auf/ab, Pos1/Ende wählen, Enter oder Leertaste springt |
 
 Die Tasten gelten, wenn die Liste mit Tab angewählt ist. Ein Klick lässt den Fokus im Dokument.
 
