@@ -20,7 +20,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
 | `blatt-dialog` | Dateidialog von Windows, der die gewählte Datei ohne Wartezeit meldet. Neben dem Pixeltest die einzige Stelle mit `unsafe`. |
 | `blatt-testkit` | Nur für Tests: kleine Test-PDFs und gemeinsame Prüfungen für jeden `Renderer`. |
-| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Zoom, Suche, Gliederung, Miniaturen und Kopieren von Text. |
+| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Zoom, Suche, Gliederung, Miniaturen, Links und Kopieren von Text. |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
 Heute nutzt `blatt-app` nur `blatt-view`, `blatt-text`, `blatt-render`, `blatt-render-hayro` und unter Windows `blatt-dialog`; Bearbeiten und Erweiterungen sind noch nicht angebunden.
@@ -51,9 +51,9 @@ git config core.hooksPath .githooks
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
-Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md)
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md)
 
-Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet dreimal nacheinander ein Fenster, dauert zusammen rund zwei Minuten und läuft nur auf Anforderung:
+Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet dreimal nacheinander ein Fenster, dauert zusammen knapp drei Minuten und läuft nur auf Anforderung:
 
 ```powershell
 cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored

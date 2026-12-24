@@ -119,7 +119,7 @@ Im laufenden Betrieb sind Streifen immer schneller. Beim ersten Bild hängt es a
 cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
 ```
 
-Der Test öffnet für rund zwei Minuten ein echtes Fenster und braucht deshalb OpenGL. Er scrollt, zoomt, sucht, wählt Text aus und benutzt die Seitenleiste. Jedes Bild wird vor dem Anzeigen aus OpenGL gelesen und mit dem verglichen, was `Viewer::frame()`, Suche und Miniaturen verlangen. Von einem Fehler legt er Bilder im Temp-Ordner ab. Mit einer eigenen Datei:
+Der Test öffnet für knapp drei Minuten ein echtes Fenster und braucht deshalb OpenGL. Er scrollt, zoomt, sucht, wählt Text aus, folgt Links und benutzt die Seitenleiste. Jedes Bild wird vor dem Anzeigen aus OpenGL gelesen und mit dem verglichen, was `Viewer::frame()`, Suche und Miniaturen verlangen. Von einem Fehler legt er Bilder im Temp-Ordner ab. Mit einer eigenen Datei:
 
 ```powershell
 cargo run --release -p blatt-app --features pixel-check -- --check-pixels datei.pdf
