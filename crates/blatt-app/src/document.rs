@@ -403,7 +403,13 @@ fn start(
     let zoom = row.map_or(viewer.zoom(), |row| zoom.zoom(row, view));
     let size = (view.width, view.height);
     let plan = viewer.arrange(arrangement, zoom, view.scale, size, |layout, start| {
-        spot.and_then(|spot| spot.viewport(layout, start))
+        // A page can be narrower than the document, so its beginning is not that of the document.
+        let begin = Spot {
+            page: 0,
+            corner: None,
+        };
+        spot.unwrap_or(begin)
+            .viewport(layout, start)
             .unwrap_or(start)
     });
 
@@ -645,6 +651,31 @@ mod tests {
         };
         let near = page - 1..=page + 3;
         assert!(near.contains(&job.request.page), "{:?}", job.request);
+    }
+
+    #[test]
+    fn the_first_row_is_in_view_as_a_whole_if_others_are_wider() {
+        let sizes = ["200 300", "200 300", "900 300", "900 300"];
+        let pages = sizes.map(|size| (format!("/MediaBox [0 0 {size}]"), ""));
+        let file = TempFile::new("wide.pdf", &blatt_testkit::pdf::document(pages));
+        for pairs in [false, true] {
+            let whole = ExpectedView {
+                zoom: ZoomMode::FitPage,
+                arrangement: Arrangement {
+                    pairs,
+                    ..Arrangement::default()
+                },
+                ..VIEW
+            };
+            let (outbox, inbox) = channel(|| {});
+            open(file.0.clone(), 1, whole, Spots::none(), outbox);
+            let Some(Message::Opened(document)) = inbox.wait(Duration::from_secs(20)) else {
+                panic!("the document comes first");
+            };
+            let (layout, view) = document.layout_and_viewport();
+            let row = layout.row_of(0).unwrap().rect;
+            assert!(view.x <= row.x && view.right() >= row.right(), "{view:?}");
+        }
     }
 
     #[test]
