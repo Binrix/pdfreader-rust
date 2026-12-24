@@ -14,7 +14,7 @@ use blatt_view::PagePoint;
 use crate::page_texts::PageCache;
 
 /// Longest time between two clicks that belong together, the default of Windows.
-pub const CLICK_PAUSE: Duration = Duration::from_millis(500);
+const CLICK_PAUSE: Duration = Duration::from_millis(500);
 /// Farthest the mouse may move between them, in logical pixels.
 pub const CLICK_DISTANCE: f32 = 4.0;
 

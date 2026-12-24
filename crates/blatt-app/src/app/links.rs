@@ -3,13 +3,11 @@
 use std::time::{Duration, Instant};
 
 use blatt_view::{PagePoint, Point, Rect};
-use slint::{Timer, TimerMode};
 
-use super::{App, with_app};
+use super::App;
 use crate::address::{self, Address};
 use crate::links::{Goal, PageLinks};
 use crate::outline::Place;
-use crate::selection::CLICK_PAUSE;
 use crate::trail::Trail;
 use crate::{MainWindow, PointedAt};
 
@@ -33,9 +31,6 @@ pub struct Links {
     address: Option<Address>,
     click: Option<Click>,
     jumped: Option<Jumped>,
-    /// Opened as soon as this cannot be a double click any more.
-    opening: Option<Address>,
-    delay: Timer,
 }
 
 /// A single click, until the links of its page are known.
@@ -199,35 +194,19 @@ impl App {
                         .map(|(from, to)| Jumped { from, to, trail });
             }
             Goal::Address(address) => {
-                self.links.opening = Some(address);
-                self.links
-                    .delay
-                    .start(TimerMode::SingleShot, CLICK_PAUSE, || {
-                        with_app(App::open_address);
-                    });
+                address::open(address, &self.opener, self.outbox.clone());
             }
             Goal::Blocked(blocked) => self.notify(&blocked.reason()),
         }
     }
 
-    fn open_address(&mut self) {
-        self.links.delay.stop();
-        if let Some(address) = self.links.opening.take() {
-            address::open(address, &self.opener, self.outbox.clone());
-        }
-    }
-
     /// Settles what the last click has begun, because the mouse button goes down again.
     ///
-    /// A double click selects a word, so its first click must not have followed a link.
+    /// A double click selects a word, so the jump of its first click is taken back. An address
+    /// stays open: waiting for a second click would delay every single one.
     pub(super) fn settle_click(&mut self, is_repeated: bool) {
         self.links.click = None;
-        let jumped = self.links.jumped.take();
-        if !is_repeated {
-            return self.open_address();
-        }
-        self.links.delay.stop();
-        self.links.opening = None;
+        let jumped = self.links.jumped.take().filter(|_| is_repeated);
         if let (Some(jumped), Some(document)) = (jumped, &self.document) {
             let (layout, viewport) = document.layout_and_viewport();
             if viewport == jumped.to {

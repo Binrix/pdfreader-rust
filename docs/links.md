@@ -1,6 +1,6 @@
 # Links
 
-Stand: 23. Dezember 2026 · nach Schritt 7 aus dem [Fahrplan](fahrplan.md)
+Stand: 24. Dezember 2026 · nach Schritt 7 aus dem [Fahrplan](fahrplan.md)
 
 In `crates/blatt-app` lassen sich Links in PDF-Dokumenten jetzt anklicken: Sprünge im Dokument, Webadressen und Mailadressen. Nach einem Sprung geht es mit Alt+Pfeil links zurück.
 
@@ -14,10 +14,10 @@ Kurzfassung: Öffnen darf ein Dokument nur `http`, `https` und `mailto`, und das
 | Ziel ansehen | Maus über den Link halten; Web- und Mailadressen stehen unten links |
 | Adresse kopieren | Rechtsklick auf den Link, „Copy link address“ |
 | Zurück, vor | Alt+Pfeil links, Alt+Pfeil rechts |
-| Text eines Links auswählen | ziehen, Doppelklick, Dreifachklick, Umschalt+Klick, wie überall |
+| Text eines Links auswählen | ziehen, Doppelklick, Dreifachklick, Umschalt+Klick, wie überall; Doppel- und Dreifachklick öffnen dabei eine Adresse |
 
 - **Ein Klick** ist Drücken und Loslassen auf demselben Link, ohne dass dabei Zeichen ausgewählt wurden. Zittert die Hand dabei um höchstens 4 Pixel, bleibt es ein Klick.
-- **Doppelklick:** Er folgt keinem Link. Weil der erste Klick noch nicht weiß, ob ein zweiter kommt, gibt es zwei Wege: Ein Sprung im Dokument geschieht sofort und wird beim zweiten Klick zurückgenommen. Eine Adresse öffnet sich erst 0,5 s nach dem Klick, denn das ließe sich nicht zurücknehmen.
+- **Doppelklick:** Er wählt das Wort aus. Weil der erste Klick noch nicht weiß, ob ein zweiter kommt, folgt schon er dem Link: Ein Sprung im Dokument wird beim zweiten Klick zurückgenommen. Eine Web- oder Mailadresse öffnet sich trotzdem, aber nur einmal. Der Nutzer hat so entschieden, weil sonst jeder einzelne Klick 0,5 s warten müsste. Wer Text einer Adresse auswählen will, ohne sie zu öffnen, zieht oder nimmt Umschalt+Klick.
 - **Zurück und vor** merkt sich je Richtung 100 Stellen. Dazu gehören Sprünge aus Links, Gliederung, Seitenfeld und per Klick auf eine Miniatur. Nicht dazu gehören Blättern mit Tasten (auch in den Miniaturen), Pos1/Ende und Suchtreffer.
 - **Die Anzeige unten** weicht nach rechts aus, wenn der Link selbst dort liegt. Bei Sprüngen im Dokument erscheint sie nicht.
 - **Früher Klick:** Sind die Links der Seite noch nicht gelesen, wartet der Klick höchstens eine Sekunde. Er verfällt auch, wenn sich die Ansicht bewegt oder wieder gedrückt wird.
@@ -78,7 +78,7 @@ Blatt fragt nicht. Ob es das soll, ist offen.
 - **Springen:** Links, Gliederung, Miniaturen und Seitenfeld benutzen `App::jump_to` und damit `Scroller::go_to_place`.
 - **Mehrzeilige Links:** Hat ein Link `/QuadPoints`, gelten nur diese Flächen, soweit sie in seinem `/Rect` liegen. Ein Rechteck um zwei Zeilen würde sonst Text davor und danach zum Link machen. Im Korpus sind alle 6.403 Listen leer, dann gilt `/Rect`.
 - **Kein Link** ist, was kein Ziel hat, auf eine fehlende Seite zeigt, keine Fläche hat, außerhalb der sichtbaren Seite liegt oder als versteckt markiert ist (`Hidden`, `NoView`). Es verdeckt auch keinen Link darunter. Sonst gilt bei Überlappung der oberste.
-- **Neues Dokument:** Stellen, wartende Klicks, eine noch nicht geöffnete Adresse und die Anzeige werden vergessen.
+- **Neues Dokument:** Stellen, wartende Klicks und die Anzeige werden vergessen.
 
 ## Messwerte
 
