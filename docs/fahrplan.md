@@ -19,6 +19,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 10 | Text auswählen und kopieren | Mit Maus und Tastatur, auch über Seiten hinweg. 120 Bilder/s, auch wenn 1.298 Seiten ausgewählt sind; sie zu kopieren dauert rund 1 s. [textauswahl.md](textauswahl.md) |
 | 11 | Dateidialog | Ein im Dialog gewähltes Dokument erscheint unter Windows nach unter 0,1 statt gut 5 s, über die eigene Crate `blatt-dialog`. [oberflaeche.md](oberflaeche.md#dateidialog) |
 | 12 | Links | Klick springt im Dokument oder öffnet Web- und Mailadressen, deren Ziel vorher zu sehen ist; Alt+Pfeil links geht zurück. Start und Bildrate unverändert. [links.md](links.md) |
+| 13 | Zuletzt geöffnete Dateien | Liste in Startansicht und Menü; jedes Dokument öffnet an der alten Stelle, schon im ersten Bild. Von Anfang an eingeschaltet, abschaltbar in `settings.txt`. [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) |
 
 ### Code-Bewertung
 
@@ -45,7 +46,7 @@ Zurückgestellt sind weitere Lints, das Zusammenlegen von `History` und Zustand 
 
 Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
-Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Trefferliste, Einzel- und Doppelseite, zuletzt geöffnete Dateien mit Leseposition und Drucken. Welche Funktion als Nächstes kommt, ist noch nicht entschieden.
+Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Trefferliste, Einzel- und Doppelseite und Drucken. Welche Funktion als Nächstes kommt, ist noch nicht entschieden.
 
 ## Bearbeiten 0.2
 
