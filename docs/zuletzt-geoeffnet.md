@@ -49,6 +49,8 @@ Mehr nicht: kein Datum, keine Uhrzeit, keine Dateigröße, keine Suchbegriffe, k
 
 ## Entscheidungen beim Bau
 
+**Von Anfang an eingeschaltet.** Der Nutzer hat so entschieden (24. Dezember 2026). Weiterlesen funktioniert damit ohne Zutun, und alles bleibt auf dem Rechner. Dafür sieht jeder an demselben Benutzerkonto, welche Dateien zuletzt offen waren.
+
 **Ein Zoom für alle Dateien, wie bisher.** Die Stelle hängt nicht vom Zoom ab, er muss also nicht dazugehören. Die Prozentzahl meint die wirkliche Größe auf dem Papier: Wie groß jemand Schrift braucht, hängt an den Augen und am Bildschirm, nicht an der Datei. „Seitenbreite“ passt sich ohnehin jeder Datei an. Ein Zoom je Datei würde außerdem offenlassen, was für eine neue Datei gilt. Einen Vorteil hätte er bei gemischten Größen, etwa Zeitungsseiten neben Briefen. Die Datei könnte ihn später als weitere Zeile aufnehmen.
 
 **Woran eine Datei erkannt wird:** am vollständigen Pfad. Relative Pfade, `..`, `/` statt `\` und die Vorsilbe `\\?\` ändern nichts, unter Windows auch Groß- und Kleinschreibung nicht. „Straße“ und „STRASSE“ bleiben zwei Dateien, wie im Dateisystem. Alles geschieht am Text des Pfads, ohne das Laufwerk zu fragen.
