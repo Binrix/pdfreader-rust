@@ -13,6 +13,8 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Aktion | Eingabe |
 | --- | --- |
 | Öffnen | Kommandozeile, Strg+O, Schaltfläche, Menü, Datei ins Fenster ziehen |
+| Zuletzt geöffnete Datei öffnen | Klick in der Startansicht; dort Pfeil hoch/runter, Pos1/Ende wählen, Enter oder Leertaste öffnet; Menü „Open recent“ |
+| Aus der Liste entfernen | Kreuz am Eintrag, Entf; alle mit „Clear list“ in Startansicht oder Menü |
 | Scrollen | Mausrad, Scrollbalken, Pfeiltasten, Bild auf/ab, Leertaste (Umschalt: zurück), Pos1/Ende |
 | Seite wechseln | Pfeil links/rechts, solange die Seite in die Breite passt |
 | Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl oder Seitenname („iv“), Enter; Esc bricht ab |
@@ -50,6 +52,7 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 | `tiles` | gleicht die Kacheln im Fenster mit dem Kern ab | ja |
 | `scroll`, `zoom`, `keys`, `settings` | Rechnen und Übersetzen, ohne Fenster testbar | nein |
 | `bench` | Messungen, nur mit Feature `bench` | ja |
+| `spot`, `recent`, `history` | Stelle im Dokument, Liste der zuletzt geöffneten Dateien, Lesen und Schreiben im Hintergrund, siehe [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) | nein |
 | `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |
 
 - **Start**: Das Dokument wird mit der gespeicherten Geometrie geplant, bevor das Fenster entsteht. Slint zeichnet das erste Bild noch in das verborgene Fenster. Bis dahin sind die Kacheln fertig.
