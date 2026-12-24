@@ -1,7 +1,7 @@
 //! Scripted measurements, compiled only with the `bench` feature.
 //!
 //! ```text
-//! blatt --startup file.pdf   quit as soon as the first page is sharp
+//! blatt --startup [file.pdf]   quit as soon as the first page is sharp, or the window is there
 //! blatt --bench file.pdf     scroll and zoom as in docs/spike-gui-3.md
 //! blatt --bench-zoom file.pdf   zoom again and again, each time to a new zoom
 //! blatt --bench-find file.pdf   search and scroll with matches on screen
@@ -13,6 +13,9 @@
 //!
 //! With the feature `pixel-check`, `--check-pixels` runs a script of its own
 //! and compares every frame, see [`check`](crate::check).
+//!
+//! Reading begins where the list of recent files says, but no measurement changes that list
+//! or the settings. To measure from the start, point `APPDATA` to a folder of its own.
 //!
 //! Every refresh is drawn while measuring, so dropped frames show up even
 //! when nothing moves. At a fixed refresh rate the intervals hide how much time
@@ -184,6 +187,8 @@ struct Shown {
     center: bool,
     white: bool,
     uploads: usize,
+    /// The uppermost page, counted from 1.
+    page: Option<u32>,
 }
 
 /// State of a measurement.
@@ -199,6 +204,10 @@ pub struct Bench {
     last_frame: Option<Instant>,
     first_frame: Option<f64>,
     first_sharp: Option<f64>,
+    /// Whether there is a document to wait for.
+    has_document: bool,
+    /// The uppermost page of the first frame, counted from 1.
+    first_page: Option<u32>,
     visible: Option<f64>,
     /// Notches turned or letters typed by the current entry.
     notches: u32,
@@ -584,6 +593,8 @@ impl Bench {
             last_frame: None,
             first_frame: None,
             first_sharp: None,
+            has_document: path.is_some(),
+            first_page: None,
             visible: None,
             notches: 0,
             search: None,
@@ -634,6 +645,7 @@ impl Bench {
             white,
             // Several updates can go into one frame.
             uploads: self.shown.uploads + uploads,
+            page: frame.pages.first().map(|page| page.index + 1),
         };
     }
 
@@ -646,7 +658,10 @@ impl Bench {
     pub fn after_frame(&mut self) {
         let now = Instant::now();
         let work = self.frame_start.take().map(|start| now - start);
-        self.first_frame.get_or_insert_with(since_start);
+        if self.first_frame.is_none() {
+            self.first_frame = Some(since_start());
+            self.first_page = self.shown.page;
+        }
         if self.shown.complete {
             self.first_sharp.get_or_insert_with(since_start);
         }
@@ -718,7 +733,10 @@ impl Bench {
             let (start, from) = *self.current.get_or_insert_with(|| (Instant::now(), y));
             let elapsed = start.elapsed().as_secs_f64();
             let order = match act {
-                Act::FirstSharp if self.first_sharp.is_none() || self.visible.is_none() => {
+                Act::FirstSharp
+                    if self.visible.is_none()
+                        || self.has_document && self.first_sharp.is_none() =>
+                {
                     return Order::Nothing;
                 }
                 Act::FirstSharp => {
@@ -866,10 +884,11 @@ impl Bench {
     fn report_start(&self) {
         let (working_set, private) = memory();
         println!(
-            "START first frame {} | visible {} | first sharp {} | working set {working_set} MB | private {private} MB",
+            "START first frame {} | visible {} | first sharp {} | working set {working_set} MB | private {private} MB | first page {}",
             ms(self.first_frame),
             ms(self.visible),
             ms(self.first_sharp),
+            self.first_page.unwrap_or(0),
         );
     }
 

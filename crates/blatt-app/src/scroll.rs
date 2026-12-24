@@ -537,4 +537,26 @@ mod tests {
         assert_eq!((bar.position, bar.size), (0.0, 1.0));
         assert_eq!(Bar::offset(1.0, 1000.0, 400.0), 0.0);
     }
+
+    #[test]
+    fn the_current_page_is_the_same_after_coming_back() {
+        let layout = layout(5);
+        // The end of the document stops both jumps at the same place.
+        for page in [3, 4] {
+            let mut before = Scroller::default();
+            let viewport = Rect {
+                height: 600.0,
+                ..at(0.0)
+            };
+            let there = before.go_to_page(&layout, viewport, page).unwrap();
+            let spot = before.spot(&layout, there).unwrap();
+            assert_eq!(spot.page, page);
+
+            let mut after = Scroller::default();
+            let moved = after.resume(&layout, viewport, spot);
+            assert_eq!(moved, Some(there));
+            assert_eq!(after.current_page(&layout, there), Some(page));
+            assert_eq!(after.resume(&layout, there, spot), None);
+        }
+    }
 }
