@@ -1,7 +1,7 @@
 //! Viewer core of Blatt, independent of any GUI toolkit.
 //!
-//! A [`Viewer`] lays pages out one below the other, decides which tiles a
-//! viewport needs, keeps rendered tiles in a cache with a memory budget and
+//! A [`Viewer`] lays pages out in rows of one or two, see [`Arrangement`], decides which
+//! tiles a viewport needs, keeps rendered tiles in a cache with a memory budget and
 //! tells the GUI what to draw, including stand-ins from other zoom levels
 //! while sharp tiles are still missing. It owns no threads and never blocks;
 //! the GUI moves [`Job`]s to render threads, for example through a
@@ -58,7 +58,7 @@ mod viewer;
 
 pub use geom::{Point, Rect};
 pub use gpu::{GpuTile, PixelBuffer, RenderKey};
-pub use layout::{Layout, PagePoint, PageSlot};
+pub use layout::{Arrangement, Layout, PagePoint, PageSlot, Row, Spacing};
 pub use queue::JobQueue;
 pub use viewer::{
     COARSE_MAX_EDGE, Config, Drawable, Frame, Job, MAX_DEVICE_SCALE, MAX_ZOOM, MIN_DEVICE_SCALE,

@@ -9,7 +9,7 @@ use crate::cache::{Retention, TileCache};
 use crate::cover;
 use crate::geom::{Point, Rect};
 use crate::gpu::{self, GpuTile, PixelBuffer, RenderKey};
-use crate::layout::{Layout, PageSlot};
+use crate::layout::{Arrangement, Layout, PageSlot, Spacing};
 use crate::plan::{self, Want};
 
 /// Smallest zoom [`Viewer::set_zoom`] accepts.
@@ -33,8 +33,10 @@ pub struct Config {
     pub render_edge: u32,
     /// Edge length of the tiles handed to the GPU; must divide `render_edge`.
     pub gpu_edge: u32,
-    /// Space between pages and around them, in logical pixels.
+    /// Space between rows of pages and around them, in logical pixels.
     pub page_gap: f32,
+    /// Space between the two pages of a pair, in logical pixels.
+    pub spine_gap: f32,
     /// How far the prefetch window reaches beyond each side of the viewport,
     /// in viewport sizes.
     pub prefetch: f64,
@@ -52,6 +54,8 @@ impl Default for Config {
             render_edge: 1024,
             gpu_edge: 256,
             page_gap: 16.0,
+            // Pictures that go across both pages stay recognizable.
+            spine_gap: 4.0,
             // Motion-aware prefetch rendered 20-25 % more without filling a single gap.
             prefetch: 1.0,
             budget: 256 << 20,
@@ -164,8 +168,11 @@ impl<P> Default for Frame<P> {
 pub struct Viewer<P> {
     config: Config,
     sizes: Vec<Size>,
+    arrangement: Arrangement,
     zoom: f32,
     device_scale: f32,
+    /// Height of the last viewport that had one, on which paged layouts depend.
+    view_height: f64,
     layout: Layout,
     viewport: Rect,
     cache: TileCache<P>,
@@ -203,8 +210,10 @@ impl<P> Viewer<P> {
             cache: TileCache::new(config.budget),
             config,
             sizes,
+            arrangement: Arrangement::default(),
             zoom: 1.0,
             device_scale: 1.0,
+            view_height: 0.0,
             layout,
             viewport: Rect::default(),
             issued: HashMap::new(),
@@ -223,6 +232,16 @@ impl<P> Viewer<P> {
     /// Returns the configuration.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Returns the sizes of all pages in PDF points.
+    pub fn sizes(&self) -> &[Size] {
+        &self.sizes
+    }
+
+    /// Returns how the pages are to be arranged.
+    pub fn arrangement(&self) -> Arrangement {
+        self.arrangement
     }
 
     /// Returns the current layout.
@@ -302,7 +321,35 @@ impl<P> Viewer<P> {
             self.device_scale = ds;
             self.relayout();
         }
-        self.viewport = viewport;
+        self.viewport = self.with_room(viewport);
+        self.replan()
+    }
+
+    /// Arranges the pages, sets zoom and device scale, and goes where `place` says, all at once.
+    ///
+    /// `place` gets the new layout and a viewport of `size` device pixels at the start of the
+    /// document, and returns it at the right place. Tiles stay in the cache: they do not depend
+    /// on the arrangement. Zoom and device scale are clamped as in [`set_view`](Self::set_view).
+    pub fn arrange(
+        &mut self,
+        arrangement: Arrangement,
+        zoom: f32,
+        device_scale: f32,
+        size: (f64, f64),
+        place: impl FnOnce(&Layout, Rect) -> Rect,
+    ) -> Plan {
+        self.arrangement = arrangement;
+        self.zoom = clamp_or(zoom, MIN_ZOOM, MAX_ZOOM, self.zoom);
+        self.device_scale = clamp_or(
+            device_scale,
+            MIN_DEVICE_SCALE,
+            MAX_DEVICE_SCALE,
+            self.device_scale,
+        );
+        self.view_height = size.1;
+        self.relayout();
+        let start = Rect::new(0.0, 0.0, size.0, size.1);
+        self.viewport = place(&self.layout, self.layout.clamp_to(start, 0));
         self.replan()
     }
 
@@ -311,12 +358,18 @@ impl<P> Viewer<P> {
     /// The viewport is taken as is: scrolling stays with the GUI. An empty
     /// viewport, as reported by a window that has no size yet, keeps the
     /// jobs already planned.
+    ///
+    /// In a paged arrangement the rows move when the height of the viewport changes. It then
+    /// moves with the row that it shows, so read it back with [`viewport`](Self::viewport).
     pub fn set_viewport(&mut self, viewport: Rect) -> Plan {
-        self.viewport = viewport;
+        self.viewport = self.with_room(viewport);
         self.replan()
     }
 
     /// Changes the zoom so that the document point under `anchor` stays put.
+    ///
+    /// Gaps between pages do not grow with the zoom. A point in one keeps its distance to the
+    /// closest page.
     ///
     /// `anchor` is relative to the viewport's top-left corner, in device
     /// pixels. The viewport moves accordingly and is kept inside the
@@ -460,33 +513,69 @@ impl<P> Viewer<P> {
     }
 
     fn relayout(&mut self) {
-        let gap = f64::from(self.config.page_gap * self.device_scale);
-        self.layout = Layout::new(&self.sizes, self.scale(), gap);
+        let gap = |logical: f32| f64::from(logical * self.device_scale);
+        let spacing = Spacing {
+            gap: gap(self.config.page_gap),
+            spine: gap(self.config.spine_gap),
+            view_height: self.view_height,
+        };
+        self.layout = Layout::arranged(&self.sizes, self.scale(), self.arrangement, spacing);
         let failed = std::mem::take(&mut self.failed);
         self.failed = failed.into_iter().filter(|k| self.is_current(k)).collect();
     }
 
+    /// Makes the rows of a paged arrangement as high as `viewport`, and returns it on the
+    /// same row as before.
+    fn with_room(&mut self, viewport: Rect) -> Rect {
+        if viewport.is_empty() || viewport.height == self.view_height {
+            return viewport;
+        }
+        self.view_height = viewport.height;
+        let row = self.layout.row_in(viewport);
+        let Some(page) = row
+            .map(|row| row.pages.start)
+            .filter(|_| self.arrangement.paged)
+        else {
+            return viewport;
+        };
+        let above = viewport.y - self.layout.room(page).y;
+        self.relayout();
+        let y = self.layout.room(page).y + above;
+        self.layout.clamp_to(Rect { y, ..viewport }, page)
+    }
+
     fn rescale(&mut self, zoom: f32, device_scale: f32, anchor: Point) -> Plan {
         let vp = self.viewport;
-        let target = self
-            .layout
-            .to_page(Point::new(vp.x + anchor.x, vp.y + anchor.y));
+        let point = Point::new(vp.x + anchor.x, vp.y + anchor.y);
+        let gap = self.layout.spacing().gap;
+        // What part of the way from the closest page to the point leads through a gap.
+        let in_gap = |at: f64, start: f64, end: f64| {
+            (at - start).clamp(-gap, 0.0) + (at - end).clamp(0.0, gap)
+        };
+        let target = self.layout.to_page(point).and_then(|p| {
+            let rect = self.layout.page(p.page)?.rect;
+            let beside = in_gap(point.x, rect.x, rect.right());
+            let below = in_gap(point.y, rect.y, rect.bottom());
+            let on_page = Point::new(point.x - beside, point.y - below);
+            Some((self.layout.to_page(on_page)?, beside, below))
+        });
         let ratio = f64::from(device_scale / self.device_scale);
         self.zoom = zoom;
         self.device_scale = device_scale;
+        self.view_height *= ratio;
         self.relayout();
         let anchor = Point::new(anchor.x * ratio, anchor.y * ratio);
         let origin = target
-            .and_then(|t| self.layout.from_page(t))
+            .and_then(|(place, beside, below)| {
+                let p = self.layout.from_page(place)?;
+                Some(Point::new(p.x + beside * ratio, p.y + below * ratio))
+            })
             .map_or(Point::default(), |p| {
                 Point::new(p.x - anchor.x, p.y - anchor.y)
             });
-        self.viewport = self.layout.clamp_viewport(Rect::new(
-            origin.x,
-            origin.y,
-            vp.width * ratio,
-            vp.height * ratio,
-        ));
+        let viewport = Rect::new(origin.x, origin.y, vp.width * ratio, vp.height * ratio);
+        let page = target.map_or(0, |(place, ..)| place.page);
+        self.viewport = self.layout.clamp_to(viewport, page);
         self.replan()
     }
 
