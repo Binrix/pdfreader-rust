@@ -114,6 +114,7 @@ fn check(folder: &Path, pdf: &Path, percent: u32, page: u32) -> String {
         ("SELECTION", 2),
         ("MIXED", 1),
         ("TARGETS", 1),
+        ("LISTS", 1),
     ] {
         let line = report.lines().find(|l| l.starts_with(name));
         let numbers = line.unwrap_or_default().split(' ');

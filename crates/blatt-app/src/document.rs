@@ -11,13 +11,14 @@ use std::thread;
 
 use blatt_render::{Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
-use blatt_text::SelectableText;
+use blatt_text::{MatchedText, SelectableText};
 use blatt_view::{Config, Job, JobQueue, Layout, Rect};
 
 use crate::copy::{Copied, CopyError};
 use crate::history::Spots;
 use crate::labels::Labels;
 use crate::links::PageLinks;
+use crate::match_texts::MatchReader;
 use crate::outline::Outline;
 use crate::page_texts::{self, PageCache, PageReader};
 use crate::pixels::{Outcome, Viewer};
@@ -119,6 +120,13 @@ pub enum Message {
         generation: u64,
         search: u64,
     },
+    /// The text of a page for the list of matches; empty if it cannot be read.
+    MatchedText {
+        generation: u64,
+        search: u64,
+        page: u32,
+        text: MatchedText,
+    },
     /// The text of a page for selecting and its links; empty if they cannot be read.
     PageText {
         generation: u64,
@@ -150,6 +158,7 @@ pub struct Opened {
     pub queue: RenderQueue,
     pub thumbs: Thumbs,
     pub text: TextReader,
+    pub match_reader: MatchReader,
     /// Where the text comes from when the user copies some of it.
     pub source: Arc<Source>,
     pub page_reader: PageReader,
@@ -407,6 +416,7 @@ fn start(
         queue: RenderQueue(Arc::clone(&queue)),
         thumbs,
         text: TextReader::new(Arc::clone(&source), generation, outbox.clone()),
+        match_reader: MatchReader::new(Arc::clone(&source), generation, outbox.clone()),
         page_reader: PageReader::new(Arc::clone(&source), generation, outbox.clone()),
         page_texts: PageCache::new(page_texts::LIMIT),
         source,

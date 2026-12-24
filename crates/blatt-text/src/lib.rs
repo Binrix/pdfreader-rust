@@ -3,6 +3,7 @@
 //! - [`PageText`]: the characters of a page with their boxes, grouped into
 //!   runs, words and lines, and searchable with [`SearchQuery`].
 //! - [`SearchText`]: what a search needs of a page, small enough to keep.
+//! - [`MatchedText`]: the text around the matches of a search, for a list of them.
 //! - [`SelectableText`]: what the mouse points at on a page, and copying an [`Excerpt`].
 //! - [`OutlineItem`], [`Destination`], [`Link`] and page labels: everything a
 //!   viewer needs to jump around in a document.
@@ -19,6 +20,7 @@
 //! down. This is the space that `blatt-render` tiles cover at scale 1, so a
 //! highlight only needs to be multiplied by the zoom factor.
 
+mod context;
 mod document;
 mod extract;
 mod layout;
@@ -27,6 +29,7 @@ mod search;
 mod search_text;
 mod select;
 
+pub use context::MatchedText;
 pub use document::TextDocument;
 pub use layout::{Line, PageText, TextChar, TextRun, Word};
 pub use nav::{Destination, Fit, Link, OutlineItem, Target};

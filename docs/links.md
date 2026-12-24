@@ -18,7 +18,7 @@ Kurzfassung: Öffnen darf ein Dokument nur `http`, `https` und `mailto`, und das
 
 - **Ein Klick** ist Drücken und Loslassen auf demselben Link, ohne dass dabei Zeichen ausgewählt wurden. Zittert die Hand dabei um höchstens 4 Pixel, bleibt es ein Klick.
 - **Doppelklick:** Er wählt das Wort aus. Weil der erste Klick noch nicht weiß, ob ein zweiter kommt, folgt schon er dem Link: Ein Sprung im Dokument wird beim zweiten Klick zurückgenommen. Eine Web- oder Mailadresse öffnet sich trotzdem, aber nur einmal. Der Nutzer hat so entschieden, weil sonst jeder einzelne Klick 0,5 s warten müsste. Wer Text einer Adresse auswählen will, ohne sie zu öffnen, zieht oder nimmt Umschalt+Klick.
-- **Zurück und vor** merkt sich je Richtung 100 Stellen. Dazu gehören Sprünge aus Links, Gliederung, Seitenfeld und per Klick auf eine Miniatur. Nicht dazu gehören Blättern mit Tasten (auch in den Miniaturen), Pos1/Ende und Suchtreffer.
+- **Zurück und vor** merkt sich je Richtung 100 Stellen. Dazu gehören Sprünge aus Links, Gliederung, Seitenfeld und per Klick auf eine Miniatur. Nicht dazu gehören Blättern mit Tasten (auch in den Miniaturen), Pos1/Ende und das Weiterschalten der Suche mit F3. Ein Sprung aus der [Trefferliste](trefferliste.md) gehört dazu.
 - **Die Anzeige unten** weicht nach rechts aus, wenn der Link selbst dort liegt. Bei Sprüngen im Dokument erscheint sie nicht.
 - **Früher Klick:** Sind die Links der Seite noch nicht gelesen, wartet der Klick höchstens eine Sekunde. Er verfällt auch, wenn sich die Ansicht bewegt oder wieder gedrückt wird.
 

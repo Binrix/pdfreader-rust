@@ -16,7 +16,8 @@ impl App {
         let Some(document) = &mut self.document else {
             return;
         };
-        let id = document.text.search(query, anchor.page);
+        let id = document.text.search(query.clone(), anchor.page);
+        document.match_reader.begin(id, query);
         let pages = document.viewer.layout().pages().len();
         self.set_search(Some(Search::new(id, pages, anchor)));
         self.show();
@@ -58,7 +59,8 @@ impl App {
             search.step(i64::from(by));
             search.settle();
             // Even the same match again: the user may have scrolled away from it.
-            self.reveal_match();
+            self.sidebar.matches.follow();
+            self.scroll_to_match();
         }
     }
 
@@ -76,10 +78,10 @@ impl App {
         }
     }
 
-    /// Scrolls to the current match unless it is in view.
-    pub(super) fn reveal_match(&mut self) {
+    /// Scrolls to the current match unless it is in view. Returns whether the view has moved.
+    pub(super) fn scroll_to_match(&mut self) -> bool {
         let (Some(document), Some(search)) = (&self.document, &self.search) else {
-            return;
+            return false;
         };
         self.search_from = Some(search.next_anchor());
         let rects = search.current_rects().iter().copied();
@@ -94,8 +96,10 @@ impl App {
             let (layout, viewport) = document.layout_and_viewport();
             let moved = self.scroller.reveal(layout, viewport, hit.page, area);
             self.move_to(moved);
+            moved.is_some()
         } else {
             self.show();
+            false
         }
     }
 }

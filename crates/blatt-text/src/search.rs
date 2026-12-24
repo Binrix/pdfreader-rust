@@ -36,6 +36,11 @@ impl SearchQuery {
         }
         (!needle.is_empty()).then_some(Self { needle })
     }
+
+    /// Returns whether there is a hyphen in the text, or a dash that counts as one.
+    pub(crate) fn has_hyphen(&self) -> bool {
+        self.needle.contains('-')
+    }
 }
 
 /// One occurrence of a [`SearchQuery`] on a page.

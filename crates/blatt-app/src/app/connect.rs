@@ -20,11 +20,11 @@ use crate::history::History;
 use crate::keys::{Command, ListKey, Modifiers};
 use crate::scroll::Scroller;
 use crate::selection::{MarkedPages, Selector};
-use crate::settings::{Settings, Tab};
+use crate::settings::Settings;
 use crate::sidebar::Sidebar;
 use crate::tiles::TileList;
 use crate::zoom::WheelZoom;
-use crate::{MainWindow, PointedAt, SidebarTab};
+use crate::{MainWindow, PointedAt};
 
 /// Creates the window, connects it and stores the application for [`with_app`].
 ///
@@ -53,10 +53,7 @@ pub fn create(
     ui.set_pages(ModelRc::from(pages.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sidebar_open(settings.sidebar_open);
-    ui.set_sidebar_tab(match settings.sidebar_tab {
-        Tab::Outline => SidebarTab::Outline,
-        Tab::Thumbnails => SidebarTab::Thumbnails,
-    });
+    ui.set_sidebar_tab(settings.sidebar_tab.into());
     ui.set_sidebar_width(settings.sidebar_width);
     if let Some(path) = loading {
         ui.set_loading(document::display_name(path).into());
@@ -91,6 +88,7 @@ pub fn create(
         search: None,
         search_from: None,
         sidebar: Sidebar::new(&ui),
+        matches_tab: Default::default(),
         selector: Selector::default(),
         marked: MarkedPages::default(),
         mouse: None,
@@ -155,9 +153,12 @@ fn connect(ui: &MainWindow) {
     ui.on_hover(|x, y| with_app(|app| app.hover((x, y))));
     ui.on_leave_view(|| with_app(App::leave_view));
     ui.on_copy_link_address(|| with_app(App::copy_address));
-    ui.on_find_edited(|text| with_app(|app| app.find(&text)));
+    ui.on_find_edited(|text| with_app(|app| app.find_typed(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));
-    ui.on_find_closed(|| with_app(App::end_search));
+    ui.on_find_closed(|| with_app(App::close_search));
+    ui.on_show_matches(|shown| with_app(|app| app.show_matches(shown)));
+    ui.on_open_match(|row| with_app(|app| app.open_match(row)));
+    ui.on_point_at_match(|row, is_there| with_app(|app| app.point_at_match(row, is_there)));
     ui.on_sidebar_changed(|| with_app(App::view_changed));
     ui.on_list_wheel(|dy| with_app(|app| app.list_wheel(dy)));
     ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
@@ -165,24 +166,27 @@ fn connect(ui: &MainWindow) {
     ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
     ui.on_open_page(|page| with_app(|app| app.jump_to_page(page as u32)));
     ui.on_list_key(|text| {
-        let key = ListKey::from_key(&text);
-        if let Some(key) = key {
-            with_app(|app| app.list_key(key));
+        let mut is_taken = false;
+        if let Some(key) = ListKey::from_key(&text) {
+            with_app(|app| is_taken = app.list_key(key));
         }
-        key.is_some()
+        is_taken
     });
     let weak = ui.as_weak();
     ui.on_key(move |text, ctrl, shift, alt| {
         let Some(command) = Command::from_key(&text, Modifiers { ctrl, shift, alt }) else {
             return false;
         };
-        // The first four move the focus or call back, which the busy application would miss.
+        // The first five move the focus or call back, which the busy application would miss.
         match (command, weak.upgrade()) {
             (Command::EnterPage, Some(ui)) => ui.invoke_edit_page(),
             (Command::Find, Some(ui)) if ui.get_has_document() => ui.invoke_open_find(),
+            (Command::ListMatches, Some(ui)) if ui.get_has_document() => ui.invoke_list_matches(),
             (Command::Leave, Some(ui)) => {
                 let mut done = false;
-                with_app(|app| done = app.leave(ui.get_find_focused()));
+                // The list of matches is a part of the search.
+                let in_search = ui.get_find_focused() || ui.get_matches_focused();
+                with_app(|app| done = app.leave(in_search));
                 if !done {
                     ui.invoke_close_find();
                 }

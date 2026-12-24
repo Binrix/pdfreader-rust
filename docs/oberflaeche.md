@@ -25,16 +25,18 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Auswahl aufheben | Klick, Esc |
 | Suchen | Strg+F, Schaltfläche, Menü; Esc im Suchfeld schließt, im Dokument erst nach der Auswahl |
 | Nächster, vorheriger Treffer | F3 oder Enter im Suchfeld; mit Umschalt rückwärts |
+| Alle Treffer auflisten | Strg+Umschalt+F, Schaltfläche in der Suchleiste, Reiter „Matches“ |
 | Seitenleiste ein- und ausblenden | F4, Schaltfläche, Menü |
 | In der Gliederung | Pfeil hoch/runter, Pos1/Ende wählen; Pfeil rechts/links klappt auf und zu; Enter oder Leertaste springt |
 | In den Miniaturen | Pfeiltasten, Pos1/Ende |
+| In der Trefferliste | Pfeil hoch/runter, Bild auf/ab, Pos1/Ende wählen; Enter, Leertaste oder Klick springt |
 | Breite der Seitenleiste | am Rand ziehen; dort angewählt Pfeil links/rechts |
 | Zoomen | Strg+Rad am Mauszeiger, Strg+Plus/Minus, Schaltflächen; feste Stufen von 10 bis 1600 % |
 | Tatsächliche Größe | Strg+0 oder Klick auf die Prozentzahl |
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 

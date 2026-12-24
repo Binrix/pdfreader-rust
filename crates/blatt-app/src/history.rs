@@ -4,7 +4,7 @@
 //! that a slow disk is never felt. Several windows share the file: each change is carried
 //! out on what is in it at that moment, not on what this window has read before.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -19,7 +19,10 @@ use crate::spot::Spot;
 /// free while a document opens.
 const DELAY: Duration = Duration::from_secs(1);
 /// How long to wait for another window that is writing, and how often to look.
-const PATIENCE: (Duration, Duration) = (Duration::from_millis(500), Duration::from_millis(5));
+///
+/// Writing takes a few milliseconds, but on a busy computer several windows can add up to a
+/// second. So this only gives up on a window that hangs.
+const PATIENCE: (Duration, Duration) = (Duration::from_secs(5), Duration::from_millis(5));
 
 /// What the threads share.
 struct Shared {
@@ -249,13 +252,16 @@ fn lock(path: &Path) -> Option<File> {
         .open(lock_path(path))
         .ok()?;
     let start = Instant::now();
-    while file.try_lock().is_err() {
-        if start.elapsed() > PATIENCE.0 {
-            return None;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < PATIENCE.0 => {
+                thread::sleep(PATIENCE.1);
+            }
+            // The other window hangs, or the file system has no locks.
+            Err(_) => return None,
         }
-        thread::sleep(PATIENCE.1);
     }
-    Some(file)
 }
 
 #[cfg(test)]

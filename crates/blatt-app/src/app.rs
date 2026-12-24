@@ -9,6 +9,7 @@ mod expected;
 mod find;
 mod links;
 mod lists;
+mod matches;
 mod motion;
 mod recent;
 mod select;
@@ -63,6 +64,7 @@ pub struct App {
     /// Where the next search starts, unless the user has scrolled since.
     search_from: Option<Anchor>,
     sidebar: Sidebar,
+    matches_tab: matches::MatchesTab,
     selector: Selector,
     /// The highlighted areas of the selection.
     marked: MarkedPages,
@@ -266,6 +268,12 @@ impl App {
                         self.news = true;
                     }
                 }
+                Message::MatchedText {
+                    generation,
+                    search,
+                    page,
+                    text,
+                } => self.matched_text_arrived(generation, search, page, text),
                 Message::PageText {
                     generation,
                     page,
@@ -308,7 +316,7 @@ impl App {
             return;
         }
         if self.search.as_mut().is_some_and(Search::settle) {
-            self.reveal_match();
+            self.scroll_to_match();
         } else {
             self.show();
         }

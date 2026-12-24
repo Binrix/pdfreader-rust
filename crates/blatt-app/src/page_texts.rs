@@ -5,10 +5,9 @@
 //! needs. So only the pages around the view are kept, and copying reads the
 //! others again.
 
-use std::collections::BTreeMap;
 use std::iter;
 use std::ops::{ControlFlow, Range, RangeInclusive};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -16,6 +15,8 @@ use blatt_text::SelectableText;
 
 use crate::document::{Message, Outbox};
 use crate::links::PageLinks;
+use crate::near_pages::NearPages;
+use crate::requests::Requests;
 use crate::text::Source;
 
 /// Memory for the text of the pages around the view, about 35 of the densest
@@ -37,31 +38,22 @@ impl Page {
 }
 
 /// The pages that have arrived; the ones in view and as many around them as fit.
-pub struct PageCache {
-    pages: BTreeMap<u32, Page>,
-    /// Bytes taken.
-    size: usize,
-    limit: usize,
-}
+pub struct PageCache(NearPages<Page>);
 
 impl PageCache {
     /// Makes room for `limit` bytes of text and links.
     pub fn new(limit: usize) -> Self {
-        Self {
-            pages: BTreeMap::new(),
-            size: 0,
-            limit,
-        }
+        Self(NearPages::new(limit))
     }
 
     /// Returns the text of a page if it is there.
     pub fn get(&self, page: u32) -> Option<&Arc<SelectableText>> {
-        self.pages.get(&page).map(|p| &p.text)
+        self.0.get(page).map(|p| &p.text)
     }
 
     /// Returns the links of a page if they are there, which they are together with its text.
     pub fn links(&self, page: u32) -> Option<&PageLinks> {
-        self.pages.get(&page).map(|p| &p.links)
+        self.0.get(page).map(|p| &p.links)
     }
 
     /// Returns the text of all pages that are there in `range`.
@@ -69,14 +61,11 @@ impl PageCache {
         &self,
         range: RangeInclusive<u32>,
     ) -> impl Iterator<Item = (u32, Arc<SelectableText>)> {
-        let pages = self.pages.range(range);
-        pages.map(|(&number, page)| (number, Arc::clone(&page.text)))
+        let pages = self.0.in_range(range);
+        pages.map(|(number, page)| (number, Arc::clone(&page.text)))
     }
 
-    /// Keeps the text and the links of a page.
-    ///
-    /// If there are too many, the pages farthest from those `in_view` go, but
-    /// never these and never the new one: somebody has asked for it.
+    /// Keeps the text and the links of a page, see [`NearPages::insert`].
     pub fn insert(
         &mut self,
         page: u32,
@@ -85,132 +74,57 @@ impl PageCache {
         in_view: Range<u32>,
     ) {
         let new = Page { text, links };
-        self.size += new.size();
-        if let Some(old) = self.pages.insert(page, new) {
-            self.size -= old.size();
-        }
-        let distance = |page: u32| {
-            let after = (page + 1).saturating_sub(in_view.end);
-            in_view.start.saturating_sub(page).max(after)
-        };
-        while self.size > self.limit {
-            let others = self.pages.keys().copied().filter(|&p| p != page);
-            let farthest = others.max_by_key(|&p| distance(p));
-            let Some(farthest) = farthest.filter(|&p| distance(p) > 0) else {
-                return;
-            };
-            if let Some(old) = self.pages.remove(&farthest) {
-                self.size -= old.size();
-            }
-        }
+        let size = new.size();
+        self.0.insert(page, new, size, in_view);
     }
 
     /// Returns whether there is room for pages that are not in view.
     pub fn has_room(&self) -> bool {
-        self.size < self.limit / 2
+        self.0.has_room()
     }
 
     /// Returns the memory taken, in bytes.
     #[cfg(test)]
     fn size(&self) -> usize {
-        self.size
+        self.0.size()
     }
 }
 
 /// The thread that reads the pages somebody wants to select on; dropping this ends it.
-pub struct PageReader(Arc<Shared>);
-
-#[derive(Default)]
-struct Shared {
-    state: Mutex<State>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct State {
-    /// Pages to read, the next one last.
-    wanted: Vec<u32>,
-    /// Pages that are being read or on their way to the UI thread.
-    under_way: Vec<u32>,
-    is_closed: bool,
-}
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // No code that can panic runs while the lock is held.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Waits for the next page to read; `None` after `patience`, or once nobody wants any more.
-    fn next(&self, patience: Option<Duration>) -> Option<u32> {
-        let mut state = self.lock();
-        loop {
-            if state.is_closed {
-                return None;
-            }
-            if let Some(page) = state.wanted.pop() {
-                state.under_way.push(page);
-                return Some(page);
-            }
-            state = match patience {
-                None => self
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner),
-                Some(time) => {
-                    let waited = self.changed.wait_timeout(state, time);
-                    let (state, timeout) = waited.unwrap_or_else(PoisonError::into_inner);
-                    if timeout.timed_out() && state.wanted.is_empty() {
-                        return None;
-                    }
-                    state
-                }
-            };
-        }
-    }
-}
+pub struct PageReader(Arc<Requests<u32>>);
 
 impl PageReader {
     /// Prepares reading `source`; the document is opened with the first page.
     pub fn new(source: Arc<Source>, generation: u64, outbox: Outbox) -> Self {
-        let shared = Arc::new(Shared::default());
-        let reader = Arc::clone(&shared);
+        let requests = Arc::new(Requests::default());
+        let reader = Arc::clone(&requests);
         // Without the thread nothing can be selected, but the document can still be read.
         let _ = thread::Builder::new()
             .name("page text".into())
             .spawn(move || read(&reader, &source, generation, &outbox));
-        Self(shared)
+        Self(requests)
     }
 
     /// Asks for the text of `pages`, the most urgent first, instead of what was asked for before.
     ///
     /// Each page arrives as [`Message::PageText`].
     pub fn want(&self, pages: &[u32]) {
-        let mut state = self.0.lock();
-        state.wanted.clear();
-        let State {
-            wanted, under_way, ..
-        } = &mut *state;
-        wanted.extend(pages.iter().rev().filter(|page| !under_way.contains(page)));
-        if !state.wanted.is_empty() {
-            self.0.changed.notify_one();
-        }
+        self.0.replace(pages);
     }
 
     /// Notes that the UI thread has got the text of `page`, which can be asked for again.
     pub fn arrived(&self, page: u32) {
-        self.0.lock().under_way.retain(|&p| p != page);
+        self.0.arrived(|&other| other == page);
     }
 }
 
 impl Drop for PageReader {
     fn drop(&mut self) {
-        self.0.lock().is_closed = true;
-        self.0.changed.notify_one();
+        self.0.close();
     }
 }
 
-fn read(shared: &Shared, source: &Source, generation: u64, outbox: &Outbox) {
+fn read(requests: &Requests<u32>, source: &Source, generation: u64, outbox: &Outbox) {
     let deliver = |page: u32, text: SelectableText, links: PageLinks| {
         outbox.send(Message::PageText {
             generation,
@@ -219,13 +133,13 @@ fn read(shared: &Shared, source: &Source, generation: u64, outbox: &Outbox) {
             links,
         })
     };
-    while let Some(first) = shared.next(None) {
+    while let Some(first) = requests.next(None) {
         let Some(doc) = source.document() else {
             // Without text there is nothing to select, and no reason to ask again.
             deliver(first, SelectableText::default(), PageLinks::default());
             continue;
         };
-        let more = iter::from_fn(|| shared.next(Some(KEEP_FONTS)));
+        let more = iter::from_fn(|| requests.next(Some(KEEP_FONTS)));
         let pages = iter::once(first).chain(more).map(|page| page as usize);
         doc.for_each_page_text(pages, |page, text| {
             let text = SelectableText::new(text.unwrap_or_default());
@@ -300,22 +214,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_page_is_read_once_until_it_has_arrived() {
-        let shared = Shared::default();
-        let reader = PageReader(Arc::new(shared));
-        let taken = || reader.0.next(Some(Duration::ZERO));
-        reader.want(&[4, 5]);
-        assert_eq!(taken(), Some(4));
-        // The view asks again with every frame.
-        reader.want(&[4, 5]);
-        reader.want(&[4, 6]);
-        assert_eq!((taken(), taken()), (Some(6), None));
-        reader.arrived(4);
-        reader.want(&[4, 6]);
-        assert_eq!((taken(), taken()), (Some(4), None));
-    }
-
-    #[test]
     fn broken_documents_answer_with_empty_pages() {
         let broken = Source::new(Arc::from(&b"not a PDF"[..]));
         let (reader, inbox) = reader(Arc::new(broken));
@@ -331,11 +229,6 @@ pub mod tests {
         drop(reader);
         while inbox.wait(Duration::from_secs(20)).is_some() {}
         assert!(inbox.is_closed());
-    }
-
-    fn insert(cache: &mut PageCache, page: u32, in_view: Range<u32>) {
-        let text = Arc::new(SelectableText::default());
-        cache.insert(page, text, PageLinks::default(), in_view);
     }
 
     #[test]
@@ -357,38 +250,5 @@ pub mod tests {
         assert_eq!(cache.links(0).unwrap().at(at), Some(0));
         assert!(cache.get(0).unwrap().has_text_at(at));
         assert!(cache.links(1).is_none());
-    }
-
-    #[test]
-    fn pages_far_from_the_view_go_first() {
-        let text = SelectableText::default();
-        let mut cache = PageCache::new(3 * text.size());
-        for page in [10, 11, 12] {
-            insert(&mut cache, page, 10..12);
-        }
-        insert(&mut cache, 9, 9..11);
-        let kept = |cache: &PageCache| cache.pages.keys().copied().collect::<Vec<_>>();
-        assert_eq!(kept(&cache), [9, 10, 11]);
-        insert(&mut cache, 500, 499..502);
-        assert_eq!(kept(&cache), [10, 11, 500]);
-        assert_eq!(cache.size(), 3 * text.size());
-        insert(&mut cache, 500, 499..502);
-        assert_eq!(cache.size(), 3 * text.size());
-    }
-
-    #[test]
-    fn pages_in_view_stay_even_past_the_limit() {
-        let mut cache = PageCache::new(0);
-        for page in 0..4 {
-            insert(&mut cache, page, 0..4);
-        }
-        assert_eq!(cache.pages.len(), 4);
-        insert(&mut cache, 4, 3..5);
-        let kept = |cache: &PageCache| cache.pages.keys().copied().collect::<Vec<_>>();
-        assert_eq!(kept(&cache), [3, 4]);
-        // The page where a selection begins, out of view before its text was there.
-        insert(&mut cache, 90, 3..5);
-        assert_eq!(kept(&cache), [3, 4, 90]);
-        assert!(!cache.has_room() && PageCache::new(LIMIT).has_room());
     }
 }
