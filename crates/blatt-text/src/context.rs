@@ -24,10 +24,10 @@ pub struct MatchedText {
 impl MatchedText {
     /// Returns the whole text, with one blank between words and between lines.
     ///
-    /// It has no control characters. What the font gives no meaning is a single
-    /// U+FFFD, however many characters that are, and a dotted line is a single “…”. A word that is hyphenated at the end of a
-    /// line is in one piece. As nothing tells whether a plain hyphen there belongs to the
-    /// word, it stays before a capital letter and where the query has it.
+    /// It has no control characters. What the font gives no meaning is a single U+FFFD, however
+    /// many characters that are, and a dotted line is a single “…”. A word that is hyphenated at
+    /// the end of a line is in one piece. As nothing tells whether a plain hyphen there belongs
+    /// to the word, it stays before a capital letter and where the query has it.
     pub fn text(&self) -> &str {
         &self.text
     }
