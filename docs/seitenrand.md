@@ -66,7 +66,7 @@ Die Lupe im Fenster ist nur das Zeichen der Suche. Eine Ansicht, die einen Aussc
 
 ## Messwerte
 
-„Vorher“ ist `efe3631`. Ryzen 5 2600X, RX 580, 125 % Skalierung.
+„Vorher“ ist `72420c0`. Ryzen 5 2600X, RX 580, 125 % Skalierung.
 
 ### Rand
 

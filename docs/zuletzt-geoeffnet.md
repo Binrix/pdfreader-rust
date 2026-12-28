@@ -100,7 +100,7 @@ Bisher schrieben `--bench`, `--startup` und der Pixeltest am Ende die Einstellun
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fenster, Release-Build mit LTO. „Vorher“ ist `755793e`, beide Programme abwechselnd. Median, in Klammern kleinster und größter Wert. „Neu“ hat immer 200 Dokumente in `recent.txt`.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fenster, Release-Build mit LTO. „Vorher“ ist `09d4666`, beide Programme abwechselnd. Median, in Klammern kleinster und größter Wert. „Neu“ hat immer 200 Dokumente in `recent.txt`.
 
 ### Start
 

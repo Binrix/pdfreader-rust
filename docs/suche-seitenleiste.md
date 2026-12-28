@@ -152,7 +152,7 @@ Nicht verglichen werden Bereiche mit Scrollbalken, der Rand des aktuellen Treffe
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Fenster 1250×1125 Pixel, Release-Build mit LTO, Rechner ohne nennenswerte Last. „Vorher“ ist `d3e5d61`, auf demselben Rechner direkt im Wechsel gemessen.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Fenster 1250×1125 Pixel, Release-Build mit LTO, Rechner ohne nennenswerte Last. „Vorher“ ist `f79d2b0`, auf demselben Rechner direkt im Wechsel gemessen.
 
 ### Start
 
@@ -187,7 +187,7 @@ Mit offenen Miniaturen ist die Dokumentansicht schmaler, die Spalten sind also n
 
 ### Suche
 
-Vorher ist der Stand `d8be3ca`, der jede Suche neu lesen ließ. Beide Programme liefen abwechselnd, mit 6 Such-Threads. Angegeben ist der Median, in Klammern kleinster und größter Wert. Die Zeiten im Fenster sind auf ein Bild genau, also etwa 8 ms.
+Vorher ist der Stand `7041e28`, der jede Suche neu lesen ließ. Beide Programme liefen abwechselnd, mit 6 Such-Threads. Angegeben ist der Median, in Klammern kleinster und größter Wert. Die Zeiten im Fenster sind auf ein Bild genau, also etwa 8 ms.
 
 | | Haushaltsanhang (1.298 Seiten) vorher | nachher | `irs-p17-2023` (142 Seiten) vorher | nachher |
 | --- | --- | --- | --- | --- |
@@ -218,7 +218,7 @@ Die letzten beiden Zeilen betreffen tausende Hervorhebungen gleichzeitig im Bild
 
 ### Viele Treffer im Bild
 
-`--bench-find` sucht jetzt bei sechs Zoomstufen nach „e“ und scrollt jeweils zwei Sekunden. Danach schaltet es bei 25 % zehnmal weiter, tippt „ent“ und zoomt mit Treffern durch zehn Stufen. „Vorher“ ist `3c89b0a` mit demselben Ablauf. Je 3 Läufe abwechselnd, Release-Build mit LTO, maximiertes Fenster (2560 × 1440), übrige Last höchstens 18 %. Angegeben ist der Median, in Klammern kleinster und größter Wert. „Verpasst“ sind Bilder über 12,5 ms, „Arbeit“ ist die Rechenzeit des UI-Threads je Bild.
+`--bench-find` sucht jetzt bei sechs Zoomstufen nach „e“ und scrollt jeweils zwei Sekunden. Danach schaltet es bei 25 % zehnmal weiter, tippt „ent“ und zoomt mit Treffern durch zehn Stufen. „Vorher“ ist `2be60e1` mit demselben Ablauf. Je 3 Läufe abwechselnd, Release-Build mit LTO, maximiertes Fenster (2560 × 1440), übrige Last höchstens 18 %. Angegeben ist der Median, in Klammern kleinster und größter Wert. „Verpasst“ sind Bilder über 12,5 ms, „Arbeit“ ist die Rechenzeit des UI-Threads je Bild.
 
 **Haushaltsanhang (1.298 Seiten)**
 

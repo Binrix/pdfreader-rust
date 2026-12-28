@@ -37,7 +37,7 @@ Mehr entsteht nicht, die übrigen 20 Programme braucht Blatt nie. Beim Öffnen d
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Release-Build mit LTO. „Vorher“ ist `f5a4488`. Beide Programme liefen abwechselnd, der Bildschirm war an, die übrige Last höchstens 28 %. Angegeben ist der Median, in Klammern kleinster und größter Wert.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Release-Build mit LTO. „Vorher“ ist `b2d28f4`. Beide Programme liefen abwechselnd, der Bildschirm war an, die übrige Last höchstens 28 %. Angegeben ist der Median, in Klammern kleinster und größter Wert.
 
 ### Start
 

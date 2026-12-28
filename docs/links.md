@@ -82,7 +82,7 @@ Blatt fragt nicht. Ob es das soll, ist offen.
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fenster, Release-Build mit LTO. „Vorher“ ist `b4f14d7`, beide Programme abwechselnd. Median, in Klammern kleinster und größter Wert. Am Rechner wurde nebenher gearbeitet, die übrige Last lag bei 2 bis 36 %.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fenster, Release-Build mit LTO. „Vorher“ ist `a0e97bc`, beide Programme abwechselnd. Median, in Klammern kleinster und größter Wert. Am Rechner wurde nebenher gearbeitet, die übrige Last lag bei 2 bis 36 %.
 
 ### Vergleich mit vorher
 

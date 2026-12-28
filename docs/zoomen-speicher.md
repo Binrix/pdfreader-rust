@@ -71,7 +71,7 @@ Dazu startet Blatt damit rund 12 ms schneller. **Preis:** rund 20 MB mehr nach d
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Release-Build mit LTO. „Vorher“ ist `ad8419d` mit der erweiterten Messung. Beide Programme liefen abwechselnd, der Bildschirm war an, die übrige Last höchstens 36 %, meist unter 10 %. Angegeben ist der Median, in Klammern kleinster und größter Wert. „Verpasst“ sind Bilder über 12,5 ms, „Arbeit“ ist die längste Rechenzeit des UI-Threads für ein Bild.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Release-Build mit LTO. „Vorher“ ist `21a2a04` mit der erweiterten Messung. Beide Programme liefen abwechselnd, der Bildschirm war an, die übrige Last höchstens 36 %, meist unter 10 %. Angegeben ist der Median, in Klammern kleinster und größter Wert. „Verpasst“ sind Bilder über 12,5 ms, „Arbeit“ ist die längste Rechenzeit des UI-Threads für ein Bild.
 
 ### Start
 

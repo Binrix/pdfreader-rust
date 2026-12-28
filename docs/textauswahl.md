@@ -77,7 +77,7 @@ Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fens
 
 ### Ohne Auswahl, im Vergleich
 
-„Vorher“ ist `b30871a`, beide Programme abwechselnd, `irs-p17-2023`.
+„Vorher“ ist `9c49f14`, beide Programme abwechselnd, `irs-p17-2023`.
 
 | | vorher | nachher |
 | --- | --- | --- |

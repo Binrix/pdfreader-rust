@@ -148,7 +148,7 @@ Wie viel das ausmacht, zeigt „schnell gezoomt“ in den Messwerten: Der nächs
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Release-Build mit LTO. „Vorher“ ist `f111c6f`. Beide Programme liefen abwechselnd, die übrige Last lag bei 1 bis 21 %. Angegeben ist der Median, in Klammern kleinster und größter Wert.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, Release-Build mit LTO. „Vorher“ ist `29afb9b`. Beide Programme liefen abwechselnd, die übrige Last lag bei 1 bis 21 %. Angegeben ist der Median, in Klammern kleinster und größter Wert.
 
 ### Ohne Fenster
 

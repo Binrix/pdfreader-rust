@@ -90,7 +90,7 @@ Zwei Bilder Wartezeit fallen kaum auf, eine langsamere erste Suche träfe dagege
 
 ## Messwerte
 
-Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fenster, Release-Build mit LTO. „Vorher“ ist `5ad8985`, beide Programme abwechselnd. Median, in Klammern kleinster und größter Wert.
+Ryzen 5 2600X, RX 580, 2560×1440 bei 120 Hz, 125 % Skalierung, maximiertes Fenster, Release-Build mit LTO. „Vorher“ ist `9034a04`, beide Programme abwechselnd. Median, in Klammern kleinster und größter Wert.
 
 ### Vergleich mit vorher, Liste geschlossen
 

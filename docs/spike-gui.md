@@ -14,7 +14,7 @@ Stand 21.12.2026 · iced 0.14.0 (wgpu) gegen Slint 1.19.1 (FemtoVG/OpenGL) · Re
 
 ## Aufbau
 
-Zwei gleichwertige Prototypen unter [`spikes/`](../spikes), außerhalb des Workspace, weil jedes Toolkit gut 3 Minuten Release-Build und rund 500 Crates mitbringt. Nach der Entscheidung für Slint wurde der iced-Prototyp entfernt; er liegt in der Git-Historie (Commit `0d57865`, `spikes/gui-iced`).
+Zwei gleichwertige Prototypen unter [`spikes/`](../spikes), außerhalb des Workspace, weil jedes Toolkit gut 3 Minuten Release-Build und rund 500 Crates mitbringt. Nach der Entscheidung für Slint wurde der iced-Prototyp entfernt; er liegt in der Git-Historie (Commit `3629b30`, `spikes/gui-iced`).
 
 - Werkzeugleiste mit zwei Buttons, Statustext und Suchfeld, darunter die Seiten in einer Scroll-Ansicht.
 - Seiten rendert hayro auf einem Hintergrund-Thread als ganze Seiten bei Zoom 1,5 (893×1263 px); gemeinsamer Code in [`spikes/shared/spike.rs`](../spikes/shared/spike.rs).
@@ -93,4 +93,4 @@ cargo run --release --manifest-path spikes/gui-slint/Cargo.toml -- --bench 8
 
 Weitere Optionen: `--speed 3000` (px/s), `--hz 120` (Bildwiederholrate des Monitors), `--pages 30`, `--scale 1.5`, eine eigene PDF als letztes Argument. Ohne `--bench` bleibt das Fenster offen und lässt sich von Hand bedienen. `SLINT_BACKEND` wählt den Renderer.
 
-Den iced-Prototyp stellt `git checkout 0d57865 -- spikes/gui-iced` wieder her; dort wählt `ICED_PRESENT_MODE` bzw. `WGPU_BACKEND` den Grafikmodus.
+Den iced-Prototyp stellt `git checkout 3629b30 -- spikes/gui-iced` wieder her; dort wählt `ICED_PRESENT_MODE` bzw. `WGPU_BACKEND` den Grafikmodus.
