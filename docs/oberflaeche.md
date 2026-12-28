@@ -16,7 +16,9 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Zuletzt geöffnete Datei öffnen | Klick in der Startansicht; dort Pfeil hoch/runter, Pos1/Ende wählen, Enter oder Leertaste öffnet; Menü „Open recent“ |
 | Aus der Liste entfernen | Kreuz am Eintrag, Entf; alle mit „Clear list“ in Startansicht oder Menü |
 | Scrollen | Mausrad, Scrollbalken, Pfeiltasten, Bild auf/ab, Leertaste (Umschalt: zurück), Pos1/Ende |
-| Seite wechseln | Pfeil links/rechts, solange die Seite in die Breite passt |
+| Seite oder Paar wechseln | Pfeil links/rechts, solange die Seite in die Breite passt; beim Blättern auch alle Eingaben zum Scrollen, sobald die Seite zu Ende ist |
+| Zwei Seiten nebeneinander | Strg+3, Schaltfläche, Menü „Two pages“; Titelseite allein: Menü „Cover page on its own“ |
+| Blättern statt durchgehend scrollen | Strg+4, Menü „Page by page“ |
 | Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl oder Seitenname („iv“), Enter; Esc bricht ab |
 | Text auswählen | ziehen; Doppelklick Wort, Dreifachklick Zeile, Umschalt+Klick erweitert; Strg+A alles |
 | Kopieren | Strg+C, Rechtsklick, Menü |
@@ -36,11 +38,11 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
-Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\settings.txt`, eine Zeile je Wert. Unlesbare Werte werden einzeln durch Vorgaben ersetzt.
+Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%\Blatt\settings.txt`, eine Zeile je Wert. Unlesbare Werte werden einzeln durch Vorgaben ersetzt.
 
 ## Aufbau
 
@@ -53,6 +55,7 @@ Fenstergröße, Maximierung, Skalierung und Zoom stehen in `%APPDATA%\Blatt\sett
 | `pixels` | Pixelpuffer, in den die Render-Threads schreiben und aus dem Slint zeichnet | ja |
 | `tiles` | gleicht die Kacheln im Fenster mit dem Kern ab | ja |
 | `scroll`, `zoom`, `keys`, `settings` | Rechnen und Übersetzen, ohne Fenster testbar | nein |
+| `app/arrange`, `page_turns` | Anordnung wechseln, wann das Mausrad blättert, siehe [seitenanordnung.md](seitenanordnung.md) | nur `app/arrange` |
 | `bench` | Messungen, nur mit Feature `bench` | ja |
 | `spot`, `recent`, `history` | Stelle im Dokument, Liste der zuletzt geöffneten Dateien, Lesen und Schreiben im Hintergrund, siehe [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) | nein |
 | `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |

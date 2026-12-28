@@ -1,6 +1,6 @@
 # Viewer-Kern (`blatt-view`)
 
-Stand 22.12.2026 · Schritte 4 und 9 aus dem [Fahrplan](fahrplan.md), seither geändert in [zoomen-speicher.md](zoomen-speicher.md) und [seitenrand.md](seitenrand.md)
+Stand 22.12.2026 · Schritte 4 und 9 aus dem [Fahrplan](fahrplan.md), seither geändert in [zoomen-speicher.md](zoomen-speicher.md), [seitenrand.md](seitenrand.md) und [seitenanordnung.md](seitenanordnung.md)
 
 Die Crate `crates/blatt-view` übernimmt, was sich in den Kachel-Spikes ([spike-gui-2.md](spike-gui-2.md), [spike-gui-3.md](spike-gui-3.md)) bewährt hat, als Bibliothek ohne Oberfläche. Sie hängt nur von `blatt-render` ab, besitzt keine Threads und blockiert nie. Die Oberfläche ruft sie auf dem UI-Thread auf und verteilt die Render-Aufträge selbst auf Worker-Threads. `Viewer` ist `Send` und kann deshalb auch auf einem anderen Thread entstehen und die erste Seite planen.
 
@@ -21,7 +21,8 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 |---|---|
 | `Viewer::new(seitengrößen, Config)` | Seitengrößen in Punkt; Start bei Zoom 1, Geräteskalierung 1, leerem Viewport |
 | `set_view(zoom, geräteskalierung, Rect) -> Plan` | alles auf einmal setzen, ohne den Viewport zu verschieben; Einstieg vor dem Fenster mit der gespeicherten Geometrie |
-| `set_viewport(Rect) -> Plan` | Viewport in Geräte-Pixeln des Dokuments; der Kern übernimmt ihn unverändert, das Scrollen bleibt bei der Oberfläche. Ein leerer Viewport verwirft nichts |
+| `arrange(anordnung, zoom, geräteskalierung, größe, stelle) -> Plan` | Anordnung und Zoom in einem Schritt setzen. `stelle` bekommt das neue Layout und nennt den Viewport darin; so entstehen nur ein Layout und ein Plan |
+| `set_viewport(Rect) -> Plan` | Viewport in Geräte-Pixeln des Dokuments; der Kern übernimmt ihn unverändert, das Scrollen bleibt bei der Oberfläche. Ein leerer Viewport verwirft nichts. Beim Blättern verschiebt eine neue Höhe die Reihen; der Viewport geht mit seiner Reihe mit |
 | `set_zoom(zoom, anker) -> Plan` | Der Dokumentpunkt unter dem Anker (relativ zum Viewport) bleibt stehen; den neuen Viewport liest die UI mit `viewport()` zurück |
 | `set_device_scale(s) -> Plan` | Monitorwechsel: neues Layout, der Viewport wächst mit und behält seine Mitte |
 | `set_budget(bytes) -> Plan` | Budget ändern und sofort verdrängen |
@@ -55,11 +56,11 @@ Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige
 
 ## Bausteine
 
-1. **Layout** (`Layout`): Seiten untereinander, waagerecht zentriert, mit Abstand (`page_gap` in logischen Pixeln × Geräteskalierung, also unabhängig vom Zoom). Alle Positionen sind ganze Geräte-Pixel, die Seitengröße kommt aus `TileGrid` und passt damit genau zu den gerenderten Pixeln. Die Seite wird je Achse auf diese ganzen Pixel gestreckt. Wer zwischen Punkt und Pixel umrechnet, nimmt deshalb `PageSlot::scale_x` und `scale_y`, nicht `Layout::scale` (siehe [seitenrand.md](seitenrand.md)). Gerendert wird in Skalierung = Zoom × Geräteskalierung, also bei 125 % Windows-Skalierung in echter Bildschirmauflösung. `pages_in` findet die Seiten eines Bereichs per Binärsuche.
+1. **Layout** (`Layout`): Reihen aus einer oder zwei Seiten (`Arrangement`) untereinander, jede für sich waagerecht zentriert, mit Abstand (`page_gap` in logischen Pixeln × Geräteskalierung, also unabhängig vom Zoom). Alle Positionen sind ganze Geräte-Pixel, die Seitengröße kommt aus `TileGrid` und passt damit genau zu den gerenderten Pixeln. Die Seite wird je Achse auf diese ganzen Pixel gestreckt. Wer zwischen Punkt und Pixel umrechnet, nimmt deshalb `PageSlot::scale_x` und `scale_y`, nicht `Layout::scale` (siehe [seitenrand.md](seitenrand.md)). Gerendert wird in Skalierung = Zoom × Geräteskalierung, also bei 125 % Windows-Skalierung in echter Bildschirmauflösung. `pages_in` und `to_page` finden die Reihe per Binärsuche. Beim Blättern hat jede Reihe mindestens die Höhe des Fensters für sich, siehe [seitenanordnung.md](seitenanordnung.md).
 2. **Planer**: Reihenfolge eines Plans:
    1. grobe Seitenbilder für sichtbare Seiten ohne Abdeckung (siehe 5), nächste Seite zuerst;
    2. sichtbare Render-Kacheln (`Priority::Visible`), von der Bildmitte aus – laut Spike wird die Mitte so 11–34 ms früher scharf;
-   3. das feste Vorausladefenster (`Priority::Neighbor`), das den Viewport um `prefetch` Viewport-Größen je Seite erweitert (Standard 1,0), nächste zuerst.
+   3. das feste Vorausladefenster (`Priority::Neighbor`), das den Viewport um `prefetch` Viewport-Größen je Seite erweitert (Standard 1,0), nächste zuerst. Beim Blättern gehört auch der Anfang der nächsten und der vorigen Reihe dazu, wenn er weiter weg liegt.
 
    Render-Aufrufe sind 1024 px groß. Ein leerer Viewport ändert nichts: Der Plan enthält dann die bisherigen offenen Aufträge in ihrer Reihenfolge.
 3. **Kachel-Cache**: Einheit ist die Render-Kachel; der Render-Thread hat sie schon in GPU-Kacheln zu 256 px zerlegt. Das Budget zählt die RGBA-Bytes. Verdrängt wird in dieser Reihenfolge:
@@ -105,7 +106,6 @@ Ein Test läuft mit zwei echten Worker-Threads über `JobQueue` und scrollt dabe
 
 - **Pixel nach dem Hochladen**: Kern und Oberfläche teilen sich die RGBA-Daten, aber die GPU hat sie noch einmal als Textur. Später könnte die UI die Daten nach dem Hochladen freigeben und das Budget die Texturen zählen.
 - **Gesten-Zoom** mit beliebigen Zwischenwerten: Während der Geste nur skalieren (die Ersatzsuche liefert das Bild) und am Ende auf eine Stufe einrasten, sonst entsteht pro Zwischenwert ein eigener Cache-Satz.
-- **Zoom-Modi** wie Seitenbreite und ganze Seite sowie Seitendrehung (`/Rotate`) fehlen. Seiten unterschiedlicher Breite werden zentriert.
 - **Seitengrößen** müssen beim Öffnen alle bekannt sein. Bei sehr langen Dokumenten ist zu prüfen, wie schnell hayro sie liefert; sonst Platzhaltergrößen und Nachlayout.
 - **Miniaturen** (`Priority::Thumbnail`) nutzt der Kern noch nicht; hayro rastert sie wie den Vorrat.
 - **Abbruch laufender Aufrufe**: hayro 0.10 kann nicht mitten im Rendern abbrechen. Auf schwachen Rechnern und bei großen Scans ist zu prüfen, ob das nötig wird.
