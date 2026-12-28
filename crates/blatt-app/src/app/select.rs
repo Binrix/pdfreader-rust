@@ -222,7 +222,7 @@ impl App {
         self.edge_speed() != (0.0, 0.0)
     }
 
-    fn edge_speed(&self) -> (f32, f32) {
+    pub(super) fn edge_speed(&self) -> (f32, f32) {
         let logical = |size: f64| size as f32 / self.view.scale;
         self.mouse.map_or((0.0, 0.0), |mouse| {
             let size = (logical(self.view.width), logical(self.view.height));
@@ -267,8 +267,9 @@ impl App {
         }
         if is_needed && document.page_texts.has_room() {
             let count = document.viewer.layout().pages().len() as u32;
-            pages.extend((visible.end < count).then_some(visible.end));
-            pages.extend(visible.start.checked_sub(1));
+            let row = 1 + u32::from(document.viewer.arrangement().pairs);
+            pages.extend(visible.end..count.min(visible.end + row));
+            pages.extend((visible.start.saturating_sub(row)..visible.start).rev());
         }
         pages.retain(|&page| document.page_texts.get(page).is_none());
         if pages != self.wanted_texts {

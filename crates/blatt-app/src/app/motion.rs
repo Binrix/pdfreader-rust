@@ -2,14 +2,15 @@
 
 use std::time::{Duration, Instant};
 
-use blatt_view::{Point, Rect};
+use blatt_view::{Arrangement, Point, Rect};
 use slint::TimerMode;
 
 use super::{App, view, with_app};
 use crate::keys::Command;
+use crate::page_turns::Wheel;
 use crate::pixels::Viewer;
 use crate::scroll::{self, Bar};
-use crate::zoom::{self, ZoomMode};
+use crate::zoom::{self, RowSize, ZoomMode};
 
 /// Slint reports 60 pixels per wheel notch; browsers scroll by about 100.
 pub(super) const WHEEL_FACTOR: f32 = 100.0 / 60.0;
@@ -35,10 +36,14 @@ impl App {
         let zoom = document.viewer.zoom();
         let (layout, viewport) = document.layout_and_viewport();
         let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
-        let paged = self.zoom == ZoomMode::FitPage && scroll::page_fits(layout, viewport, page);
+        // Turning pages has a rule of its own for the ends of a page.
+        let whole = self.zoom == ZoomMode::FitPage
+            && !self.is_paged()
+            && scroll::row_fits(layout, viewport, page);
         let line = LINE * f64::from(self.view.scale);
         let screen = viewport.height * SCREEN;
-        let sideways = layout.width() > viewport.width;
+        let sideways = layout.room(page).width > viewport.width;
+        let arrangement = self.settings.arrangement;
         match command {
             Command::Open
             | Command::EnterPage
@@ -57,18 +62,30 @@ impl App {
             Command::ActualSize => self.set_zoom(ZoomMode::Percent(100), None),
             Command::FitWidth => self.set_zoom(ZoomMode::FitWidth, None),
             Command::FitPage => self.set_zoom(ZoomMode::FitPage, None),
-            Command::LineUp => self.scroll_by(0.0, -line, true),
-            Command::LineDown => self.scroll_by(0.0, line, true),
+            Command::TogglePairs => self.rearrange(Arrangement {
+                pairs: !arrangement.pairs,
+                ..arrangement
+            }),
+            Command::ToggleCover => self.rearrange(Arrangement {
+                cover: !arrangement.cover,
+                ..arrangement
+            }),
+            Command::TogglePaged => self.rearrange(Arrangement {
+                paged: !arrangement.paged,
+                ..arrangement
+            }),
+            Command::LineUp => self.scroll_or_turn(-line, true),
+            Command::LineDown => self.scroll_or_turn(line, true),
             Command::LineLeft if sideways => self.scroll_by(-line, 0.0, true),
             Command::LineRight if sideways => self.scroll_by(line, 0.0, true),
-            Command::LineLeft => self.go_to_page(page.saturating_sub(1)),
-            Command::LineRight => self.go_to_page(page + 1),
-            Command::ScreenUp if paged => self.go_to_page(page.saturating_sub(1)),
-            Command::ScreenDown if paged => self.go_to_page(page + 1),
-            Command::ScreenUp => self.scroll_by(0.0, -screen, true),
-            Command::ScreenDown => self.scroll_by(0.0, screen, true),
-            Command::Start => self.scroll_by(0.0, f64::MIN / 2.0, false),
-            Command::End => self.scroll_by(0.0, f64::MAX / 2.0, false),
+            Command::LineLeft => self.go_to_row(true),
+            Command::LineRight => self.go_to_row(false),
+            Command::ScreenUp if whole => self.go_to_row(true),
+            Command::ScreenDown if whole => self.go_to_row(false),
+            Command::ScreenUp => self.scroll_or_turn(-screen, true),
+            Command::ScreenDown => self.scroll_or_turn(screen, true),
+            Command::Start => self.go_to_end(true),
+            Command::End => self.go_to_end(false),
         }
     }
 
@@ -83,15 +100,44 @@ impl App {
         }
     }
 
+    /// Goes to the start of the next page or pair, or of the previous one if `up`.
+    fn go_to_row(&mut self, up: bool) {
+        // Before the first one, the start of that one is left.
+        if let Some(page) = self.row_beside(up).or(up.then_some(0)) {
+            self.go_to_page(page);
+        }
+    }
+
+    /// Goes to the end of the document, or to its start if `up`.
+    fn go_to_end(&mut self, up: bool) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        if !self.is_paged() {
+            let far = if up { f64::MIN / 2.0 } else { f64::MAX / 2.0 };
+            return self.scroll_by(0.0, far, false);
+        }
+        let last = document.viewer.sizes().len().saturating_sub(1);
+        let page = if up { 0 } else { last as u32 };
+        self.fit_row(page);
+        if let Some(document) = &self.document {
+            let (layout, viewport) = document.layout_and_viewport();
+            let moved = self.scroller.turn_to(layout, viewport, page, !up);
+            self.move_to(moved);
+        }
+    }
+
     /// Turns to a page; unlike after a jump, there is no going back.
     pub(super) fn go_to_page(&mut self, page: u32) {
+        let pages = self.document.as_ref().map_or(0, |d| d.viewer.sizes().len());
+        if page as usize >= pages {
+            return;
+        }
+        self.fit_row(page);
         let Some(document) = &self.document else {
             return;
         };
         let (layout, viewport) = document.layout_and_viewport();
-        if page as usize >= layout.pages().len() {
-            return;
-        }
         let moved = self.scroller.go_to_page(layout, viewport, page);
         self.sidebar.pin(None);
         self.search_from = None;
@@ -118,7 +164,20 @@ impl App {
         };
         let distance = |d: f32| -f64::from(d * WHEEL_FACTOR * scale);
         let notch = dx.abs().max(dy.abs()) >= NOTCH;
-        self.scroll_by(distance(dx), distance(dy), notch);
+        if !self.is_paged() {
+            return self.scroll_by(distance(dx), distance(dy), notch);
+        }
+        if dx != 0.0 {
+            self.scroll_by(distance(dx), 0.0, notch);
+        }
+        if dy != 0.0 {
+            let is_at_end = self.is_at_end(distance(dy));
+            match self.page_turns.wheel(dy, is_at_end, Instant::now()) {
+                Wheel::Scroll => self.scroll_by(0.0, distance(dy), notch),
+                Wheel::Turn => self.turn(dy > 0.0),
+                Wheel::Nothing => {}
+            }
+        }
     }
 
     /// Scrolls by a distance in device pixels.
@@ -136,14 +195,34 @@ impl App {
             return;
         };
         let (layout, viewport) = document.layout_and_viewport();
+        let page = layout.row_in(viewport).map_or(0, |row| row.pages.start);
+        let room = layout.room(page);
         let to = Point::new(
             x.map_or(viewport.x, |p| {
-                Bar::offset(p, viewport.width, layout.width())
+                room.x + Bar::offset(p, viewport.width, room.width)
             }),
             y.map_or(viewport.y, |p| {
                 Bar::offset(p, viewport.height, layout.height())
             }),
         );
+        if self.is_paged() && y.is_some() {
+            // The row that fills most of a view there.
+            let middle = to.y + viewport.height / 2.0;
+            let row = layout.row_in(Rect {
+                y: middle,
+                ..viewport
+            });
+            let page = row.map_or(0, |row| row.pages.start);
+            if self.fit_row(page) {
+                return self.move_to(None);
+            }
+            let Some(document) = &self.document else {
+                return;
+            };
+            let (layout, viewport) = document.layout_and_viewport();
+            let moved = self.scroller.scroll_in(layout, viewport, page, to);
+            return self.move_to(moved);
+        }
         let moved = self.scroller.scroll_to(layout, viewport, to, false);
         self.move_to(moved);
     }
@@ -192,6 +271,11 @@ impl App {
         let elapsed = now.duration_since(self.last_step);
         self.last_step = now;
         self.sidebar.advance(elapsed);
+        let past_end = self.edge_speed().1;
+        let drags_on = self.is_paged() && past_end != 0.0 && self.is_at_end(f64::from(past_end));
+        if self.page_turns.drag(drags_on.then_some(elapsed)) {
+            return self.turn(past_end < 0.0);
+        }
         let mut viewport = self.scroller.advance(document.viewer.viewport(), elapsed);
         if let Some((dx, dy)) = self.edge_step(elapsed)
             && let Some(document) = &self.document
@@ -216,10 +300,10 @@ impl App {
             .scroller
             .current_page(viewer.layout(), viewport)
             .unwrap_or(0);
-        let Some(slot) = viewer.layout().page(page) else {
+        let Some(row) = RowSize::of(viewer.arrangement(), viewer.sizes(), page) else {
             return;
         };
-        let zoom = mode.zoom(slot.size, self.view);
+        let zoom = mode.zoom(row, self.view);
         let anchor =
             anchor.unwrap_or_else(|| Point::new(viewport.width / 2.0, viewport.height / 2.0));
         let mut plan = viewer.set_zoom(zoom, anchor);
@@ -270,6 +354,20 @@ impl App {
         if viewer.device_scale() != self.view.scale {
             viewer.set_device_scale(self.view.scale);
         }
+        if viewer.arrangement() != self.settings.arrangement {
+            // It has changed while the document was opening.
+            let spot = self.scroller.spot(viewer.layout(), viewer.viewport());
+            viewer.arrange(
+                self.settings.arrangement,
+                viewer.zoom(),
+                self.view.scale,
+                (self.view.width, self.view.height),
+                |layout, start| {
+                    spot.and_then(|spot| spot.viewport(layout, start))
+                        .unwrap_or(start)
+                },
+            );
+        }
         let old = viewer.viewport();
         let plan = viewer.set_viewport(viewer.layout().clamp_viewport(Rect::new(
             old.x + (old.width - self.view.width) / 2.0,
@@ -283,8 +381,8 @@ impl App {
         let page = self
             .scroller
             .current_page(viewer.layout(), viewer.viewport());
-        let size = page.and_then(|p| viewer.layout().page(p)).map(|p| p.size);
-        if size.is_some_and(|size| self.zoom.zoom(size, self.view) != viewer.zoom()) {
+        let row = page.and_then(|p| RowSize::of(viewer.arrangement(), viewer.sizes(), p));
+        if row.is_some_and(|row| self.zoom.zoom(row, self.view) != viewer.zoom()) {
             let top = Point::new(self.view.width / 2.0, 0.0);
             self.set_zoom(self.zoom, Some(top));
         }
@@ -300,9 +398,10 @@ fn fitted_viewport(viewer: &Viewer, mode: ZoomMode, page: u32) -> Option<Rect> {
         ZoomMode::FitWidth => viewport.y,
         ZoomMode::FitPage => origin.y,
     };
-    Some(layout.clamp_viewport(Rect {
+    let fitted = Rect {
         x: origin.x,
         y,
         ..viewport
-    }))
+    };
+    Some(layout.clamp_to(fitted, page))
 }

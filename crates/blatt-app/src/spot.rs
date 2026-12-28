@@ -12,7 +12,8 @@ pub struct Spot {
     /// What is in the top left corner of the view, or `None` if that is where a jump to
     /// `page` leads.
     ///
-    /// Never on a later page than `page`. A corner in the gap above a page has a negative `y`.
+    /// Never on a later page than `page`. A corner in the gap above a page has a negative `y`,
+    /// one on the left page of a pair can be relative to the right one and have a negative `x`.
     pub corner: Option<PagePoint>,
 }
 
@@ -23,12 +24,9 @@ impl Spot {
         if start.viewport(layout, viewport) == Some(viewport) {
             return start;
         }
-        let corner = layout
-            .to_page(Point::new(viewport.x, viewport.y))
-            .map(|corner| below_gap(layout, viewport, corner));
         Self {
             page,
-            corner: corner.filter(|corner| corner.page <= page),
+            corner: corner(layout, viewport, page).filter(|corner| corner.page <= page),
         }
     }
 
@@ -46,48 +44,101 @@ impl Spot {
 
     /// Returns the viewport that shows this spot, of the same size as `viewport`.
     ///
-    /// Returns `None` if the document has no such page.
+    /// Pages that fit into its width are centered. Returns `None` if the document has no such
+    /// page.
     pub fn viewport(self, layout: &Layout, viewport: Rect) -> Option<Rect> {
-        let page = self.corner.map_or(self.page, |corner| corner.page);
-        let slot = layout.page(page)?;
-        let start = scroll::page_origin(layout, viewport, page)?;
-        let to = self.corner.map_or(start, |corner| {
-            let gap = slot.rect.y - start.y;
-            // The page can have shrunk since, and the gap is the same at every zoom.
-            let down = (corner.y * slot.scale_y).clamp(-gap, slot.rect.height);
-            let across = (corner.x * slot.scale_x).clamp(-gap, slot.rect.width);
-            let fits = slot.rect.width + 2.0 * gap <= viewport.width;
-            Point::new(
-                if fits { start.x } else { slot.rect.x + across },
-                slot.rect.y + down,
-            )
-        });
-        Some(layout.clamp_viewport(Rect {
+        let found = self.find(layout, viewport, true)?;
+        // The page beside the one in the corner can be higher and push everything down.
+        if layout.arrangement().pairs {
+            return Some(scroll::with_page(layout, found, self.page));
+        }
+        Some(found)
+    }
+
+    /// Returns the viewport that shows this spot exactly as it was, if the zoom is the same.
+    pub fn same_viewport(self, layout: &Layout, viewport: Rect) -> Option<Rect> {
+        self.find(layout, viewport, false)
+    }
+
+    fn find(self, layout: &Layout, viewport: Rect, centers: bool) -> Option<Rect> {
+        let start = scroll::page_origin(layout, viewport, self.page)?;
+        let to = match self.corner {
+            None => start,
+            Some(corner) => {
+                let row = layout.row_of(corner.page)?;
+                if corner.page != self.page && row.pages.contains(&self.page) {
+                    // They were on top of each other and are side by side now. The page the
+                    // user is on begins at the same height of the view as before.
+                    let above = below_corner(layout, corner)?;
+                    let slot = layout.page(self.page)?;
+                    Point::new(start.x, slot.rect.y - above)
+                } else {
+                    place(layout, viewport, corner, centers)?
+                }
+            }
+        };
+        let moved = Rect {
             x: to.x,
             y: to.y,
             ..viewport
-        }))
+        };
+        Some(layout.clamp_to(moved, self.page))
     }
 }
 
-/// Expresses a place in the gap below a page relative to the next one, which it belongs to.
-fn below_gap(layout: &Layout, viewport: Rect, place: PagePoint) -> PagePoint {
-    let next = place.page + 1;
-    match (layout.page(place.page), layout.page(next)) {
-        (Some(slot), Some(below)) if viewport.y >= slot.rect.bottom() => PagePoint {
-            page: next,
-            x: (viewport.x - below.rect.x) / below.scale_x,
-            y: (viewport.y - below.rect.y) / below.scale_y,
-        },
-        _ => place,
+/// Returns the upper left corner of a view, on the page that is closest to `page` among those
+/// in the uppermost row in view.
+///
+/// Whatever the arrangement, the page after that one is then the first of the next row.
+fn corner(layout: &Layout, viewport: Rect, page: u32) -> Option<PagePoint> {
+    let above = layout.to_page(Point::new(viewport.x, viewport.y))?;
+    let mut row = layout.row_of(above.page)?;
+    if viewport.y >= row.rect.bottom() {
+        // The gap below a row belongs to the next one.
+        row = layout.row_of(row.pages.end).unwrap_or(row);
     }
+    let slot = layout.page(page.clamp(row.pages.start, row.pages.end - 1))?;
+    Some(PagePoint {
+        page: slot.index,
+        x: (viewport.x - slot.rect.x) / slot.scale_x,
+        y: (viewport.y - slot.rect.y) / slot.scale_y,
+    })
+}
+
+/// Returns the height from a corner down to where the next page began, below that of the corner.
+fn below_corner(layout: &Layout, corner: PagePoint) -> Option<f64> {
+    let slot = layout.page(corner.page)?;
+    Some(slot.rect.height - corner.y * slot.scale_y + layout.spacing().gap)
+}
+
+/// Returns the origin of a view with `corner` in its upper left corner.
+fn place(layout: &Layout, viewport: Rect, corner: PagePoint, centers: bool) -> Option<Point> {
+    let slot = layout.page(corner.page)?;
+    if !centers {
+        return layout.from_page(corner);
+    }
+    let row = layout.row_of(corner.page)?.rect;
+    let gap = layout.spacing().gap;
+    // The page can have shrunk since, and the gap is the same at every zoom.
+    let down = (corner.y * slot.scale_y).clamp(-gap, row.height);
+    let left = row.x - slot.rect.x - gap;
+    let across = (corner.x * slot.scale_x).clamp(left, slot.rect.width);
+    let fits = row.width + 2.0 * gap <= viewport.width;
+    let x = if fits {
+        scroll::page_origin(layout, viewport, corner.page)?.x
+    } else {
+        slot.rect.x + across
+    };
+    Some(Point::new(x, slot.rect.y + down))
 }
 
 #[cfg(test)]
 mod tests {
     use blatt_render::Size;
+    use blatt_view::{Arrangement, Spacing};
 
     use super::*;
+    use crate::scroll::Scroller;
 
     const GAP: f64 = 16.0;
 
@@ -229,5 +280,106 @@ mod tests {
         let viewport = spot.viewport(&layout, view(250.0, 150.0)).unwrap();
         assert_eq!(viewport.y, layout.page(4).unwrap().rect.bottom());
         assert!(viewport.right() <= layout.width());
+    }
+
+    const PAIRS: Arrangement = Arrangement {
+        pairs: true,
+        cover: false,
+        paged: false,
+    };
+
+    /// Every arrangement there is.
+    fn arrangements() -> impl Iterator<Item = Arrangement> {
+        (0..8).map(|n| Arrangement {
+            pairs: n & 1 != 0,
+            cover: n & 2 != 0,
+            paged: n & 4 != 0,
+        })
+    }
+
+    fn arranged(pages: usize, scale: f32, arrangement: Arrangement, height: f64) -> Layout {
+        let sizes: Vec<Size> = layout(1.0).pages()[..pages]
+            .iter()
+            .map(|p| p.size)
+            .collect();
+        let spacing = Spacing {
+            gap: GAP,
+            spine: 4.0,
+            view_height: height,
+        };
+        Layout::arranged(&sizes, scale, arrangement, spacing)
+    }
+
+    #[test]
+    fn every_arrangement_finds_its_own_spots_again() {
+        for arrangement in arrangements() {
+            for (scale, width) in [(0.5, 900.0), (1.0, 900.0), (3.0, 700.0)] {
+                let layout = arranged(30, scale, arrangement, 600.0);
+                let scroller = Scroller::default();
+                for step in 0..300 {
+                    let share = f64::from(step) / 299.0;
+                    let x = layout.width() * (share * 7.0).fract();
+                    let wanted = Rect::new(x, layout.height() * share, width, 600.0);
+                    let viewport = layout.clamp_viewport(wanted);
+                    let page = scroller.current_page(&layout, viewport).unwrap();
+                    let spot = Spot::of(&layout, viewport, page);
+                    let same = spot.same_viewport(&layout, viewport).unwrap();
+                    assert!(near(same.x, viewport.x) && near(same.y, viewport.y));
+                    let again = spot.viewport(&layout, viewport).unwrap();
+                    assert!(near(again.y, viewport.y), "{arrangement:?}: {spot:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spots_lead_to_the_same_page_in_every_other_arrangement() {
+        for from in arrangements() {
+            let before = arranged(41, 1.0, from, 600.0);
+            for to in arrangements() {
+                let after = arranged(41, 0.7, to, 500.0);
+                for step in 0..100 {
+                    let y = before.height() * f64::from(step) / 199.0;
+                    let viewport = before.clamp_viewport(Rect::new(0.0, y, 900.0, 600.0));
+                    let page = Scroller::default().current_page(&before, viewport).unwrap();
+                    let spot = Spot::of(&before, viewport, page);
+                    let now = spot.viewport(&after, view(900.0, 500.0)).unwrap();
+                    let now = scroll::with_page(&after, now, page);
+                    let area = after.page(page).unwrap().rect;
+                    // The gap above a page belongs to it.
+                    let is_seen = area.inflate(0.0, GAP).intersects(&now);
+                    assert!(is_seen, "{from:?} {to:?} {spot:?} {now:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_line_at_the_top_stays_there_when_pages_become_pairs() {
+        let single = arranged(20, 1.0, Arrangement::default(), 600.0);
+        let pairs = arranged(20, 1.0, PAIRS, 600.0);
+        for page in [10, 7] {
+            let line = PagePoint {
+                page,
+                x: 0.0,
+                y: 300.0,
+            };
+            let y = single.from_page(line).unwrap().y;
+            let viewport = single.clamp_viewport(Rect::new(0.0, y, 1300.0, 500.0));
+            let now = Spot::of(&single, viewport, page).viewport(&pairs, viewport);
+            let there = pairs.from_page(line).unwrap().y;
+            assert!(near(now.unwrap().y, there));
+        }
+    }
+
+    #[test]
+    fn a_page_that_moves_beside_the_one_above_keeps_its_height() {
+        let single = arranged(20, 1.0, Arrangement::default(), 600.0);
+        let pairs = arranged(20, 1.0, PAIRS, 600.0);
+        // Page 5 begins in the middle of the view, below page 4.
+        let top = |layout: &Layout| layout.page(5).unwrap().rect.y;
+        let viewport = single.clamp_viewport(Rect::new(0.0, top(&single) - 200.0, 1300.0, 500.0));
+        let now = Spot::of(&single, viewport, 5).viewport(&pairs, viewport);
+        assert_eq!(now.unwrap().y, top(&pairs) - 200.0);
     }
 }

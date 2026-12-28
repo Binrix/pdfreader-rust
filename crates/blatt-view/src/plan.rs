@@ -32,7 +32,8 @@ pub(crate) struct Wanted {
 
 /// Lists the render tiles that overlap `viewport` or the prefetch window.
 ///
-/// The window reaches `prefetch` viewport sizes beyond each side.
+/// The window reaches `prefetch` viewport sizes beyond each side. In a paged arrangement, the
+/// starts of the rows before and after the one in view belong to it as well.
 pub(crate) fn wanted(layout: &Layout, viewport: Rect, edge: u32, prefetch: f64) -> Wanted {
     let mut out = Wanted::default();
     if viewport.is_empty() {
@@ -49,10 +50,13 @@ pub(crate) fn wanted(layout: &Layout, viewport: Rect, edge: u32, prefetch: f64) 
         let end = (((hi - origin) / e).ceil().max(0.0) as u32).min(n);
         first..end
     };
-    for slot in layout.pages_in(window) {
+    let areas = std::iter::once(window).chain(starts_beside(layout, viewport, prefetch));
+    let slots = areas.flat_map(|area| layout.pages_in(area).map(move |slot| (area, slot)));
+    for (area, slot) in slots {
+        let is_window = area == window;
         let grid = TileGrid::with_edge(slot.size, scale, edge);
-        for row in span(window.y, window.bottom(), slot.rect.y, grid.rows) {
-            for col in span(window.x, window.right(), slot.rect.x, grid.cols) {
+        for row in span(area.y, area.bottom(), slot.rect.y, grid.rows) {
+            for col in span(area.x, area.right(), slot.rect.x, grid.cols) {
                 let (w, h) = grid.tile_size(col, row);
                 let rect = Rect::new(
                     slot.rect.x + f64::from(col * edge),
@@ -60,7 +64,7 @@ pub(crate) fn wanted(layout: &Layout, viewport: Rect, edge: u32, prefetch: f64) 
                     f64::from(w),
                     f64::from(h),
                 );
-                if !rect.intersects(&window) {
+                if !rect.intersects(&area) || !is_window && rect.intersects(&window) {
                     continue;
                 }
                 let c = rect.center();
@@ -83,11 +87,34 @@ pub(crate) fn wanted(layout: &Layout, viewport: Rect, edge: u32, prefetch: f64) 
     out
 }
 
+/// Returns what a view shows that turns to the start of the next or the previous row, or
+/// nothing if the arrangement is not paged.
+fn starts_beside(
+    layout: &Layout,
+    viewport: Rect,
+    prefetch: f64,
+) -> impl Iterator<Item = Rect> + use<> {
+    let is_paged = layout.arrangement().paged && prefetch > 0.0;
+    let row = is_paged.then(|| layout.row_in(viewport)).flatten();
+    let start = |page: u32| {
+        layout.page(page)?;
+        Some(layout.clamp_to(Rect { y: 0.0, ..viewport }, page))
+    };
+    let [next, previous] = row.map_or([None, None], |row| {
+        [
+            start(row.pages.end),
+            row.pages.start.checked_sub(1).and_then(start),
+        ]
+    });
+    next.into_iter().chain(previous)
+}
+
 #[cfg(test)]
 mod tests {
     use blatt_render::Size;
 
     use super::*;
+    use crate::layout::{Arrangement, Spacing};
 
     const PAGE: Size = Size {
         width: 100.0,
@@ -127,5 +154,43 @@ mod tests {
         let w = wanted(&layout, Rect::new(0.0, 0.0, 100.0, 140.0), 64, 0.0);
         let total: usize = w.visible.iter().map(Want::bytes).sum();
         assert_eq!(total, 100 * 140 * 4);
+    }
+
+    #[test]
+    fn a_paged_view_wants_the_starts_of_the_rows_beside_it() {
+        let tall = Size {
+            width: 100.0,
+            height: 1000.0,
+        };
+        let arrangement = Arrangement {
+            paged: true,
+            ..Arrangement::default()
+        };
+        let spacing = Spacing {
+            gap: 10.0,
+            spine: 0.0,
+            view_height: 100.0,
+        };
+        let layout = Layout::arranged(&[tall; 5], 1.0, arrangement, spacing);
+        // In the middle of page 2, far from both of its ends.
+        let room = layout.room(2);
+        let view = Rect::new(0.0, room.y + 500.0, 120.0, 100.0);
+        let w = wanted(&layout, view, 64, 1.0);
+        assert!(w.visible.iter().all(|w| w.key.page == 2));
+        let rows = |page| {
+            let on_page = w.prefetch.iter().filter(move |w| w.key.page == page);
+            on_page.map(|w| w.key.row).collect::<Vec<_>>()
+        };
+        for page in [1, 3] {
+            assert!(!rows(page).is_empty() && rows(page).iter().all(|&row| row < 2));
+        }
+        assert_eq!((rows(0), rows(4)), (vec![], vec![]));
+        // Close to the start of its page, the window and the start of the row are the same.
+        let w = wanted(&layout, layout.room(2), 64, 1.0);
+        let mut keys: Vec<_> = w.visible.iter().chain(&w.prefetch).map(|w| w.key).collect();
+        let count = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
     }
 }

@@ -57,6 +57,10 @@ export component MainWindow inherits Window {
     in property <int> zoom-percent: 100;
     in property <bool> fits-width;
     in property <bool> fits-page;
+    // How the pages are arranged.
+    in-out property <bool> two-pages <=> toolbar.two-pages;
+    in-out property <bool> cover-page <=> toolbar.cover-page;
+    in-out property <bool> page-by-page <=> toolbar.page-by-page;
 
     in-out property <bool> find-open;
     in property <string> find-status;
@@ -285,6 +289,7 @@ export component MainWindow inherits Window {
                     view := DocumentView {
                         page: root.page-label;
                         page-count: root.page-count;
+                        page-by-page: root.page-by-page;
                         copy => { root.run(Action.copy); }
                         select-all => { root.run(Action.select-all); }
                     }

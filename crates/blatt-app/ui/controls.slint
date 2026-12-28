@@ -215,6 +215,8 @@ export component ScrollBar inherits Rectangle {
     // Share of the document that is visible; 1 hides the bar.
     in property <float> visible-share: 1;
     in property <string> label;
+    // How far one step of assistive technology leads.
+    in property <float> step: 0.01;
     callback scroll-to(position: float);
 
     property <length> track: root.vertical ? root.height : root.width;
@@ -234,8 +236,8 @@ export component ScrollBar inherits Rectangle {
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
     accessible-value-step: 1;
-    accessible-action-increment => { root.scroll-to(root.position + 0.01); }
-    accessible-action-decrement => { root.scroll-to(root.position - 0.01); }
+    accessible-action-increment => { root.scroll-to(root.position + root.step); }
+    accessible-action-decrement => { root.scroll-to(root.position - root.step); }
     accessible-action-set-value(value) => {
         if value.is-float() { root.scroll-to(value.to-float() / 100); }
     }

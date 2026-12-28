@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use blatt_view::Arrangement;
+
 use crate::SidebarTab;
 use crate::zoom::ZoomMode;
 
@@ -39,7 +41,7 @@ impl From<Tab> for SidebarTab {
     }
 }
 
-/// Remembered window geometry, sidebar and zoom.
+/// Remembered window geometry, sidebar, zoom and arrangement of the pages.
 ///
 /// Besides restoring the window, these values let the first page render
 /// before the window exists, at the size it is going to have.
@@ -53,6 +55,7 @@ pub struct Settings {
     /// Size of the document view in device pixels.
     pub view: (f64, f64),
     pub zoom: ZoomMode,
+    pub arrangement: Arrangement,
     pub sidebar_open: bool,
     pub sidebar_tab: Tab,
     /// Width of the sidebar in logical pixels.
@@ -69,6 +72,7 @@ impl Default for Settings {
             device_scale: 1.0,
             view: (1000.0, 845.0),
             zoom: ZoomMode::default(),
+            arrangement: Arrangement::default(),
             sidebar_open: false,
             sidebar_tab: Tab::default(),
             sidebar_width: 240.0,
@@ -134,6 +138,9 @@ impl Settings {
                             .map_or(s.zoom, |v| ZoomMode::nearest(v as f32)),
                     }
                 }
+                "two-pages" => set_flag(&mut s.arrangement.pairs, value),
+                "cover-page" => set_flag(&mut s.arrangement.cover, value),
+                "page-by-page" => set_flag(&mut s.arrangement.paged, value),
                 "sidebar" => s.sidebar_open = value == "open",
                 "sidebar-tab" => {
                     s.sidebar_tab = match value {
@@ -147,13 +154,7 @@ impl Settings {
                         s.sidebar_width = v as f32;
                     }
                 }
-                "remember-files" => {
-                    s.remembers_files = match value.to_ascii_lowercase().as_str() {
-                        "true" => true,
-                        "false" => false,
-                        _ => s.remembers_files,
-                    }
-                }
+                "remember-files" => set_flag(&mut s.remembers_files, value),
                 _ => {}
             }
         }
@@ -173,6 +174,9 @@ impl Settings {
         let _ = writeln!(out, "device-scale = {}", self.device_scale);
         let _ = writeln!(out, "view = {} x {}", self.view.0, self.view.1);
         let _ = writeln!(out, "zoom = {zoom}");
+        let _ = writeln!(out, "two-pages = {}", self.arrangement.pairs);
+        let _ = writeln!(out, "cover-page = {}", self.arrangement.cover);
+        let _ = writeln!(out, "page-by-page = {}", self.arrangement.paged);
         let sidebar = if self.sidebar_open { "open" } else { "closed" };
         let _ = writeln!(out, "sidebar = {sidebar}");
         let tab = match self.sidebar_tab {
@@ -183,6 +187,15 @@ impl Settings {
         let _ = writeln!(out, "sidebar-width = {}", self.sidebar_width);
         let _ = writeln!(out, "remember-files = {}", self.remembers_files);
         out
+    }
+}
+
+/// Sets a flag to what `value` says, or leaves it if that is neither true nor false.
+fn set_flag(flag: &mut bool, value: &str) {
+    match value.to_ascii_lowercase().as_str() {
+        "true" => *flag = true,
+        "false" => *flag = false,
+        _ => {}
     }
 }
 
@@ -243,6 +256,11 @@ mod tests {
                 device_scale: 1.25,
                 view: (2560.0, 1289.0),
                 zoom,
+                arrangement: Arrangement {
+                    pairs: zoom == ZoomMode::FitPage,
+                    cover: true,
+                    paged: zoom == ZoomMode::FitWidth,
+                },
                 sidebar_open: true,
                 sidebar_tab: Tab::Outline,
                 sidebar_width: 312.8,
@@ -259,7 +277,7 @@ mod tests {
             "\u{0}\u{1}\u{fffd}",
             "=\n==\nzoom",
             "{\"zoom\": 3}",
-            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0\nremember-files = maybe",
+            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0\nremember-files = maybe\ntwo-pages = 2\ncover-page =\npage-by-page = yes",
         ] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
         }

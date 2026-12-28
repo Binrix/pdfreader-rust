@@ -80,6 +80,8 @@ export component DocumentView inherits Rectangle {
     // Number or label of the current page.
     in property <string> page;
     in property <int> page-count;
+    // Whether the view turns pages instead of scrolling from one to the next.
+    in property <bool> page-by-page;
     // The matches of a search.
     in property <MarkSet> hits;
     in property <[Area]> current-hits;
@@ -248,6 +250,8 @@ export component DocumentView inherits Rectangle {
         height: parent.height - (root.share-x < 1 ? 16px : 4px);
         position: root.scroll-y;
         visible-share: root.share-y;
+        // Less than a page would lead back to the same one.
+        step: root.page-by-page ? max(0.01, root.share-y) : 0.01;
         scroll-to(position) => { root.scroll-to-y(position); }
     }
     ScrollBar {

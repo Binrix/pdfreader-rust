@@ -78,7 +78,10 @@ fn pdf(
 /// Runs the check with settings that start at a zoom of `percent` and returns its report.
 ///
 /// Reading begins at the upper edge of `page`, counted from 1, and a bit further down.
-fn check(folder: &Path, pdf: &Path, percent: u32, page: u32) -> String {
+///
+/// `arrangement` holds further lines of the settings. The script goes through every
+/// arrangement, but most of it runs in this one.
+fn check(folder: &Path, pdf: &Path, percent: u32, page: u32, arrangement: &str) -> String {
     let recent = format!(
         "file = {}\npage = {page}\ncorner = {page}, 0, 100\n",
         pdf.display()
@@ -87,7 +90,8 @@ fn check(folder: &Path, pdf: &Path, percent: u32, page: u32) -> String {
     for place in ["Blatt", "Library/Application Support/Blatt", "blatt"] {
         let place = folder.join(place);
         std::fs::create_dir_all(&place).unwrap();
-        std::fs::write(place.join("settings.txt"), format!("zoom = {percent}\n")).unwrap();
+        let settings = format!("zoom = {percent}\n{arrangement}");
+        std::fs::write(place.join("settings.txt"), settings).unwrap();
         std::fs::write(place.join("recent.txt"), &recent).unwrap();
     }
     let output = Command::new(env!("CARGO_BIN_EXE_blatt"))
@@ -135,13 +139,14 @@ fn every_frame_shows_what_the_viewer_core_asked_for() {
     let pdf = folder.join("stripes.pdf");
     std::fs::write(&pdf, striped_pdf(60)).unwrap();
     // Starting large, some stand-ins end within the last row of pixels of a page.
-    for (percent, page) in [(100, 1), (220, 23)] {
-        check(&folder, &pdf, percent, page);
+    let book = "two-pages = true\ncover-page = true\n";
+    for (percent, page, arrangement) in [(100, 1, ""), (220, 23, book)] {
+        check(&folder, &pdf, percent, page, arrangement);
     }
 
     let pdf = folder.join("black.pdf");
     std::fs::write(&pdf, black_pdf(60)).unwrap();
-    let report = check(&folder, &pdf, 100, 12);
+    let report = check(&folder, &pdf, 100, 11, "two-pages = true\n");
     assert!(report.contains("EDGES light in 0 frames"), "{report}");
     std::fs::remove_dir_all(&folder).unwrap();
 }

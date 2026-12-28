@@ -60,15 +60,16 @@ impl App {
         ui.set_origin_y((origin.y - viewport.y) as f32);
 
         let layout = viewer.layout();
+        let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        let room = layout.room(page);
         let (x, y) = (
-            Bar::new(viewport.x, viewport.width, layout.width()),
+            Bar::new(viewport.x - room.x, viewport.width, room.width),
             Bar::new(viewport.y, viewport.height, layout.height()),
         );
         ui.set_scroll_x(x.position);
         ui.set_scroll_y(y.position);
         ui.set_share_x(x.size);
         ui.set_share_y(y.size);
-        let page = self.scroller.current_page(layout, viewport).unwrap_or(0);
         if let Some(mouse) = &self.mouse
             && let Some(point) = mouse.point(layout, viewport, self.view.scale)
         {

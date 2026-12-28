@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
-    COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan, Point, Rect,
-    Viewer,
+    Arrangement, COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan,
+    Point, Rect, Viewer,
 };
 
 const PAGE: Size = Size {
@@ -99,6 +99,7 @@ fn config() -> Config {
         render_edge: 64,
         gpu_edge: 16,
         page_gap: 10.0,
+        spine_gap: 4.0,
         prefetch: 1.0,
         budget: usize::MAX,
         // Most tests look at the tile path alone; coarse images have their own tests.
@@ -921,4 +922,129 @@ fn old_level_survives_a_tight_budget_while_it_fills_a_gap() {
 fn viewer_can_move_between_threads() {
     fn assert_send<T: Send>() {}
     assert_send::<Viewer<Vec<u8>>>();
+}
+
+/// An environment with two pages per row, and only one row in view if `paged`.
+fn pairs(pages: usize, paged: bool, size: (f64, f64)) -> (Env, Plan) {
+    let mut env = Env::new(pages, config());
+    let arrangement = Arrangement {
+        pairs: true,
+        paged,
+        ..Arrangement::default()
+    };
+    let plan = env
+        .viewer
+        .arrange(arrangement, 1.0, 1.0, size, |_, start| start);
+    (env, plan)
+}
+
+#[test]
+fn both_pages_of_a_pair_are_drawn_on_whole_pixels() {
+    let (mut env, plan) = pairs(6, false, (500.0, 100.0));
+    env.run(&plan);
+    for zoom in [0.7, 1.3, 2.9] {
+        let plan = env.viewer.set_zoom(zoom, Point::new(300.0, 40.0));
+        env.run(&plan);
+        let frame = env.viewer.frame();
+        assert!(frame.complete);
+        assert!(frame.pages.iter().any(|p| p.index % 2 == 1));
+        for d in &frame.tiles {
+            assert!(d.sharp && d.dst.x.fract() == 0.0 && d.dst.y.fract() == 0.0);
+        }
+    }
+}
+
+#[test]
+fn zooming_keeps_the_point_under_the_mouse_on_either_page() {
+    for paged in [false, true] {
+        // Narrow enough to scroll in both directions.
+        let (mut env, _) = pairs(6, paged, (90.0, 70.0));
+        env.viewer.set_zoom(3.0, Point::new(45.0, 35.0));
+        let right = env.viewer.layout().pages()[3].rect;
+        let view = Rect::new(right.x - 30.0, right.y + 100.0, 90.0, 70.0);
+        env.viewer.set_viewport(view);
+        for (x, on_page) in [(5.0, 2), (75.0, 3)] {
+            let place = |viewer: &Viewer<Vec<u8>>| {
+                let v = viewer.viewport();
+                let at = Point::new(v.x + x, v.y + 20.0);
+                viewer.layout().to_page(at).unwrap()
+            };
+            let before = place(&env.viewer);
+            assert_eq!(before.page, on_page);
+            for zoom in [4.0, 9.0, 3.0] {
+                env.viewer.set_zoom(zoom, Point::new(x, 20.0));
+                let now = place(&env.viewer);
+                assert_eq!(now.page, on_page);
+                let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+                assert!(near(now.x, before.x) && near(now.y, before.y), "{now:?}");
+            }
+        }
+        // Between the pages, the gap stays under the mouse.
+        let spine = Point::new(28.0, 20.0);
+        for zoom in [8.0, 3.5, 12.0] {
+            env.viewer.set_zoom(zoom, spine);
+            let v = env.viewer.viewport();
+            let right = env.viewer.layout().pages()[3].rect;
+            assert!((right.x - v.x - 30.0).abs() <= 1.0, "{zoom}");
+        }
+    }
+}
+
+#[test]
+fn a_paged_view_turns_to_pages_that_are_ready() {
+    let size = (300.0, 200.0);
+    let (mut env, plan) = pairs(20, true, size);
+    env.run(&plan);
+    for row in 1..10 {
+        let layout = env.viewer.layout();
+        let view = layout.clamp_to(Rect::new(0.0, 0.0, size.0, size.1), 2 * row);
+        let plan = env.viewer.set_viewport(view);
+        let frame = env.viewer.frame();
+        let pages: Vec<u32> = frame.pages.iter().map(|p| p.index).collect();
+        assert_eq!(pages, [2 * row, 2 * row + 1]);
+        assert!(frame.complete, "row {row}");
+        env.run(&plan);
+    }
+}
+
+#[test]
+fn a_paged_view_stays_on_its_row_when_its_height_changes() {
+    let (mut env, _) = pairs(20, true, (300.0, 200.0));
+    let on = |viewer: &Viewer<Vec<u8>>| viewer.layout().row_in(viewer.viewport()).unwrap().pages;
+    let layout = env.viewer.layout();
+    let view = layout.clamp_to(Rect::new(0.0, 0.0, 300.0, 200.0), 8);
+    env.viewer.set_viewport(view);
+    for height in [500.0, 90.0, 1000.0, 200.0] {
+        let old = env.viewer.viewport();
+        env.viewer.set_viewport(Rect { height, ..old });
+        assert_eq!(on(&env.viewer), 8..10);
+        assert_eq!(env.viewer.viewport().height, height);
+        assert_eq!(env.viewer.frame().pages.len(), 2);
+    }
+    env.viewer.set_device_scale(2.0);
+    assert_eq!(on(&env.viewer), 8..10);
+    assert_eq!(env.viewer.viewport().height, 400.0);
+    env.viewer.set_viewport(Rect::default());
+    assert_eq!(env.viewer.layout().room(8).height, 400.0);
+}
+
+#[test]
+fn another_arrangement_keeps_the_tiles() {
+    let (mut env, plan) = pairs(6, false, (300.0, 150.0));
+    env.run(&plan);
+    let calls = env.fake.calls.load(Ordering::Relaxed);
+    let single = Arrangement::default();
+    let plan = env
+        .viewer
+        .arrange(single, 1.0, 1.0, (300.0, 150.0), |_, start| start);
+    assert!(env.viewer.frame().complete);
+    env.run(&plan);
+    let back = Arrangement {
+        pairs: true,
+        ..single
+    };
+    env.viewer
+        .arrange(back, 1.0, 1.0, (300.0, 150.0), |_, start| start);
+    assert!(env.viewer.frame().complete);
+    assert!(env.fake.calls.load(Ordering::Relaxed) <= calls + 20);
 }
