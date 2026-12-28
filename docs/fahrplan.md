@@ -1,6 +1,6 @@
 # Fahrplan
 
-Stand: 24. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
+Stand: 28. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
 
 Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte „wartet auf“ zeigt, was vorher fertig sein muss.
 
@@ -21,6 +21,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 12 | Links | Klick springt im Dokument oder öffnet Web- und Mailadressen, deren Ziel vorher zu sehen ist; Alt+Pfeil links geht zurück. Start und Bildrate unverändert. [links.md](links.md) |
 | 13 | Zuletzt geöffnete Dateien | Liste in Startansicht und Menü; jedes Dokument öffnet an der alten Stelle, schon im ersten Bild. Von Anfang an eingeschaltet, abschaltbar in `settings.txt`. [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) |
 | 14 | Trefferliste | Dritter Reiter der Seitenleiste mit Text und Seite zu jedem Treffer. 120 Bilder/s auch bei 684.633 Treffern, Start und Suche unverändert. [trefferliste.md](trefferliste.md) |
+| 15 | Einzel- und Doppelseite | Zwei Seiten nebeneinander, auf Wunsch mit einzelner Titelseite, und Blättern statt Scrollen. Umgeblätterte Seiten sind in Textdokumenten nach höchstens 11 ms scharf, die bisherige Ansicht ist so schnell wie vorher. [seitenanordnung.md](seitenanordnung.md) |
 
 ### Code-Bewertung
 
@@ -47,7 +48,7 @@ Zurückgestellt sind weitere Lints, das Zusammenlegen von `History` und Zustand 
 
 Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
-Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlen noch: Einzel- und Doppelseite und Drucken. Welche Funktion als Nächstes kommt, ist noch nicht entschieden.
+Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlt noch das Drucken.
 
 ## Bearbeiten 0.2
 
@@ -63,6 +64,7 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 - **Entpackte Bilder behalten:** Nach jedem Zoomschritt entpackt hayro ein großes Bild noch einmal. Das zu sparen, geht nur in hayro selbst, als Beitrag oder eigene Kopie, siehe [bildseiten.md](bildseiten.md). Noch nicht entschieden.
 - **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind der Dateidialog unter Linux und macOS, Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Die Lizenzliste der Abhängigkeiten ist Pflicht vor einer Veröffentlichung. Siehe [oberflaeche.md](oberflaeche.md).
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften. Im selben Schritt: Text durchsuchbar machen, dessen Schrift nur Glyphennummern nennt (`g138`), indem die installierte Originalschrift die Buchstaben liefert und die Zeichenbreiten die Zuordnung bestätigen. Mit Cambria und `pdfjs-TAMReview` passten im Versuch alle 80 Zeichen, siehe [suche-seitenleiste.md](suche-seitenleiste.md). Denkaufwand: high.
+- **Leserichtung von rechts nach links:** In japanischen oder arabischen Büchern stehen die Seiten eines Paars vertauscht, weil Blatt die Angabe in der PDF nicht auswertet. So entschieden am 28. Dezember 2026, Einzelheiten in [seitenanordnung.md](seitenanordnung.md).
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
 - **Slint:** Drei Detailfragen zur Lizenz stehen in [lizenz-slint.md](lizenz-slint.md). Die Frage zu Plugin-Panels muss geklärt sein, bevor die Plugin-API festgeschrieben wird.
 - **Text:** Suche in Arabisch und Hebräisch, Lesereihenfolge bei Tabellen, siehe [spike-text.md](spike-text.md). Beim Kopieren offen: Blatt beachtet ein Kopierverbot nicht, am Zeilenende getrennte Wörter bleiben getrennt, und „Alles auswählen“ nimmt auch unsichtbaren Text mit, siehe [textauswahl.md](textauswahl.md).
