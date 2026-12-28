@@ -10,6 +10,7 @@
 //! blatt --bench-select file.pdf   select with the mouse, scroll with everything selected, copy it
 //! blatt --bench-matches file.pdf   scroll through the list of matches, also while searching
 //! blatt --bench-links file.pdf   move the mouse over the links near the end of the document
+//! blatt --bench-pages file.pdf   scroll and zoom pairs of pages, turn pages, change the arrangement
 //! ```
 //!
 //! With the feature `pixel-check`, `--check-pixels` runs a script of its own
@@ -28,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use blatt_view::Rect;
+use blatt_view::{Arrangement, Rect};
 use slint::{Timer, TimerMode};
 
 use crate::app::{App, with_app};
@@ -50,6 +51,8 @@ const LETTER: f64 = 0.15;
 const ZOOM_STEPS: (u16, u16) = (48, 12);
 /// Seconds to look at the page between two of these steps.
 const LOOK: f64 = 0.1;
+/// Seconds between two repetitions of a key that is held, the fastest that Windows offers.
+const REPEAT: f64 = 1.0 / 30.0;
 /// How often the mouse reports a new position between two looks at the script, which
 /// makes 1,000 per second.
 const MOVES: usize = 4;
@@ -74,6 +77,16 @@ enum Act {
     /// Forgets the zooms so far and starts a new phase.
     Phase(&'static str),
     Zoom(&'static str, u16),
+    Mode(ZoomMode),
+    /// Arranges the pages in another way.
+    Arrange(Arrangement),
+    /// Presses a key once.
+    Press(Command),
+    /// Holds a key.
+    Hold(Command, f64),
+    /// Reports how long the changes since the last report took until everything was sharp, for
+    /// changes of the arrangement and keys.
+    ChangeReport,
     /// Waits until everything in view is sharp.
     Sharp,
     /// Reports how long the zooms since the last report took, and the memory.
@@ -146,6 +159,9 @@ enum Act {
 enum Order {
     Nothing,
     Zoom(u16),
+    Mode(ZoomMode),
+    Arrange(Arrangement),
+    Run(Command),
     ScrollTo(f64),
     GoTo(f64),
     /// Moves the mouse to these places one after another, without its button.
@@ -551,6 +567,104 @@ fn links_script() -> VecDeque<Act> {
     script
 }
 
+const PAIRS: Arrangement = Arrangement {
+    pairs: true,
+    cover: false,
+    paged: false,
+};
+
+const fn paged(arrangement: Arrangement) -> Arrangement {
+    Arrangement {
+        paged: true,
+        ..arrangement
+    }
+}
+
+const SINGLE: Arrangement = Arrangement {
+    pairs: false,
+    ..PAIRS
+};
+const BOOK: Arrangement = Arrangement {
+    cover: true,
+    ..PAIRS
+};
+
+/// Scrolls and zooms with two pages side by side, turns pages, and goes through the arrangements.
+fn pages_script() -> VecDeque<Act> {
+    let scroll = |speed| Act::Scroll {
+        speed,
+        seconds: 2.5,
+    };
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::Arrange(PAIRS),
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(0.7),
+        Act::Phase("pairs, scroll at 1.5"),
+        scroll(SPEED),
+        Act::Phase("pairs, fast scroll at 1.5"),
+        scroll(SPEED * 2.0),
+        Act::Phase("pairs, zoom steps"),
+    ]);
+    for i in [1, 2, 3, 2, 1, 0] {
+        script.extend([Act::Zoom("pairs", ZOOMS[i]), Act::Sharp, Act::Wait(0.4)]);
+    }
+    script.extend([
+        Act::ZoomReport,
+        Act::Mode(ZoomMode::FitWidth),
+        Act::Wait(0.3),
+        Act::Phase("pairs, scroll at full width"),
+        scroll(SPEED),
+        Act::Phase("change the arrangement"),
+    ]);
+    for arrangement in [SINGLE, PAIRS, BOOK, paged(BOOK), paged(SINGLE), SINGLE] {
+        script.extend([Act::Arrange(arrangement), Act::Sharp, Act::Wait(0.3)]);
+    }
+    script.push_back(Act::ChangeReport);
+    for (arrangement, zoom, turn, hold) in [
+        (
+            SINGLE,
+            ZoomMode::FitPage,
+            "turn whole pages",
+            "hold the key, whole pages",
+        ),
+        (
+            PAIRS,
+            ZoomMode::FitPage,
+            "turn whole pairs",
+            "hold the key, whole pairs",
+        ),
+        (
+            SINGLE,
+            ZoomMode::Percent(ZOOMS[0]),
+            "page down at 1.5",
+            "hold page down at 1.5",
+        ),
+    ] {
+        script.extend([
+            Act::Arrange(paged(arrangement)),
+            Act::Mode(zoom),
+            // Page down must not come to the end of the document.
+            Act::Press(Command::Start),
+            Act::Sharp,
+            Act::Wait(0.4),
+            Act::ChangeReport,
+            Act::Phase(turn),
+        ]);
+        for _ in 0..20 {
+            script.extend([Act::Press(Command::ScreenDown), Act::Sharp, Act::Wait(0.1)]);
+        }
+        script.extend([
+            Act::ChangeReport,
+            Act::Phase(hold),
+            Act::Hold(Command::ScreenDown, 2.5),
+            Act::Sharp,
+            Act::ChangeReport,
+        ]);
+    }
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -562,19 +676,19 @@ fn check_script() -> VecDeque<Act> {
     let list = |speed, seconds| Act::List { speed, seconds };
     let mut script = VecDeque::from([
         Act::FirstSharp,
-        wheel(125.0, 0.05, 3.0),
-        wheel(-125.0, 0.02, 1.5),
+        wheel(125.0, 0.05, 2.0),
+        wheel(-125.0, 0.02, 1.0),
         Act::Scroll {
             speed: SPEED,
-            seconds: 2.0,
+            seconds: 1.5,
         },
     ]);
     for zoom in [150, 200, 110, 67, 33, 100] {
-        script.extend([Act::Zoom("step", zoom), wheel(125.0, 0.04, 1.0)]);
+        script.extend([Act::Zoom("step", zoom), wheel(125.0, 0.04, 0.7)]);
     }
     script.extend([
         Act::Sidebar(Some(SidebarTab::Thumbnails)),
-        wheel(-250.0, 0.03, 1.5),
+        wheel(-250.0, 0.03, 1.0),
         Act::Find("the"),
         wheel(250.0, 0.04, 1.0),
     ]);
@@ -634,8 +748,8 @@ fn check_script() -> VecDeque<Act> {
             drag((0.3, 0.2), (0.6, 0.8), 0.5),
             wheel(125.0, 0.04, 0.4),
             drag((0.7, 0.8), (0.2, 0.1), 0.5),
-            drag((0.5, 0.5), (0.5, 1.2), 0.7),
-            drag((0.5, 0.5), (0.4, -0.2), 0.7),
+            drag((0.5, 0.5), (0.5, 1.2), 0.5),
+            drag((0.5, 0.5), (0.4, -0.2), 0.5),
             Act::Click((0.4, 0.4), 2),
             Act::Wait(0.1),
             Act::Click((0.45, 0.6), 3),
@@ -647,22 +761,52 @@ fn check_script() -> VecDeque<Act> {
         script.extend([
             Act::Zoom("with everything selected", zoom),
             Act::Find(text),
-            wheel(-250.0, 0.04, 0.8),
+            wheel(-250.0, 0.04, 0.4),
             Act::FindStep(5),
             Act::Wait(0.1),
         ]);
     }
     script.extend([drag((0.3, 0.2), (0.6, 0.8), 0.5), Act::Find("")]);
+    // Every arrangement, with matches and a selection, and changes in the middle of a movement.
+    script.push_back(Act::Find("the"));
+    for (arrangement, zoom) in [
+        (PAIRS, ZoomMode::FitWidth),
+        (paged(PAIRS), ZoomMode::FitPage),
+        (paged(BOOK), ZoomMode::FitWidth),
+        (BOOK, ZoomMode::Percent(150)),
+        (paged(SINGLE), ZoomMode::Percent(110)),
+        (SINGLE, ZoomMode::FitWidth),
+        (BOOK, ZoomMode::FitPage),
+        (paged(SINGLE), ZoomMode::FitPage),
+    ] {
+        script.extend([
+            wheel(125.0, 0.04, 0.1),
+            Act::Arrange(arrangement),
+            Act::Wait(0.1),
+            Act::Mode(zoom),
+            wheel(125.0, 0.04, 0.2),
+            Act::Hold(Command::ScreenDown, 0.15),
+            Act::Hold(Command::LineRight, 0.1),
+            drag((0.2, 0.3), (0.8, 0.9), 0.3),
+            Act::FindStep(3),
+            Act::Wait(0.05),
+            Act::Hold(Command::ScreenUp, 0.1),
+        ]);
+    }
+    script.extend([Act::Arrange(SINGLE), Act::Find("")]);
     // The label with the target of a link comes and goes, and clicks on links jump.
+    let hover = |from, to| Act::Hover {
+        from,
+        to,
+        seconds: 0.8,
+    };
     for zoom in [100, 50, 150] {
         script.extend([
             Act::Zoom("with links", zoom),
             Act::Wait(0.3),
-            Act::Hover {
-                from: (0.45, 0.02),
-                to: (0.45, 0.98),
-                seconds: 1.0,
-            },
+            // Over both pages of a pair, so that some link to the web is in the way.
+            hover((0.3, 0.02), (0.3, 0.98)),
+            hover((0.7, 0.98), (0.7, 0.02)),
             wheel(125.0, 0.04, 0.5),
             Act::Wait(0.3),
         ]);
@@ -697,6 +841,7 @@ impl Bench {
                 Some("--bench-select") => script = Some(select_script()),
                 Some("--bench-matches") => script = Some(matches_script()),
                 Some("--bench-links") => script = Some(links_script()),
+                Some("--bench-pages") => script = Some(pages_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
                 Some("--check-pixels") => {
@@ -901,14 +1046,36 @@ impl Bench {
                     None
                 }
                 Act::Zoom(name, zoom) => {
-                    self.zooms.push(ZoomEvent {
-                        name: format!("{name} to {zoom} %"),
-                        start: Instant::now(),
-                        center: None,
-                        sharp: None,
-                        white_frames: 0,
-                    });
+                    self.changed(format!("{name} to {zoom} %"));
                     Some(Order::Zoom(zoom))
+                }
+                Act::Mode(mode) => {
+                    self.changed(format!("{mode:?}"));
+                    Some(Order::Mode(mode))
+                }
+                Act::Arrange(arrangement) => {
+                    self.changed("arrange".into());
+                    Some(Order::Arrange(arrangement))
+                }
+                Act::Press(command) => {
+                    self.changed("key".into());
+                    Some(Order::Run(command))
+                }
+                Act::Hold(command, seconds) if elapsed < seconds => {
+                    if elapsed < f64::from(self.notches) * REPEAT {
+                        return Order::Nothing;
+                    }
+                    self.notches += 1;
+                    self.changed("held key".into());
+                    return Order::Run(command);
+                }
+                Act::Hold(..) => {
+                    self.notches = 0;
+                    None
+                }
+                Act::ChangeReport => {
+                    self.report_changes();
+                    None
                 }
                 Act::Sharp if self.zooms.last().is_some_and(|z| z.sharp.is_none()) => {
                     return Order::Nothing;
@@ -1066,6 +1233,35 @@ impl Bench {
             ms(self.first_sharp),
             self.first_page.unwrap_or(0),
         );
+    }
+
+    /// Notes a change that needs other tiles.
+    fn changed(&mut self, name: String) {
+        self.zooms.push(ZoomEvent {
+            name,
+            start: Instant::now(),
+            center: None,
+            sharp: None,
+            white_frames: 0,
+        });
+    }
+
+    fn report_changes(&mut self) {
+        let sharp = Spread::of(self.zooms.iter().filter_map(|z| z.sharp));
+        if !sharp.0.is_empty() {
+            println!(
+                "CHANGES {}: {} | sharp {} | after p50 {:.1} | p90 {:.1} | max {:.1} ms | with white {} | private {} MB",
+                self.phases.last().map_or("", |phase| phase.name),
+                self.zooms.len(),
+                sharp.0.len(),
+                sharp.at(0.5),
+                sharp.at(0.9),
+                sharp.at(1.0),
+                self.zooms.iter().filter(|z| z.white_frames > 0).count(),
+                memory().1
+            );
+        }
+        self.zooms.clear();
     }
 
     fn report_zooms(&mut self) {
@@ -1230,8 +1426,11 @@ fn tick(app: &mut App) {
                 }
             }
         }
+        Order::Mode(mode) => app.set_zoom(mode, None),
+        Order::Arrange(arrangement) => app.rearrange(arrangement),
+        Order::Run(command) => app.run(command),
         Order::Back => app.run(Command::Back),
-        Order::Wheel(distance) => app.scroll_by(0.0, distance, true),
+        Order::Wheel(distance) => app.scroll_or_turn(distance, true),
         Order::Sidebar(tab) => app.open_sidebar(tab),
         Order::Find(text) => {
             let start = Instant::now();
