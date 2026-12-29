@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use blatt_testkit::pdf::{self, encryption};
-use blatt_text::{Permissions, TextDocument};
+use blatt_text::{PdfFile, Permissions, TextDocument};
 
 /// `/P` of a file that allows everything, as most programs write it.
 const ALL: i64 = -4;
@@ -14,7 +14,7 @@ const PAGE: (&str, &str) = ("/MediaBox [0 0 200 300]", "BT /F 12 Tf (text) Tj ET
 
 /// Returns whether printing and copying is allowed.
 fn read(data: Arc<[u8]>) -> (bool, bool) {
-    let doc = TextDocument::open(data).expect("hayro should open the file");
+    let doc = TextDocument::open(&PdfFile::new(data)).expect("hayro should open the file");
     // Otherwise the encryption for tests would be a wrong one.
     assert!(!doc.page_text(0).unwrap().chars.is_empty());
     let Permissions { print, copy } = doc.permissions();

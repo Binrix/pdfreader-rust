@@ -19,6 +19,7 @@ use crate::document::{self, Inbox, Outbox};
 use crate::highlights::Highlights;
 use crate::history::History;
 use crate::keys::{Command, ListKey, Modifiers};
+use crate::openings::Openings;
 use crate::page_turns::PageTurns;
 use crate::scroll::Scroller;
 use crate::selection::{MarkedPages, Selector};
@@ -79,7 +80,7 @@ pub fn create(
         ui: ui.as_weak(),
         outbox,
         inbox,
-        latest: 0,
+        openings: Openings::default(),
         document: None,
         backlog: Backlog::default(),
         zoom: settings.zoom,
@@ -167,6 +168,8 @@ fn connect(ui: &MainWindow) {
         }
     });
     ui.on_cancel_printing(|| with_app(App::cancel_printing));
+    ui.on_try_password(|password| with_app(|app| app.try_password(&password)));
+    ui.on_cancel_password(|| with_app(App::cancel_password));
     ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
     ui.on_remove_failed(|| with_app(App::remove_failed));
     ui.on_open_recent(|row| with_app(|app| app.open_recent(row as usize)));

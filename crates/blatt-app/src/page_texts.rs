@@ -156,6 +156,8 @@ fn read(requests: &Requests<u32>, source: &Source, generation: u64, outbox: &Out
 
 #[cfg(test)]
 pub mod tests {
+    use blatt_text::PdfFile;
+
     use super::*;
     use crate::document::{self, Inbox};
 
@@ -171,13 +173,13 @@ pub mod tests {
 
     pub fn source(pages: &[impl AsRef<str>]) -> Arc<Source> {
         let data = blatt_testkit::pdf::document(written(pages));
-        Arc::new(Source::new(data))
+        Arc::new(Source::new(PdfFile::new(data)))
     }
 
     /// The same as [`source`] with these flags that tell what the document allows.
     pub fn protected_source(permissions: i64, pages: &[impl AsRef<str>]) -> Arc<Source> {
         let data = blatt_testkit::pdf::protected(permissions, written(pages));
-        Arc::new(Source::new(data))
+        Arc::new(Source::new(PdfFile::new(data)))
     }
 
     /// The texts of a document that has been read completely.
@@ -222,7 +224,7 @@ pub mod tests {
 
     #[test]
     fn broken_documents_answer_with_empty_pages() {
-        let broken = Source::new(Arc::from(&b"not a PDF"[..]));
+        let broken = Source::new(PdfFile::new(*b"not a PDF"));
         let (reader, inbox) = reader(Arc::new(broken));
         reader.want(&[0]);
         assert_eq!(next(&inbox), (0, String::new()));
@@ -243,7 +245,7 @@ pub mod tests {
         let link = "/MediaBox [0 0 200 300] /Annots [<< /Subtype /Link /Rect [20 200 180 220] \
                     /A << /S /URI /URI (https://example.org/) >> >>]";
         let data = blatt_testkit::pdf::one_page(link, "BT /F 12 Tf 20 200 Td (text) Tj ET");
-        let (reader, inbox) = reader(Arc::new(Source::new(data)));
+        let (reader, inbox) = reader(Arc::new(Source::new(PdfFile::new(data))));
         reader.want(&[0]);
         let Some(Message::PageText { text, links, .. }) = inbox.wait(Duration::from_secs(20))
         else {

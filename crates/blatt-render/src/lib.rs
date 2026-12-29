@@ -10,6 +10,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use blatt_file::PdfFile;
+
 /// Tile edge length in pixels used by [`TileGrid::new`].
 pub const DEFAULT_TILE_EDGE: u32 = 256;
 
@@ -104,12 +106,14 @@ pub trait Renderer: Send + Sync {
     /// Backend-specific error.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Opens a document from shared bytes.
+    /// Opens a document, with the password that `file` brings along.
+    ///
+    /// The document shares the bytes with `file`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the backend cannot parse the document.
-    fn open(&self, data: Arc<[u8]>) -> Result<Self::Doc, Self::Error>;
+    /// Returns an error if the backend cannot parse the document or if the password is wrong.
+    fn open(&self, file: &PdfFile) -> Result<Self::Doc, Self::Error>;
 
     /// Returns the number of pages.
     fn page_count(&self, doc: &Self::Doc) -> u32;

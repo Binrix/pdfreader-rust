@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use blatt_text::{Permissions, SearchQuery, SearchText, TextDocument, TextMatch};
+use blatt_text::{PdfFile, Permissions, SearchQuery, SearchText, TextDocument, TextMatch};
 
 use crate::document::{Message, Outbox};
 use crate::labels::Labels;
@@ -30,32 +30,33 @@ pub struct Navigation {
 
 /// The document as all threads see it that read its text.
 pub struct Source {
-    data: Arc<[u8]>,
+    file: PdfFile,
     doc: OnceLock<Option<TextDocument>>,
 }
 
 impl Source {
-    /// Prepares reading `data`, the bytes of a PDF file.
-    pub fn new(data: Arc<[u8]>) -> Self {
+    /// Prepares reading `file`.
+    pub fn new(file: PdfFile) -> Self {
         Self {
-            data,
+            file,
             doc: OnceLock::new(),
         }
     }
 
-    /// Returns the bytes of the file.
+    /// Returns the file, with the password that has opened it.
     #[cfg(windows)]
-    pub fn data(&self) -> &Arc<[u8]> {
-        &self.data
+    pub fn file(&self) -> &PdfFile {
+        &self.file
     }
 
     /// Returns the document, or `None` if it is broken. The first call parses it.
     pub fn document(&self) -> Option<&TextDocument> {
-        let open = || TextDocument::open(Arc::clone(&self.data)).ok();
+        let open = || TextDocument::open(&self.file).ok();
         self.doc.get_or_init(open).as_ref()
     }
 
-    /// Returns what the document allows, a broken one everything. Takes as long as
+    /// Returns what the document allows to whoever has this password, a broken one everything.
+    /// Takes as long as
     /// [`document`](Self::document), so this is nothing for the UI thread.
     pub fn permissions(&self) -> Permissions {
         self.document()
@@ -265,17 +266,18 @@ mod tests {
     use crate::document::{self, Inbox};
 
     /// Pages that show these texts.
-    fn pdf(texts: &[&str]) -> Arc<[u8]> {
-        blatt_testkit::pdf::document(texts.iter().map(|text| {
+    fn pdf(texts: &[&str]) -> PdfFile {
+        let pages = texts.iter().map(|text| {
             let content = format!("BT /F 12 Tf 20 200 Td ({text}) Tj ET");
             ("/MediaBox [0 0 200 300]", content)
-        }))
+        });
+        PdfFile::new(blatt_testkit::pdf::document(pages))
     }
 
-    fn reader(data: Arc<[u8]>) -> (TextReader, Inbox) {
+    fn reader(file: PdfFile) -> (TextReader, Inbox) {
         let (outbox, inbox) = document::channel(|| {});
         (
-            TextReader::new(Arc::new(Source::new(data)), 7, outbox),
+            TextReader::new(Arc::new(Source::new(file)), 7, outbox),
             inbox,
         )
     }
@@ -313,12 +315,31 @@ mod tests {
     #[test]
     fn a_document_that_forbids_everything_can_be_searched() {
         let page = ("/MediaBox [0 0 200 300]", "BT /F 12 Tf (a word) Tj ET");
-        let data = blatt_testkit::pdf::protected(-4 - 4 - 16, [page]);
-        let permissions = Source::new(Arc::clone(&data)).permissions();
+        let file = PdfFile::new(blatt_testkit::pdf::protected(-4 - 4 - 16, [page]));
+        let permissions = Source::new(file.clone()).permissions();
         assert!(!permissions.print && !permissions.copy);
-        let (mut reader, inbox) = reader(data);
+        let (mut reader, inbox) = reader(file);
         let id = reader.search(query("word"), 0);
         assert_eq!(results(&inbox, id, 1), [(0, 1)]);
+    }
+
+    #[test]
+    fn a_locked_document_can_be_searched_with_its_password() {
+        use blatt_testkit::locked;
+
+        for (_, data) in locked::FILES {
+            let file = PdfFile::new(data).with_password(locked::USER);
+            let (mut reader, inbox) = reader(file);
+            let id = reader.search(query("tür"), 0);
+            assert_eq!(results(&inbox, id, 2), [(0, 1), (1, 0)]);
+            reader.read_navigation();
+            let Some(Message::Navigation { navigation, .. }) = inbox.wait(Duration::from_secs(20))
+            else {
+                panic!("expected the navigation");
+            };
+            assert_eq!(navigation.outline.len(), 1);
+            assert!(!navigation.labels.is_plain());
+        }
     }
 
     #[test]
@@ -341,12 +362,12 @@ mod tests {
 
     impl Bare {
         fn new(pages: &[&str], limit: usize) -> Self {
-            let data = pdf(pages);
+            let file = pdf(pages);
             let (outbox, inbox) = document::channel(|| {});
             Self {
-                doc: TextDocument::open(Arc::clone(&data)).unwrap(),
+                doc: TextDocument::open(&file).unwrap(),
                 reader: Reader {
-                    source: Arc::new(Source::new(data)),
+                    source: Arc::new(Source::new(file)),
                     generation: 7,
                     outbox,
                     latest: Arc::default(),
@@ -388,7 +409,7 @@ mod tests {
     #[test]
     fn a_page_is_read_only_once() {
         let bare = Bare::new(&["one", "two", "three"], texts::LIMIT);
-        let other = TextDocument::open(pdf(&["planted"])).unwrap();
+        let other = TextDocument::open(&pdf(&["planted"])).unwrap();
         let planted = SearchText::new(&other.page_text(0).unwrap());
         bare.texts.keep(1, planted);
         let hits = |id, text| -> Vec<usize> {
@@ -437,7 +458,7 @@ mod tests {
 
     #[test]
     fn pages_beyond_the_limit_are_searched_all_the_same() {
-        let page = TextDocument::open(pdf(&["word"])).unwrap().page_text(0);
+        let page = TextDocument::open(&pdf(&["word"])).unwrap().page_text(0);
         let size = SearchText::new(&page.unwrap()).size();
         let bare = Bare::new(&["word"; 20], 3 * size);
         for id in 1..=3 {
@@ -478,7 +499,7 @@ mod tests {
 
     #[test]
     fn unreadable_documents_answer_too() {
-        let (mut reader, inbox) = reader(Arc::from(&b"not a PDF"[..]));
+        let (mut reader, inbox) = reader(PdfFile::new(*b"not a PDF"));
         let id = reader.search(query("x"), 0);
         let answer = inbox.wait(Duration::from_secs(20));
         assert!(matches!(answer, Some(Message::Unsearchable { search, .. }) if search == id));

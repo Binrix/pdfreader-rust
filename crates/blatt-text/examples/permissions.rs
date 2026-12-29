@@ -1,12 +1,12 @@
 //! Tells what documents allow, and how long it takes to find out.
 //!
 //! ```text
-//! cargo run --release -p blatt-text --example permissions -- FILE.pdf...
+//! cargo run --release -p blatt-text --example permissions -- [--password TEXT] FILE.pdf...
 //! ```
 
 use std::time::{Duration, Instant};
 
-use blatt_text::{Permissions, TextDocument};
+use blatt_text::{PdfFile, Permissions, TextDocument};
 
 /// How often to read the permissions of a file, to name the median.
 const RUNS: usize = 21;
@@ -14,22 +14,26 @@ const RUNS: usize = 21;
 fn main() {
     println!("| File | MB | Print | Copy | Open | Permissions |");
     println!("|---|---:|---|---|---:|---:|");
-    for path in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1).peekable();
+    let password = args.next_if(|arg| arg == "--password");
+    let password = password.and_then(|_| args.next()).unwrap_or_default();
+    for path in args {
         let name = std::path::Path::new(&path)
             .file_stem()
             .map_or(path.clone(), |s| s.to_string_lossy().into_owned());
-        match row(&path) {
+        match row(&path, &password) {
             Ok(row) => println!("| {name} | {row} |"),
             Err(e) => println!("| {name} | Error: {e} |"),
         }
     }
 }
 
-fn row(path: &str) -> Result<String, Box<dyn std::error::Error>> {
+fn row(path: &str, password: &str) -> Result<String, Box<dyn std::error::Error>> {
     let data = std::fs::read(path)?;
     let size = data.len() as f64 / 1e6;
+    let file = PdfFile::new(data).with_password(password);
     let start = Instant::now();
-    let doc = TextDocument::open(data.into())?;
+    let doc = TextDocument::open(&file)?;
     let open = start.elapsed();
     let mut times: Vec<Duration> = (0..RUNS)
         .map(|_| {

@@ -300,6 +300,8 @@ fn join(pages: impl Iterator<Item = Excerpt>) -> (String, bool) {
 mod tests {
     use std::time::Duration;
 
+    use blatt_text::PdfFile;
+
     use super::*;
     use crate::document::{self, Inbox};
     use crate::page_texts::tests::{cache, protected_source, source};
@@ -366,7 +368,7 @@ mod tests {
         let known: Vec<KnownPage> = cache(&["planted"]).in_range(0..=0).collect();
         let source = source(&["one", "two"]);
         assert_eq!(text(&source, all(2), &known).unwrap(), "planted\ntwo");
-        let broken = Source::new(Arc::from(&b"not a PDF"[..]));
+        let broken = Source::new(PdfFile::new(*b"not a PDF"));
         assert_eq!(text(&broken, all(1), &known).unwrap(), "planted");
         assert_eq!(text(&broken, all(2), &known), Err(CopyError::Unreadable));
     }

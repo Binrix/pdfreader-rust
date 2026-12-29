@@ -1,9 +1,8 @@
 //! Prints pages one after another.
 
 use std::fmt;
-use std::sync::Arc;
 
-use blatt_render::{CancelToken, Priority, Renderer, Size, TileRequest};
+use blatt_render::{CancelToken, PdfFile, Priority, Renderer, Size, TileRequest};
 
 use crate::paper::{Area, EDGE, Paper, Placement};
 use crate::picture::{Canvas, Picture};
@@ -92,7 +91,7 @@ pub struct Printed {
     pub failed: Vec<u32>,
 }
 
-/// Prints one page per item of `sides`; `None` stands for a side that stays empty.
+/// Prints pages of `file`, one per item of `sides`; `None` stands for a side that stays empty.
 ///
 /// Before each side, `progress` gets the number of those that are done, and once more when all
 /// of them are, because closing the document can take a while. There is never more than one page
@@ -104,14 +103,14 @@ pub struct Printed {
 /// page can be drawn. The printer then gives up the whole document.
 pub fn print<R: Renderer, P: Printer>(
     renderer: &R,
-    data: &Arc<[u8]>,
+    file: &PdfFile,
     sides: impl Iterator<Item = Option<u32>>,
     mut printer: P,
     cancel: &CancelToken,
     mut progress: impl FnMut(usize),
 ) -> Result<Printed, Error> {
     let open = || {
-        let doc = renderer.open(Arc::clone(data));
+        let doc = renderer.open(file);
         doc.map_err(|e| Error::Unreadable(e.to_string()))
     };
     let mut doc = open()?;

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use blatt_render::{Renderer, Size};
+use blatt_render::{PdfFile, Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
 use blatt_text::{MatchedText, SelectableText};
 use blatt_view::{Arrangement, Config, Job, JobQueue, Layout, Rect};
@@ -50,7 +50,6 @@ pub enum OpenError {
     Unreadable(String),
     NotAPdf,
     Damaged,
-    PasswordRequired,
     UnsupportedEncryption,
     NoPages,
 }
@@ -64,9 +63,6 @@ impl fmt::Display for OpenError {
             Self::Unreadable(reason) => write!(f, "The file cannot be read: {reason}"),
             Self::NotAPdf => f.write_str("This is not a PDF file."),
             Self::Damaged => f.write_str("The file is damaged and cannot be displayed."),
-            Self::PasswordRequired => f.write_str(
-                "The document is protected by a password. Blatt cannot open such files yet.",
-            ),
             Self::UnsupportedEncryption => {
                 f.write_str("The document uses a kind of encryption that Blatt does not support.")
             }
@@ -98,6 +94,13 @@ pub enum Message {
         generation: u64,
         path: PathBuf,
         error: OpenError,
+    },
+    /// The file waits for its password, see [`unlock`].
+    Locked {
+        generation: u64,
+        locked: Locked,
+        /// Whether one has been tried, which was wrong.
+        is_wrong: bool,
     },
     /// The files opened lately, the last one first.
     Recent(Vec<Entry>),
@@ -149,6 +152,13 @@ pub enum Message {
         /// In the words of the system.
         reason: String,
     },
+}
+
+/// A file that has been read, but does not open without a password.
+pub struct Locked {
+    /// Absolute.
+    pub path: PathBuf,
+    file: PdfFile,
 }
 
 /// A document that is open and already rendering its first page.
@@ -288,26 +298,74 @@ pub struct ExpectedView {
 ///
 /// That page renders for the expected view, before the UI has even heard of the document; at
 /// start this happens while the window is created.
+///
+/// A file that needs a password comes back as [`Message::Locked`].
 pub fn open(path: PathBuf, generation: u64, expected: ExpectedView, spots: Spots, outbox: Outbox) {
     let path = recent::absolute(&path);
+    let file = {
+        let path = path.clone();
+        move || read(&path)
+    };
+    open_file(path, file, generation, expected, spots, outbox);
+}
+
+/// Does the same as [`open`] for a file that needs a password.
+///
+/// If `password` is wrong, the file comes back once more.
+pub fn unlock(
+    locked: Locked,
+    password: &str,
+    generation: u64,
+    expected: ExpectedView,
+    spots: Spots,
+    outbox: Outbox,
+) {
+    let file = locked.file.with_password(password);
+    open_file(
+        locked.path,
+        || Ok(file),
+        generation,
+        expected,
+        spots,
+        outbox,
+    );
+}
+
+/// Opens what `file` returns, which may take its time.
+fn open_file(
+    path: PathBuf,
+    file: impl FnOnce() -> Result<PdfFile, OpenError> + Send + 'static,
+    generation: u64,
+    expected: ExpectedView,
+    spots: Spots,
+    outbox: Outbox,
+) {
     let opening = {
         let outbox = outbox.clone();
         let path = path.clone();
-        thread::Builder::new()
-            .name("open".into())
-            .spawn(move || match load(&path) {
-                Ok(loaded) => {
+        thread::Builder::new().name("open".into()).spawn(move || {
+            let answer = match file().and_then(load) {
+                Ok(Loading::Done(loaded)) => {
                     let spot = spots.find(&path);
-                    start(loaded, path, spot, generation, expected, outbox);
+                    return start(loaded, path, spot, generation, expected, outbox);
                 }
-                Err(error) => {
-                    outbox.send(Message::Failed {
-                        generation,
+                Ok(Loading::Locked(file)) => Message::Locked {
+                    generation,
+                    is_wrong: !file.password().is_empty(),
+                    // There is no use for a wrong password any more.
+                    locked: Locked {
                         path,
-                        error,
-                    });
-                }
-            })
+                        file: file.with_password(""),
+                    },
+                },
+                Err(error) => Message::Failed {
+                    generation,
+                    path,
+                    error,
+                },
+            };
+            outbox.send(answer);
+        })
     };
     if let Err(e) = opening {
         outbox.send(Message::Failed {
@@ -329,26 +387,37 @@ pub fn display_name(path: &Path) -> String {
 struct Loaded {
     renderer: HayroRenderer,
     doc: HayroDoc,
-    data: Arc<[u8]>,
+    file: PdfFile,
     sizes: Vec<Size>,
 }
 
-fn load(path: &Path) -> Result<Loaded, OpenError> {
-    let data: Arc<[u8]> = match std::fs::read(path) {
-        Ok(data) => data.into(),
+/// What has become of a file that is no broken one.
+enum Loading {
+    Done(Loaded),
+    /// Its password is missing or wrong.
+    Locked(PdfFile),
+}
+
+fn read(path: &Path) -> Result<PdfFile, OpenError> {
+    match std::fs::read(path) {
+        Ok(data) => Ok(PdfFile::new(data)),
         // Windows calls this a missing permission.
-        Err(_) if path.is_dir() => return Err(OpenError::Folder),
-        Err(e) => return Err(e.into()),
-    };
+        Err(_) if path.is_dir() => Err(OpenError::Folder),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn load(file: PdfFile) -> Result<Loading, OpenError> {
     let renderer =
         HayroRenderer::with_raster_threads_by_priority(RASTER_THREADS.0, RASTER_THREADS.1);
-    let doc = renderer.open(Arc::clone(&data)).map_err(|e| match e {
-        Error::PasswordRequired => OpenError::PasswordRequired,
-        Error::UnsupportedEncryption => OpenError::UnsupportedEncryption,
-        Error::Thread(reason) => OpenError::Unreadable(reason),
-        _ if has_pdf_header(&data) => OpenError::Damaged,
-        _ => OpenError::NotAPdf,
-    })?;
+    let doc = match renderer.open(&file) {
+        Ok(doc) => doc,
+        Err(Error::PasswordRequired) => return Ok(Loading::Locked(file)),
+        Err(Error::UnsupportedEncryption) => return Err(OpenError::UnsupportedEncryption),
+        Err(Error::Thread(reason)) => return Err(OpenError::Unreadable(reason)),
+        Err(_) if has_pdf_header(file.data()) => return Err(OpenError::Damaged),
+        Err(_) => return Err(OpenError::NotAPdf),
+    };
     let sizes: Vec<Size> = (0..renderer.page_count(&doc))
         .map(|page| {
             renderer
@@ -361,12 +430,12 @@ fn load(path: &Path) -> Result<Loaded, OpenError> {
     if sizes.is_empty() {
         return Err(OpenError::NoPages);
     }
-    Ok(Loaded {
+    Ok(Loading::Done(Loaded {
         renderer,
         doc,
-        data,
+        file,
         sizes,
-    })
+    }))
 }
 
 /// Looks for the header, which need not be at the very start, in the first 1024 bytes.
@@ -393,7 +462,7 @@ fn start(
     let Loaded {
         renderer,
         doc,
-        data,
+        file,
         sizes,
     } = loaded;
     let ExpectedView {
@@ -420,7 +489,7 @@ fn start(
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
-    let source = Arc::new(Source::new(Arc::clone(&data)));
+    let source = Arc::new(Source::new(file.clone()));
     let opened = Message::Opened(Box::new(Opened {
         generation,
         path,
@@ -444,12 +513,12 @@ fn start(
         // A hayro document renders on one thread; parallel tiles need one document each.
         // Fewer render threads are slower but still work.
         let Ok(doc) = doc.share() else { break };
-        let (data, queue, outbox) = (Arc::clone(&data), Arc::clone(&queue), outbox.clone());
+        let (file, queue, outbox) = (file.clone(), Arc::clone(&queue), outbox.clone());
         let _ = thread::Builder::new().name("render".into()).spawn(move || {
-            render(renderer, doc, &data, &queue, generation, &outbox);
+            render(renderer, doc, &file, &queue, generation, &outbox);
         });
     }
-    render(renderer, doc, &data, &queue, generation, &outbox);
+    render(renderer, doc, &file, &queue, generation, &outbox);
 }
 
 /// About half the cores, so that raster threads and the UI find room next to them.
@@ -462,7 +531,7 @@ fn render_threads() -> usize {
 fn render(
     renderer: HayroRenderer,
     mut doc: HayroDoc,
-    data: &Arc<[u8]>,
+    file: &PdfFile,
     queue: &JobQueue,
     generation: u64,
     outbox: &Outbox,
@@ -475,7 +544,7 @@ fn render(
                 // A page that makes hayro panic takes its document down; the other pages
                 // still render in a new one.
                 if e == Error::WorkerGone
-                    && let Ok(fresh) = renderer.open(Arc::clone(data))
+                    && let Ok(fresh) = renderer.open(file)
                 {
                     doc = fresh;
                 }
@@ -493,8 +562,10 @@ fn render(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::time::Duration;
+
+    use blatt_testkit::locked as testkit;
 
     use super::*;
     use crate::history::History;
@@ -531,12 +602,21 @@ mod tests {
         }
     }
 
+    /// A file that waits for its password.
+    pub fn locked(name: &str) -> Locked {
+        Locked {
+            path: name.into(),
+            file: PdfFile::new(testkit::FILES[0].1),
+        }
+    }
+
     fn empty_pages(count: usize) -> Arc<[u8]> {
         blatt_testkit::pdf::document(vec![("/MediaBox [0 0 200 300]", ""); count])
     }
 
     fn load_error(path: &Path) -> OpenError {
-        load(path).err().expect("loading should fail")
+        let loading = read(path).and_then(load);
+        loading.err().expect("loading should fail")
     }
 
     #[test]
@@ -681,6 +761,68 @@ mod tests {
             let row = layout.row_of(0).unwrap().rect;
             assert!(view.x <= row.x && view.right() >= row.right(), "{view:?}");
         }
+    }
+
+    #[test]
+    fn a_locked_file_opens_once_the_password_is_right() {
+        for (name, data) in testkit::FILES {
+            let file = TempFile::new("locked.pdf", data);
+            let (outbox, inbox) = channel(|| {});
+            open(file.0.clone(), 3, VIEW, Spots::none(), outbox.clone());
+            let ask = |was_wrong: bool| match inbox.wait(Duration::from_secs(20)) {
+                Some(Message::Locked {
+                    generation: 3,
+                    locked,
+                    is_wrong,
+                }) if is_wrong == was_wrong => {
+                    assert_eq!(locked.path, file.0);
+                    // Whatever has been tried is gone.
+                    assert_eq!(locked.file.password(), "");
+                    locked
+                }
+                _ => panic!("{name}: the password should be asked for"),
+            };
+            let try_with = |locked, password| {
+                unlock(locked, password, 3, VIEW, Spots::none(), outbox.clone());
+            };
+            try_with(ask(false), "Schluessel");
+            try_with(ask(true), "");
+            // The empty password is the same as none.
+            try_with(ask(false), testkit::USER);
+            let Some(Message::Opened(mut document)) = inbox.wait(Duration::from_secs(20)) else {
+                panic!("{name}: the document should open");
+            };
+            assert_eq!((document.generation, &document.path), (3, &file.0));
+            assert_eq!(document.viewer.layout().pages().len(), 2);
+            // What reads the text has got the password as well.
+            assert_eq!(document.source.document().unwrap().page_count(), 2);
+            while !document.viewer.frame().complete {
+                let Some(Message::Rendered { job, outcome, .. }) =
+                    inbox.wait(Duration::from_secs(20))
+                else {
+                    panic!("{name}: only tiles follow");
+                };
+                assert!(!matches!(outcome, Outcome::Failed(_)), "{name}");
+                document.viewer.finish(&job, outcome);
+                document.queue.complete(&job);
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_file_that_is_broken_is_not_asked_for_twice() {
+        // The password is right, but there are no pages.
+        let (_, data) = testkit::FILES[1];
+        let text = String::from_utf8_lossy(data);
+        let kids = text.find("/Kids").unwrap();
+        let mut data = data.to_vec();
+        data[kids..kids + 5].copy_from_slice(b"/None");
+        let file = PdfFile::new(data);
+        let is_locked = |loading| matches!(loading, Ok(Loading::Locked(_)));
+        assert!(is_locked(load(file.clone())));
+        assert!(is_locked(load(file.with_password("wrong"))));
+        let opened = load(file.with_password(testkit::USER));
+        assert!(!is_locked(opened));
     }
 
     #[test]

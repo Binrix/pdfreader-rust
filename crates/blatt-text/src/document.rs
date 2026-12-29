@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
+use blatt_file::PdfFile;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::ObjRef;
 use hayro_interpret::kurbo::Rect as KurboRect;
@@ -24,7 +25,7 @@ use crate::search::{SearchMatch, SearchQuery};
 ///
 /// It is `Send` and `Sync`: pages can be extracted on several threads at once.
 /// Parsing is independent of any renderer, so a document shown by the render
-/// backend is opened here a second time from the same shared bytes.
+/// backend is opened here a second time from the same file.
 pub struct TextDocument {
     pdf: Pdf,
     page_index: HashMap<ObjRef, usize>,
@@ -44,10 +45,11 @@ impl TextDocument {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Load`] if hayro cannot parse or decrypt the file.
-    pub fn open(data: Arc<[u8]>) -> Result<Self, Error> {
+    /// Returns [`Error::Load`] if hayro cannot parse the file, or not decrypt it with its password.
+    pub fn open(file: &PdfFile) -> Result<Self, Error> {
         // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
-        let pdf = catch_unwind(|| Pdf::new(Arc::new(data)))
+        let data = Arc::new(Arc::clone(file.data()));
+        let pdf = catch_unwind(|| Pdf::new_with_password(data, file.password()))
             .map_err(|_| Error::Load("parser panicked".into()))?
             .map_err(|e| Error::Load(e.to_string()))?;
         let page_index = pdf

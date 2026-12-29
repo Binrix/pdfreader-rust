@@ -1,6 +1,6 @@
 import { AboutSlint, ListView } from "std-widgets.slint";
 import { Theme, Modal } from "theme.slint";
-import { BottomLine, Centered, IconButton, Panel, TextButton } from "controls.slint";
+import { BottomLine, Centered, FocusRing, IconButton, Panel, TextButton } from "controls.slint";
 
 // A message above the document that stays until it is dismissed.
 export component Banner inherits Panel {
@@ -387,6 +387,162 @@ export component AboutDialog inherits Rectangle {
             close => {
                 root.shows-licenses = false;
                 licenses-button.focus();
+            }
+        }
+    }
+}
+
+// Asks for the password of a file that does not open without one.
+export component PasswordDialog inherits Rectangle {
+    in property <string> file;
+    // Another number means another file, for which the field is empty.
+    in property <int> question;
+    // How many passwords for this file were wrong.
+    in property <int> wrong-tries;
+    // Whether the last password is being tried.
+    in property <bool> trying;
+    callback try(password: string);
+    callback cancel;
+
+    // The user has begun to correct this many of them.
+    property <int> corrected;
+    property <bool> is-wrong: !root.trying && root.wrong-tries > root.corrected;
+    // Most passwords take a few milliseconds, which are not worth a message.
+    property <bool> is-slow;
+
+    function submit() {
+        if input.text != "" { root.try(input.text); }
+    }
+
+    // Everything else is switched off by `Modal`, so Tab stays in here.
+    init => { input.focus(); }
+    changed question => {
+        input.text = "";
+        root.corrected = 0;
+        input.focus();
+    }
+    changed wrong-tries => {
+        if root.wrong-tries > 0 {
+            input.focus();
+            // Typing replaces it.
+            input.select-all();
+        }
+    }
+    changed trying => { root.is-slow = false; }
+    Timer {
+        interval: 300ms;
+        running: root.trying && !root.is-slow;
+        triggered => { root.is-slow = true; }
+    }
+
+    background: #00000073;
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.cancel(); }
+            // Shortcuts of the window behind must not get through.
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
+
+        // Clicks beside the card do nothing: what has been typed would be lost.
+        TouchArea { }
+
+        Rectangle {
+            width: min(400px, parent.width - 32px);
+            height: content.preferred-height;
+            border-radius: 14px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line;
+            accessible-role: region;
+            accessible-label: @tr("Password required");
+
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: @tr("Password required");
+                    color: Theme.ink;
+                    font-size: 20px;
+                    font-weight: 600;
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: root.file;
+                        color: Theme.ink;
+                        font-size: Theme.text;
+                        font-weight: 500;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: @tr("This document only opens with its password.");
+                        color: Theme.mute;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                }
+                field := Rectangle {
+                    height: 40px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: Theme.card;
+
+                    accessible-role: text-input;
+                    accessible-label: @tr("Password");
+                    accessible-description: @tr("for {}", root.file);
+                    // There is no value on purpose: nobody gets to read the password here.
+                    accessible-action-set-value(value) => { input.text = value; }
+
+                    input := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        height: parent.height;
+                        input-type: password;
+                        read-only: root.trying;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: Theme.text;
+                        color: Theme.ink;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: white;
+                        accessible-role: none;
+                        accepted => { root.submit(); }
+                        edited => { root.corrected = root.wrong-tries; }
+                    }
+                    FocusRing { shown: input.has-focus; }
+                }
+                Text {
+                    text: root.is-wrong ? @tr("This password is wrong. Try again.") : root.is-slow ? @tr("Opening…") : "";
+                    color: root.is-wrong ? Theme.ink : Theme.mute;
+                    font-size: Theme.small;
+                    // Always there, so that the buttons stay where they are.
+                    min-height: 18px;
+                    wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    TextButton {
+                        width: 92px;
+                        in-dialog: true;
+                        text: @tr("Cancel");
+                        label: self.text;
+                        clicked => { root.cancel(); }
+                    }
+                    TextButton {
+                        width: 92px;
+                        in-dialog: true;
+                        primary: true;
+                        enabled: input.text != "";
+                        text: @tr("Open");
+                        label: self.text;
+                        clicked => { root.submit(); }
+                    }
+                }
             }
         }
     }

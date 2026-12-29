@@ -87,7 +87,7 @@ impl App {
         let name = document::display_name(&document.path);
         let original = Original {
             name: name.clone(),
-            data: Arc::clone(document.source.data()),
+            file: document.source.file().clone(),
             offer: Offer {
                 pages: layout.pages().len() as u32,
                 current: self.scroller.current_page(layout, viewport).unwrap_or(0),

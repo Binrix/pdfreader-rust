@@ -548,6 +548,10 @@ name = "blatt-doc"
 version = "0.1.0"
 
 [[package]]
+name = "blatt-file"
+version = "0.1.0"
+
+[[package]]
 name = "blatt-pdf"
 version = "0.1.0"
 
@@ -572,6 +576,9 @@ dependencies = [
 [[package]]
 name = "blatt-render"
 version = "0.1.0"
+dependencies = [
+ "blatt-file",
+]
 
 [[package]]
 name = "blatt-render-hayro"
@@ -603,6 +610,7 @@ dependencies = [
 name = "blatt-text"
 version = "0.1.0"
 dependencies = [
+ "blatt-file",
  "blatt-testkit",
  "hayro-interpret",
 ]

@@ -1,7 +1,7 @@
 //! Printing a document, away from the UI thread.
 //!
 //! One thread per job shows the dialog of the system, renders the pages and hands them to the
-//! printer. It opens the document once more from the same bytes: pages on paper and pages on
+//! printer. It opens the document once more from the same file: pages on paper and pages on
 //! screen do not wait for each other, and printing goes on when the user opens another file.
 
 use std::fmt;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 
 use blatt_print::{Copies, Error, Offer, Printer, Selection, WindowsPrinter, sides};
-use blatt_render::CancelToken;
+use blatt_render::{CancelToken, PdfFile};
 use blatt_render_hayro::HayroRenderer;
 
 use crate::document::{Message, Outbox};
@@ -24,7 +24,7 @@ const RASTER_THREADS: u16 = 2;
 pub struct Original {
     /// Name of the file, which the queue of the printer shows.
     pub name: String,
-    pub data: Arc<[u8]>,
+    pub file: PdfFile,
     /// What there is to choose from in the dialog.
     pub offer: Offer,
 }
@@ -149,7 +149,7 @@ fn carry_out<P: Printer>(
     // Can wait for the user, for example to name a file.
     let printer = open()?;
     let progress = |done| send(News::Printing { done, sides: count });
-    let printed = blatt_print::print(&renderer, &original.data, list, printer, cancel, progress)?;
+    let printed = blatt_print::print(&renderer, &original.file, list, printer, cancel, progress)?;
     Ok(Sent {
         printer: order.printer,
         sides: printed.sides,
@@ -212,7 +212,7 @@ mod tests {
         let page = ("/MediaBox [0 0 595 842]", "0 g 99 99 99 99 re f");
         Original {
             name: "Test.pdf".into(),
-            data: pdf::document((0..pages).map(|_| page)),
+            file: PdfFile::new(pdf::document((0..pages).map(|_| page))),
             offer: Offer {
                 pages,
                 current: 1,

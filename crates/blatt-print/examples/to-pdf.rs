@@ -6,11 +6,10 @@
 
 #[cfg(windows)]
 fn main() {
-    use std::sync::Arc;
     use std::time::Instant;
 
     use blatt_print::{Copies, Selection, Target, WindowsPrinter, print, sides};
-    use blatt_render::{CancelToken, Renderer};
+    use blatt_render::{CancelToken, PdfFile, Renderer};
     use blatt_render_hayro::HayroRenderer;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,9 +18,9 @@ fn main() {
         std::process::exit(2);
     };
     let renderer = HayroRenderer::with_raster_threads(2);
-    let data: Arc<[u8]> = std::fs::read(from).expect("cannot read the file").into();
+    let file = PdfFile::new(std::fs::read(from).expect("cannot read the file"));
     let count = {
-        let doc = renderer.open(Arc::clone(&data)).expect("cannot open it");
+        let doc = renderer.open(&file).expect("cannot open it");
         renderer.page_count(&doc)
     };
     let selection = match range {
@@ -39,7 +38,7 @@ fn main() {
     let printer = WindowsPrinter::start(&target, from, Some(&output)).expect("cannot start");
     let printed = print(
         &renderer,
-        &data,
+        &file,
         sides(&pages, Copies::ONE, false),
         printer,
         &CancelToken::new(),

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use blatt_testkit::pdf::{PdfBuilder, letter_page};
-use blatt_text::{Error, PageText, Rect, SearchQuery, SearchText, TextDocument};
+use blatt_text::{Error, PageText, PdfFile, Rect, SearchQuery, SearchText, TextDocument};
 
 /// Page 0 exercises grouping and render modes, page 1 is rotated by 90 degrees.
 fn sample() -> Arc<[u8]> {
@@ -23,7 +23,10 @@ fn sample() -> Arc<[u8]> {
 }
 
 fn first_page() -> PageText {
-    TextDocument::open(sample()).unwrap().page_text(0).unwrap()
+    TextDocument::open(&PdfFile::new(sample()))
+        .unwrap()
+        .page_text(0)
+        .unwrap()
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -48,7 +51,7 @@ fn a_blank_glyph_without_a_mapping_is_a_space() {
     );
     let content = b.add_stream("BT /F1 12 Tf 72 700 Td (two\\002words) Tj ET");
     let first = b.add(letter_page(pages, font, content, ""));
-    let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(b.finish(pages, &[first], ""))).unwrap();
     assert_eq!(doc.page_text(0).unwrap().text(), "two words");
 }
 
@@ -108,7 +111,7 @@ fn text_of_equal_length_over_other_text_is_kept() {
          BT /F1 12 Tf 2 Tr 72 600 Td (_____) Tj ET BT /F1 12 Tf 2 Tr 72 600 Td (12345) Tj ET",
     );
     let first = b.add(letter_page(pages, font, content, ""));
-    let doc = TextDocument::open(b.finish(pages, &[first], "")).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(b.finish(pages, &[first], ""))).unwrap();
     let page = doc.page_text(0).unwrap();
     for text in ["Total 000", "Total 512", "_____", "12345"] {
         let count = page.find(&SearchQuery::new(text).unwrap()).len();
@@ -118,7 +121,7 @@ fn text_of_equal_length_over_other_text_is_kept() {
 
 #[test]
 fn search_finds_hyphenated_words_across_lines_with_two_rects() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     let matches = doc.find_all(&SearchQuery::new("SILBENTRENNUNG").unwrap());
     assert_eq!(matches.len(), 1);
     let (page, m) = &matches[0];
@@ -138,7 +141,7 @@ fn search_finds_hyphenated_words_across_lines_with_two_rects() {
 
 #[test]
 fn rotated_pages_run_top_to_bottom() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     let page = doc.page_text(1).unwrap();
     assert_eq!((page.width, page.height), (792.0, 612.0));
     assert_eq!(page.text(), "Rotated");
@@ -151,20 +154,20 @@ fn rotated_pages_run_top_to_bottom() {
 
 #[test]
 fn reports_bad_pages_and_broken_files() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     assert_eq!(
         doc.page_text(2).unwrap_err(),
         Error::PageOutOfRange { page: 2, count: 2 }
     );
     assert!(matches!(
-        TextDocument::open(Arc::from(&b"not a pdf"[..])),
+        TextDocument::open(&PdfFile::new(*b"not a pdf")),
         Err(Error::Load(_))
     ));
 }
 
 #[test]
 fn pages_can_be_extracted_on_several_threads() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     let texts: Vec<String> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..2)
             .map(|i| {
@@ -179,7 +182,7 @@ fn pages_can_be_extracted_on_several_threads() {
 
 #[test]
 fn kept_text_gives_the_matches_of_the_page() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     for page in 0..doc.page_count() {
         let page = doc.page_text(page).unwrap();
         let kept = SearchText::new(&page);

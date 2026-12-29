@@ -31,6 +31,7 @@ mod search;
 mod search_text;
 mod select;
 
+pub use blatt_file::PdfFile;
 pub use context::MatchedText;
 pub use document::TextDocument;
 pub use layout::{Line, PageText, TextChar, TextRun, Word};

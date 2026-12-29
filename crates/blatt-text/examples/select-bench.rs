@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Instant;
 
-use blatt_text::{Point, SelectableText, TextDocument};
+use blatt_text::{PdfFile, Point, SelectableText, TextDocument};
 
 /// Pages read of each file, spread over all of it.
 const PAGES: usize = 40;
@@ -59,7 +59,7 @@ fn main() {
 
 fn bench(path: &str) -> Result<String, Box<dyn Error>> {
     let data: Arc<[u8]> = std::fs::read(path)?.into();
-    let doc = TextDocument::open(data)?;
+    let doc = TextDocument::open(&PdfFile::new(data))?;
     let mut columns: [Spread; 9] = Default::default();
     let (mut soft, mut plain, mut unknown, mut chars) = (0, 0, 0, 0);
     let step = doc.page_count().div_ceil(PAGES).max(1);

@@ -3,14 +3,13 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use blatt_print::{Area, Copies, Error, Paper, Picture, Printed, Printer, print, sides};
-use blatt_render::{CancelToken, Renderer, Size, Tile, TileRequest};
+use blatt_render::{CancelToken, PdfFile, Renderer, Size, Tile, TileRequest};
 use blatt_render_hayro::{HayroDoc, HayroRenderer};
 use blatt_testkit::backend::BLACK_CORNER;
-use blatt_testkit::pdf;
+use blatt_testkit::{locked, pdf};
 
 const WHITE: [u8; 3] = [255; 3];
 const BLACK: [u8; 3] = [0; 3];
@@ -165,7 +164,7 @@ impl Printer for TestPrinter {
 /// Prints one side after another and returns the result with what is in the tray.
 fn print_with<R: Renderer>(
     renderer: &R,
-    data: &Arc<[u8]>,
+    file: &PdfFile,
     pages: &[u32],
     change: impl FnOnce(&mut TestPrinter),
 ) -> (Result<Printed, Error>, Tray) {
@@ -173,7 +172,7 @@ fn print_with<R: Renderer>(
     change(&mut printer);
     let result = print(
         renderer,
-        data,
+        file,
         sides(pages, Copies::ONE, false),
         printer,
         &CancelToken::new(),
@@ -182,11 +181,11 @@ fn print_with<R: Renderer>(
     (result, tray.take())
 }
 
-fn print_all(data: &Arc<[u8]>, change: impl FnOnce(&mut TestPrinter)) -> Tray {
+fn print_all(file: &PdfFile, change: impl FnOnce(&mut TestPrinter)) -> Tray {
     let renderer = HayroRenderer::new();
-    let count = renderer.page_count(&renderer.open(Arc::clone(data)).unwrap());
+    let count = renderer.page_count(&renderer.open(file).unwrap());
     let pages: Vec<u32> = (0..count).collect();
-    let (result, tray) = print_with(&renderer, data, &pages, change);
+    let (result, tray) = print_with(&renderer, file, &pages, change);
     let printed = result.unwrap();
     assert_eq!((printed.sides, printed.failed), (pages.len(), vec![]));
     assert!(tray.is_finished && tray.sheets.iter().all(|sheet| sheet.is_ended));
@@ -195,8 +194,9 @@ fn print_all(data: &Arc<[u8]>, change: impl FnOnce(&mut TestPrinter)) -> Tray {
 }
 
 /// Pages with a black mark in their upper left corner, as large as a quarter of A4.
-fn marked(pages: &[&str]) -> Arc<[u8]> {
-    pdf::document(pages.iter().map(|entries| (entries, BLACK_CORNER)))
+fn marked(pages: &[&str]) -> PdfFile {
+    let pages = pages.iter().map(|entries| (entries, BLACK_CORNER));
+    PdfFile::new(pdf::document(pages))
 }
 
 /// Tells which corners of a page are black: upper left, upper right, lower left, lower right.
@@ -214,7 +214,7 @@ fn corners(sheet: &Sheet) -> [bool; 4] {
 
 #[test]
 fn pages_of_all_sizes_and_rotations_stand_upright() {
-    let data = marked(&[
+    let file = marked(&[
         "/MediaBox [0 0 595 842]",
         "/MediaBox [0 0 595 842] /Rotate 90",
         "/MediaBox [0 0 595 842] /Rotate 180",
@@ -222,7 +222,7 @@ fn pages_of_all_sizes_and_rotations_stand_upright() {
         // The same as the first page, but only its upper half.
         "/MediaBox [0 0 595 842] /CropBox [0 421 595 842]",
     ]);
-    let tray = print_all(&data, |_| {});
+    let tray = print_all(&file, |_| {});
     let is_wide = |sheet: &Sheet| sheet.paper.size.0 > sheet.paper.size.1;
     let wide: Vec<bool> = tray.sheets.iter().map(is_wide).collect();
     assert_eq!(wide, [false, true, false, true, true]);
@@ -242,8 +242,8 @@ fn pages_of_all_sizes_and_rotations_stand_upright() {
 
 #[test]
 fn a_wide_page_is_turned_on_paper_that_cannot_be() {
-    let data = marked(&["/MediaBox [0 0 595 842]", "/MediaBox [0 0 842 595]"]);
-    let tray = print_all(&data, |printer| printer.can_turn = false);
+    let file = marked(&["/MediaBox [0 0 595 842]", "/MediaBox [0 0 842 595]"]);
+    let tray = print_all(&file, |printer| printer.can_turn = false);
     assert!(tray.sheets.iter().all(|s| s.paper.size == (827, 1169)));
     assert_eq!(corners(&tray.sheets[0]), [true, false, false, false]);
     // Turned to the left, the top is on the left and what was on the left is below.
@@ -262,7 +262,7 @@ fn small_and_large_pages_fill_the_paper() {
     let black = "0 g -999 -999 99999 99999 re f";
     let sizes = ["200 283", "595 842", "2384 3370", "1000 1000", "14400 90"];
     let pages = sizes.map(|size| (format!("/MediaBox [0 0 {size}]"), black));
-    let tray = print_all(&pdf::document(pages), |_| {});
+    let tray = print_all(&PdfFile::new(pdf::document(pages)), |_| {});
     for (sheet, size) in tray.sheets.iter().zip(sizes) {
         let (left, right, top, bottom) = sheet.ink().unwrap();
         let (width, height) = sheet.paper.printable;
@@ -280,7 +280,7 @@ fn tiles_put_together_equal_the_page_in_one() {
     // At 600 dpi, the page consists of twelve tiles.
     let text = "BT /F 60 Tf 40 700 Td (Tiles) Tj 0 -300 Td (of a page) Tj ET \
                 0.8 0.1 0.1 rg 60 80 400 200 re f";
-    let data = pdf::a4("", text);
+    let file = PdfFile::new(pdf::a4("", text));
     let fine = |printer: &mut TestPrinter| {
         printer.paper = Paper {
             size: (4960, 7016),
@@ -289,11 +289,11 @@ fn tiles_put_together_equal_the_page_in_one() {
             dpi: (600, 600),
         };
     };
-    let tray = print_all(&data, fine);
+    let tray = print_all(&file, fine);
     let sheet = &tray.sheets[0];
 
     let renderer = HayroRenderer::new();
-    let doc = renderer.open(data).unwrap();
+    let doc = renderer.open(&file).unwrap();
     let request = TileRequest {
         page: 0,
         scale: (4960.0_f64 / 595.0).min(7016.0 / 842.0) as f32,
@@ -327,7 +327,7 @@ fn copies_keep_their_order_and_empty_sides_stay_empty() {
             format!("{gray} g 0 0 595 842 re f"),
         )
     });
-    let data = pdf::document(pages);
+    let file = PdfFile::new(pdf::document(pages));
     let (printer, tray) = TestPrinter::new();
     let copies = Copies {
         count: 2,
@@ -336,7 +336,7 @@ fn copies_keep_their_order_and_empty_sides_stay_empty() {
     let mut progress = Vec::new();
     let printed = print(
         &HayroRenderer::new(),
-        &data,
+        &file,
         sides(&[0, 1, 2], copies, true),
         printer,
         &CancelToken::new(),
@@ -354,13 +354,13 @@ fn copies_keep_their_order_and_empty_sides_stay_empty() {
 
 #[test]
 fn cancelling_gives_up_the_document() {
-    let data = marked(&["/MediaBox [0 0 595 842]"; 5]);
+    let file = marked(&["/MediaBox [0 0 595 842]"; 5]);
     let renderer = HayroRenderer::new();
     for stop_at in [0, 3] {
         let (printer, tray) = TestPrinter::new();
         let cancel = CancelToken::new();
         let pages = sides(&[0, 1, 2, 3, 4], Copies::ONE, false);
-        let result = print(&renderer, &data, pages, printer, &cancel, |done| {
+        let result = print(&renderer, &file, pages, printer, &cancel, |done| {
             if done == stop_at {
                 cancel.cancel();
             }
@@ -374,7 +374,7 @@ fn cancelling_gives_up_the_document() {
 
 #[test]
 fn a_printer_that_fails_ends_the_document() {
-    let data = marked(&["/MediaBox [0 0 595 842]"; 3]);
+    let file = marked(&["/MediaBox [0 0 595 842]"; 3]);
     let renderer = HayroRenderer::new();
     let faults = [
         (Fault::Begin(0), 0),
@@ -385,13 +385,13 @@ fn a_printer_that_fails_ends_the_document() {
     ];
     for (fault, sheets) in faults {
         let change = |printer: &mut TestPrinter| printer.fault = Some(fault);
-        let (result, tray) = print_with(&renderer, &data, &[0, 1, 2], change);
+        let (result, tray) = print_with(&renderer, &file, &[0, 1, 2], change);
         assert_eq!(result, Err(Error::Printer("out of paper".into())));
         assert!(!tray.is_finished);
         assert_eq!(tray.sheets.len(), sheets);
     }
     let no_paper = |printer: &mut TestPrinter| printer.paper.printable = (0, 0);
-    let (result, _) = print_with(&renderer, &data, &[0], no_paper);
+    let (result, _) = print_with(&renderer, &file, &[0], no_paper);
     assert_eq!(result, Err(Error::NoPaper));
 }
 
@@ -422,10 +422,10 @@ impl Renderer for Fragile {
     type Doc = FragileDoc;
     type Error = Broken;
 
-    fn open(&self, data: Arc<[u8]>) -> Result<FragileDoc, Broken> {
+    fn open(&self, file: &PdfFile) -> Result<FragileDoc, Broken> {
         self.opened.fetch_add(1, Ordering::Relaxed);
         Ok(FragileDoc {
-            inner: self.inner.open(data).map_err(|_| Broken)?,
+            inner: self.inner.open(file).map_err(|_| Broken)?,
             is_broken: AtomicUsize::new(0),
         })
     }
@@ -465,9 +465,9 @@ fn fragile(broken: &'static [u32]) -> Fragile {
 
 #[test]
 fn a_page_that_cannot_be_drawn_stays_empty_and_is_reported_once() {
-    let data = marked(&["/MediaBox [0 0 595 842]"; 4]);
+    let file = marked(&["/MediaBox [0 0 595 842]"; 4]);
     let renderer = fragile(&[1]);
-    let (result, tray) = print_with(&renderer, &data, &[0, 1, 2, 1, 3], |_| {});
+    let (result, tray) = print_with(&renderer, &file, &[0, 1, 2, 1, 3], |_| {});
     let printed = result.unwrap();
     assert_eq!((printed.sides, printed.failed), (5, vec![1]));
     let empty: Vec<bool> = tray.sheets.iter().map(|s| s.ink().is_none()).collect();
@@ -481,27 +481,48 @@ fn a_page_that_cannot_be_drawn_stays_empty_and_is_reported_once() {
 }
 
 #[test]
+fn a_locked_document_is_printed_with_its_password() {
+    for (name, data) in locked::FILES {
+        let file = PdfFile::new(data);
+        // The first page takes its document down, which then has to be opened once more.
+        let renderer = fragile(&[0]);
+        let opened = file.with_password(locked::USER);
+        let (result, tray) = print_with(&renderer, &opened, &[0, 1], |_| {});
+        assert_eq!(result.unwrap().failed, [0], "{name}");
+        assert_eq!(renderer.opened.into_inner(), 2);
+        // Its pages have a black box at the top.
+        assert!(tray.sheets[1].at(0.5, 0.12)[0] < 10, "{name}");
+
+        for wrong in [file.clone(), file.with_password("Schluessel")] {
+            let (result, tray) = print_with(&HayroRenderer::new(), &wrong, &[0, 1], |_| {});
+            assert!(matches!(result, Err(Error::Unreadable(_))), "{name}");
+            assert!(tray.sheets.is_empty() && !tray.is_finished);
+        }
+    }
+}
+
+#[test]
 fn a_page_that_does_not_exist_is_reported() {
-    let data = marked(&["/MediaBox [0 0 595 842]"]);
-    let (result, tray) = print_with(&HayroRenderer::new(), &data, &[0, 7], |_| {});
+    let file = marked(&["/MediaBox [0 0 595 842]"]);
+    let (result, tray) = print_with(&HayroRenderer::new(), &file, &[0, 7], |_| {});
     assert_eq!(result.unwrap().failed, [7]);
     assert_eq!(tray.sheets.len(), 2);
 }
 
 #[test]
 fn nothing_is_printed_if_no_page_can_be_drawn() {
-    let data = marked(&["/MediaBox [0 0 595 842]"; 2]);
-    let (result, tray) = print_with(&fragile(&[0, 1]), &data, &[0, 1], |_| {});
+    let file = marked(&["/MediaBox [0 0 595 842]"; 2]);
+    let (result, tray) = print_with(&fragile(&[0, 1]), &file, &[0, 1], |_| {});
     assert_eq!(result, Err(Error::NothingDrawn));
     assert!(!tray.is_finished);
-    let (result, tray) = print_with(&HayroRenderer::new(), &data, &[], |_| {});
+    let (result, tray) = print_with(&HayroRenderer::new(), &file, &[], |_| {});
     assert_eq!(result, Err(Error::NothingDrawn));
     assert!(!tray.is_finished && tray.sheets.is_empty());
 }
 
 #[test]
 fn a_document_that_cannot_be_opened_is_reported() {
-    let garbage: Arc<[u8]> = Arc::from(&b"not a pdf"[..]);
+    let garbage = PdfFile::new(*b"not a pdf");
     let (result, tray) = print_with(&HayroRenderer::new(), &garbage, &[0], |_| {});
     assert!(matches!(result, Err(Error::Unreadable(_))));
     assert!(tray.sheets.is_empty());
