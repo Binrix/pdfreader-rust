@@ -22,6 +22,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Zu einer Seite springen | Strg+G oder ins Seitenfeld klicken, Zahl oder Seitenname („iv“), Enter; Esc bricht ab |
 | Text auswählen | ziehen; Doppelklick Wort, Dreifachklick Zeile, Umschalt+Klick erweitert; Strg+A alles |
 | Kopieren | Strg+C, Rechtsklick, Menü |
+| Drucken (nur unter Windows) | Strg+P, Menü „Print…“; nur die aktuelle Seite: Menü „Print current page…“ |
 | Link folgen | Klick; das Ziel einer Adresse steht unten links, Rechtsklick kopiert sie |
 | Zurück und vor nach einem Sprung | Alt+Pfeil links, Alt+Pfeil rechts |
 | Auswahl aufheben | Klick, Esc |
@@ -38,7 +39,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
@@ -56,6 +57,7 @@ Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%
 | `tiles` | gleicht die Kacheln im Fenster mit dem Kern ab | ja |
 | `scroll`, `zoom`, `keys`, `settings` | Rechnen und Übersetzen, ohne Fenster testbar | nein |
 | `app/arrange`, `page_turns` | Anordnung wechseln, wann das Mausrad blättert, siehe [seitenanordnung.md](seitenanordnung.md) | nur `app/arrange` |
+| `printing`, `app/print` | Druckauftrag auf eigenem Thread, Fortschritt und Meldungen, nur unter Windows, siehe [drucken.md](drucken.md) | nur Fenster |
 | `bench` | Messungen, nur mit Feature `bench` | ja |
 | `spot`, `recent`, `history` | Stelle im Dokument, Liste der zuletzt geöffneten Dateien, Lesen und Schreiben im Hintergrund, siehe [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) | nein |
 | `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |
@@ -75,7 +77,7 @@ Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%
 | --- | --- | --- |
 | `slint`, `slint-build` 1.19.1 | Oberfläche | nur FemtoVG und Software-Renderer; keine Skia-Bindings im Abhängigkeitsbaum |
 | `rfd` 0.18.0 | Meldungen des Systems, außerhalb von Windows auch der Dateidialog | MIT; nutzt unter Windows nur Crates, die Slint schon mitbringt |
-| `windows`, `windows-core` 0.62.2 | Dateidialog unter Windows, siehe [unten](#dateidialog) | MIT/Apache; dieselben Versionen, die Slint schon mitbringt |
+| `windows`, `windows-core` 0.62.2 | Dateidialog unter Windows, siehe [unten](#dateidialog), und [Drucken](drucken.md) | MIT/Apache; dieselben Versionen, die Slint schon mitbringt |
 | `memory-stats` 1.2.0 | Speichermessung | nur mit Feature `bench` |
 
 `tiny-skia` im Baum ist eine reine Rust-Bibliothek und kam mit Slints SVG-Unterstützung; mit Skia hat sie nur den Namen gemeinsam. Die Versionen von hayro und vello_cpu sind gleich geblieben. `blatt-app` braucht wegen Slint Rust 1.95, die übrigen Crates bleiben bei 1.92.
@@ -86,7 +88,7 @@ Slint 1.19 meldet unter Windows keine abgelegten Dateien. Das übernimmt winit �
 
 Auf dem Entwicklungsrechner verschwindet der Windows-Dialog nach „Öffnen“ oder „Abbrechen“ sofort, kehrt aber erst nach 5,1 Sekunden zum Programm zurück. Das trifft jedes Programm, auch den Dialog von .NET in PowerShell. In den Dialog klinken sich dort Google Drive und Dropbox ein; ob eines davon der Grund ist, ist nicht nachgewiesen. `rfd` wartet auf die Rückkehr, deshalb erschien ein so geöffnetes Dokument erst nach 5,2 Sekunden.
 
-`blatt-dialog` lässt sich die Datei stattdessen schon beim Klick auf „Öffnen“ melden (`IFileDialogEvents::OnFileOk`). Den Rest wartet ein eigener Thread ab, und nach „Abbrechen“ lässt sich gleich ein neuer Dialog öffnen. Ein Dokument steht so 48 bis 77 ms nach dem Klick im Fenster (drei Dateien, Release-Build). Dafür ist `unsafe` nötig, das im übrigen Workspace verboten bleibt.
+`blatt-dialog` lässt sich die Datei stattdessen schon beim Klick auf „Öffnen“ melden (`IFileDialogEvents::OnFileOk`). Den Rest wartet ein eigener Thread ab, und nach „Abbrechen“ lässt sich gleich ein neuer Dialog öffnen. Ein Dokument steht so 48 bis 77 ms nach dem Klick im Fenster (drei Dateien, Release-Build). Dafür ist `unsafe` nötig. Es bleibt im Workspace verboten, außer hier, in `blatt-print` und im Pixeltest.
 
 Zwei Tests bedienen einen echten Dialog und laufen deshalb nur auf Anforderung:
 
