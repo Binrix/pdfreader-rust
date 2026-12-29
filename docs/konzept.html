@@ -362,11 +362,11 @@ footer{color:var(--mute);font-size:14px}
       <li>Rückgängig und Wiederholen ohne Grenze</li>
     </ul></div>
     <div class="col"><h3>Speichern</h3><ul>
-      <li>Inkrementell<small>nur Änderungen anhängen – schnell, bestehende Signaturen bleiben prüfbar</small></li>
+      <li>Inkrementell<small>nur Änderungen anhängen – schnell, bestehende Signaturen bleiben prüfbar. Nach dem Löschen wird neu geschrieben, damit nichts zurückbleibt</small></li>
       <li>Speichern unter mit Aufräumen<small>Datei neu schreiben, ungenutzte Objekte entfernen, komprimieren</small></li>
       <li>Atomar schreiben<small>temporäre Datei, dann umbenennen – kein halbes PDF bei Absturz</small></li>
       <li>Wiederherstellung ungespeicherter Änderungen</li>
-      <li>Änderungsverlauf in der Datei<small>nur auf Wunsch, siehe unten</small></li>
+      <li>Änderungsverlauf in der Datei<small>nur auf Wunsch, siehe unten; kommt nach Version 0.2</small></li>
     </ul></div>
   </div>
   <h3 style="margin-top:34px">Bewusst nicht im Kern – Kandidaten für Plugins</h3>
@@ -562,7 +562,7 @@ world plugin {
     <thead><tr><th>Bereich</th><th>Empfehlung</th><th>Alternative</th><th>Begründung</th></tr></thead>
     <tbody>
       <tr><td>Rendering</td><td>hayro (reines Rust)</td><td>PDFium über pdfium-render</td><td>doppelt so schnell auf komplexen Seiten, parallel ohne Prozess-Pool, keine DLL, speichersicher; echte Dokumente unterscheiden sich nur in der Kantenglättung. PDFium bleibt nur zum Vergleich</td></tr>
-      <tr><td>PDF lesen und schreiben</td><td>eigener Lazy-Parser, lopdf für den Start</td><td>pdf-rs</td><td>Bearbeiten braucht ein beschreibbares Objektmodell; inkrementelles Schreiben selbst umsetzen</td></tr>
+      <tr><td>PDF lesen und schreiben</td><td>hayro-syntax zum Lesen, eigener Code zum Schreiben, RustCrypto zum Verschlüsseln</td><td>lopdf</td><td>Anzeige und Speichern lesen mit demselben Parser, auch bei beschädigten Dateien; lopdf wäre ein zweiter (<code>docs/bearbeiten.md</code>)</td></tr>
       <tr><td>Oberfläche</td><td>Slint unter der gebührenfreien Lizenz</td><td>iced</td><td>120 Hz wie iced, aber schnellerer Start (0,43 statt 0,70 s), weniger Speicher und als einziges barrierefrei</td></tr>
       <tr><td>GPU</td><td>OpenGL über Slints FemtoVG</td><td>Skia</td><td>lädt beim Build keine fertigen Bibliotheken nach und weicht ohne OpenGL auf den Software-Renderer aus; Skia startet gut 0,1 s schneller, holt aber fertige Bibliotheken von GitHub und macht das Programm 11 MB größer</td></tr>
       <tr><td>Plugins</td><td>wasmtime mit Component Model</td><td>mlua</td><td>Sandbox, Plugins in beliebigen Sprachen</td></tr>
@@ -618,7 +618,7 @@ world plugin {
     <div class="risk"><b>Start dauert auf anderen Rechnern länger</b><span>Die erste Seite ist nach etwa 0,25 s scharf, gemessen auf einem Rechner. Ziel unter 600 ms auch auf schwächerer Hardware prüfen.</span></div>
     <div class="risk"><b>Speicher läuft beim Scrollen voll</b><span>30 ganze Seiten belegten im Spike 240–310 MB. Seiten-Cache mit festem Budget, Kacheln außerhalb der Sicht verwerfen.</span></div>
     <div class="risk"><b>Zwei Objektmodelle laufen auseinander</b><span>Das Render-Backend parst selbst, der eigene Kern bearbeitet. Nach dem Speichern neu laden; langfristig ein gemeinsamer Parser.</span></div>
-    <div class="risk"><b>Geteilte Dateien verraten alte Inhalte</b><span>Inkrementelles Speichern lässt frühere Fassungen in der Datei. Verlauf nur auf Wunsch, „Bereinigt speichern“ schreibt neu und hinterlässt nur eine Markierung.</span></div>
+    <div class="risk"><b>Geteilte Dateien verraten alte Inhalte</b><span>Inkrementelles Speichern lässt frühere Fassungen in der Datei. Wer etwas löscht, bekommt deshalb eine neu geschriebene Datei. Verlauf nur auf Wunsch, „Bereinigt speichern“ schreibt neu und hinterlässt nur eine Markierung.</span></div>
     <div class="risk"><b>Bösartige PDFs</b><span>Fuzzing des Parsers, kein JavaScript im Kern, Grenzen für Speicher, Rekursion und Stream-Größen.</span></div>
     <div class="risk"><b>Plugin-API zu früh eingefroren</b><span>Erst intern nutzen, lange 0.x-Phase, versionierte WIT-Pakete.</span></div>
     <div class="risk"><b>Langsame Plugins bremsen die App</b><span>Zeitbudget pro Aufruf, Plugins nie im UI-Thread.</span></div>

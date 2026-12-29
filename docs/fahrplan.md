@@ -60,11 +60,21 @@ Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [K
 
 ## Bearbeiten 0.2
 
-Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
+Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
 
-- Objektmodell und Writer in `blatt-pdf`, zum Start mit lopdf. Gespeichert wird inkrementell.
-- Die Seitenbefehle aus `blatt-doc` werden ans Speichern angebunden. Der Verlauf kommt auf Wunsch ins PDF, „Bereinigt speichern“ hinterlässt nur eine Markierung.
-- Anmerkungen und Formulare.
+| # | Schritt | wartet auf |
+|---|---|---|
+| 21 | PDFs schreiben, noch ohne Oberfläche | – |
+| 22 | Seite drehen, rückgängig machen, speichern | 21 |
+| 23 | Seiten löschen und verschieben | 22 |
+| 24 | Text markieren | 22 |
+| 25 | Notizen | 24 |
+| 26 | Freihand | 24 |
+| 27 | Formulare ausfüllen | 22 |
+| 28 | Verschlüsselte Dateien speichern | 21 |
+| 29 | Seiten aus einer anderen PDF einfügen | 23 |
+| 30 | Nach einem Absturz wiederherstellen | 22 |
+| 31 | Abschluss mit Code-Bewertung und „Bereinigt speichern“ | alle |
 
 ## Später und nebenbei
 
