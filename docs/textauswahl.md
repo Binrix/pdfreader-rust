@@ -164,7 +164,7 @@ Eine verschlüsselte PDF kann das Kopieren und das Drucken verbieten. Blatt beac
 - **Gesperrt** ist jeder Weg, auf dem Text der Seiten kopiert wird: Strg+C, Kontextmenü und Menü, für eine Stelle wie für das ganze Dokument. Die Zwischenablage behält, was sie hat, und unten steht „The author of this document does not allow copying its text“.
 - **Erlaubt bleiben** Lesen, Suchen, die Trefferliste und das Auswählen.
 - **Die Adresse eines Links** lässt sich weiter kopieren („Copy link address“). Sie ist kein Text der Seite, sondern das Ziel des Links, und Blatt zeigt sie ohnehin an.
-- **Ausnahmen gibt es keine.** Wer die Datei mit dem Passwort des Eigentümers öffnet, dürfte alles, aber Blatt öffnet Dateien immer ohne Passwort. Das wird erst mit einer Passwortabfrage wichtig.
+- **Ausnahme:** Wer die Datei mit dem Passwort des Eigentümers geöffnet hat, darf alles. Mit dem Benutzerpasswort gelten die Verbote. Wie Blatt die beiden unterscheidet, steht in [passwort.md](passwort.md#benutzer-und-eigentümer).
 
 Die Verbote sind einzelne Bits der Zahl `/P`. Manche Programme schreiben sie mit Vorzeichen, manche ohne; Blatt liest beides.
 
@@ -185,7 +185,7 @@ Die Verbote sind einzelne Bits der Zahl `/P`. Manche Programme schreiben sie mit
 | Größte Datei, `commons-napanee-express-1890`, 19 MB | 0,001 ms |
 | Dieselbe Datei mit beschädigtem Ende, also ganz durchsucht | 11,5 ms |
 
-Im Korpus verbieten vier Dateien etwas, jeweils Drucken und Kopieren zugleich: `qpdf-aes-256-owner`, `qpdf-rc4-128-owner`, `qpdf-rc4-40-owner` und `qpdf-rc4-128-user-password`; die letzte öffnet Blatt wegen des Passworts nicht. Von den übrigen vier verschlüsselten erlauben drei alles, und `pdfjs-encrypted-attachment` öffnet hayro nicht. Nachsehen und nachmessen:
+Im Korpus verbieten vier Dateien etwas, jeweils Drucken und Kopieren zugleich: `qpdf-aes-256-owner`, `qpdf-rc4-128-owner`, `qpdf-rc4-40-owner` und `qpdf-rc4-128-user-password`; die letzte braucht ein Passwort. Von den übrigen vier verschlüsselten erlauben drei alles, und `pdfjs-encrypted-attachment` öffnet hayro nicht. Nachsehen und nachmessen:
 
 ```powershell
 cargo run --release -p blatt-text --example permissions -- datei.pdf

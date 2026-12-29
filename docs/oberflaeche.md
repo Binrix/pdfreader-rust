@@ -41,7 +41,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 
 Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md).
 
-Verbietet eine PDF das Kopieren oder das Drucken, tut Blatt es nicht und sagt, warum, siehe [textauswahl.md](textauswahl.md#kopierverbot).
+Verbietet eine PDF das Kopieren oder das Drucken, tut Blatt es nicht und sagt, warum, siehe [textauswahl.md](textauswahl.md#kopierverbot). Braucht eine Datei ein Passwort, fragt Blatt danach, siehe [passwort.md](passwort.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
@@ -61,6 +61,7 @@ Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%
 | `app/arrange`, `page_turns` | Anordnung wechseln, wann das Mausrad blättert, siehe [seitenanordnung.md](seitenanordnung.md) | nur `app/arrange` |
 | `printing`, `app/print` | Druckauftrag auf eigenem Thread, Fortschritt und Meldungen, nur unter Windows, siehe [drucken.md](drucken.md) | nur Fenster |
 | `bench` | Messungen, nur mit Feature `bench` | ja |
+| `openings`, `app/password` | welche Datei gerade öffnet und welche auf ihr Passwort wartet, siehe [passwort.md](passwort.md) | nur `app/password` |
 | `spot`, `recent`, `history` | Stelle im Dokument, Liste der zuletzt geöffneten Dateien, Lesen und Schreiben im Hintergrund, siehe [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) | nein |
 | `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |
 
@@ -181,7 +182,7 @@ Die Messungen mit `--bench` zeigen solche Fehler nicht: Sie prüfen, was der Vie
 Die gebaute App wurde gestartet und über Fensternachrichten und UI Automation bedient; die Ergebnisse wurden an Bildschirmfotos und an der Zugänglichkeitsstruktur abgelesen.
 
 - Alle Tasten und Schaltflächen oben, Mausrad, Strg+Rad, Ziehen des Scrollbalkens, Seitensprung (auch 999), Tab-Reihenfolge, Über-Dialog mit Tastatur, Dateidialog mit Abbruch und Auswahl, zweites Dokument
-- Alle 100 Dateien des Testkorpus: kein Absturz. Fünf werden mit Meldung abgelehnt, darunter die passwortgeschützte.
+- Alle 100 Dateien des Testkorpus: kein Absturz. Fünf werden mit Meldung abgelehnt, darunter die passwortgeschützte. Nach deren Passwort fragt Blatt inzwischen, siehe [passwort.md](passwort.md).
 - Fehlende, leere und zufällige Dateien, Textdatei, Ordner, Umlaute und Leerzeichen im Namen, kaputte Einstellungsdatei
 - Hell und dunkel, Software-Renderer über `SLINT_BACKEND=winit-software`
 - Ablegen von Dateien: In einem Wegwerfprogramm mit denselben Modulen wurde das Drop-Ziel des Fensters mit einem echten Explorer-Datenobjekt aufgerufen. Hinweis, Abbruch und Öffnen funktionieren.
@@ -197,7 +198,6 @@ Die gebaute App wurde gestartet und über Fensternachrichten und UI Automation b
 
 **Fehlt**
 
-- Passwortabfrage: Geschützte Dateien werden nur mit einer Meldung abgelehnt.
 - Seiteninhalt für Screenreader; vorgelesen werden Bedienelemente und Seitenzahl.
 - Fensterposition wird nicht gespeichert.
 - Wischgesten auf Touchscreens, eigenes Programmsymbol

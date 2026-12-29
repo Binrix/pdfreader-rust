@@ -20,7 +20,7 @@ Kurzfassung: Ein Druck braucht rund 0,35 bis 0,6 s je Seite bei 600 dpi. Der Spe
 - **Fortschritt:** „Printing page 12 of 142“ mit Balken. Nach der letzten Seite steht dort „Finishing…“, solange Windows das Dokument abschließt; dann geht Abbrechen nicht mehr.
 - **Währenddessen** lässt sich lesen, suchen, zoomen und eine andere Datei öffnen. Gedruckt wird weiter das Dokument, mit dem es begonnen hat. Ein zweiter Druck geht erst danach, bis dahin kommt ein Hinweis.
 - **Fenster schließen:** Der Druck geht zu Ende, dann beendet sich Blatt von selbst. Das Fenster bleibt so lange offen und sagt es. Wer nicht warten will, bricht den Druck ab.
-- **Druckverbot:** Verbietet die PDF das Drucken, öffnet sich kein Dialog, und unten steht „The author of this document does not allow printing“. Das gilt für Strg+P und beide Menüeinträge. Erlaubt sie nur das Drucken in voller Qualität nicht, druckt Blatt wie sonst. Woher Blatt das weiß, steht in [textauswahl.md](textauswahl.md#kopierverbot).
+- **Druckverbot:** Verbietet die PDF das Drucken, öffnet sich kein Dialog, und unten steht „The author of this document does not allow printing“. Das gilt für Strg+P und beide Menüeinträge, aber nicht für den, der die Datei mit dem [Passwort des Eigentümers](passwort.md#benutzer-und-eigentümer) geöffnet hat. Erlaubt sie nur das Drucken in voller Qualität nicht, druckt Blatt wie sonst. Woher Blatt das weiß, steht in [textauswahl.md](textauswahl.md#kopierverbot).
 - **Meldungen:** Am Ende steht unten „Sent 12 pages to …“. Fehler des Druckers und Seiten, die sich nicht zeichnen ließen, kommen als Meldung, die stehen bleibt. Wer einen der Dialoge abbricht, bekommt keine.
 
 Gedruckt wird das Dokument, nicht die Ansicht. Suchtreffer, Auswahl und dunkles Aussehen zeichnet Blatt getrennt von der Seite; der Druck fragt nur den Renderer und bekommt sie nie zu sehen.
@@ -49,7 +49,7 @@ Der Nachteil: Die Aufträge sind groß, und in einer gedruckten PDF lässt sich 
 
 **Eigene Crate `blatt-print`.** Die Win32-Aufrufe brauchen `unsafe`. Es steht in einem einzigen Modul, wie bei `blatt-dialog`. Einpassen, Reihenfolge und Zusammensetzen kommen ohne Windows aus und laufen in den Tests auf jedem System.
 
-**Das Dokument wird ein zweites Mal geöffnet,** aus denselben Bytes im Speicher. So warten Druck und Bildschirm nie aufeinander.
+**Das Dokument wird ein zweites Mal geöffnet,** aus denselben Bytes im Speicher und mit demselben Passwort. So warten Druck und Bildschirm nie aufeinander.
 
 **Zwei Raster-Threads.** Der größere Teil der Zeit gehört dem Drucksystem, und das arbeitet mit einem. Mehr nähme nur dem Fenster Rechenzeit weg.
 
