@@ -10,6 +10,8 @@ export { Action, Area, MarkSet, MatchRow, OutlineRow, PointedAt, RecentFile, Sid
 
 export component MainWindow inherits Window {
     in property <string> version;
+    // The lines of the list of licenses, once `show-licenses` has asked for them.
+    in property <[string]> licenses;
     in property <string> document-name;
     in property <bool> has-document;
     in property <string> loading;
@@ -124,6 +126,7 @@ export component MainWindow inherits Window {
 
     callback run(action: Action);
     callback quit;
+    callback show-licenses;
     callback cancel-printing;
     callback dismiss-error;
     callback remove-failed;
@@ -342,6 +345,8 @@ export component MainWindow inherits Window {
 
     if Modal.open: AboutDialog {
         version: root.version;
+        licenses: root.licenses;
+        show-licenses => { root.show-licenses(); }
         close => {
             Modal.open = false;
             root.focus-content();
