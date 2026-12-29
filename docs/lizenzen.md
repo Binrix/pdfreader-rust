@@ -75,5 +75,5 @@ Das schreibt `crates/blatt-app/licenses/windows.txt`, `linux.txt` und `macos.txt
 ## Offen
 
 - **Linux, Plasma-Protokolle:** `wayland-protocols-plasma` enthält Code, der aus Dateien unter LGPL 2.1 entsteht. winit bringt das Paket mit. Vor einer Weitergabe für Linux ist zu klären, was das verlangt oder ob es sich weglassen lässt.
-- **Linux und macOS:** Die Listen stimmen mit dem überein, was cargo für diese Systeme nennt. Gebaut wurde Blatt dort noch nicht.
+- **Linux und macOS:** Die Listen stimmen mit dem überein, was cargo für diese Systeme nennt. Gebaut wird Blatt dort seit dem 29. Dezember 2026, siehe [pipeline.md](pipeline.md).
 - **`dispatch`** (nur macOS): Auch das Repository enthält keinen Lizenztext. Die Liste nimmt den üblichen Text der MIT-Lizenz mit dem Namen des Autors.

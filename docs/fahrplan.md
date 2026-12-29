@@ -26,6 +26,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 17 | Lizenzliste | „Licenses“ im Über-Dialog zeigt alle 222 fremden Pakete, Schriften und Tabellen im Programm mit ihren Lizenztexten. `cargo run -p licenses` schreibt die Listen für Windows, Linux und macOS, ein Test hält sie aktuell. Aus den Spikes ist nichts im Programm übrig. Start unverändert. [lizenzen.md](lizenzen.md) |
 | 18 | Druck- und Kopierverbote | Verbietet eine PDF das Drucken oder Kopieren, tut Blatt es nicht und sagt, warum. Lesen, Suchen und Auswählen bleiben erlaubt. Geprüft wird erst beim Drucken oder Kopieren, meist in Mikrosekunden. [textauswahl.md](textauswahl.md#kopierverbot) |
 | 19 | Passwortabfrage | Geschützte PDFs öffnen mit ihrem Passwort, auf jedem Weg und auch beim Start. Das Passwort des Eigentümers hebt Druck- und Kopierverbote auf. Gespeichert wird es nirgends. Start unverändert. [passwort.md](passwort.md) |
+| 20 | Pipeline | GitHub baut Blatt nach jedem Push für Windows, Linux und macOS, startet es zur Probe, lässt die Tests laufen und legt die Programme zum Herunterladen bereit. Für den Mac ist es eine App für beide Prozessoren. [pipeline.md](pipeline.md) |
 
 ### Code-Bewertung
 
@@ -55,7 +56,7 @@ Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [Konzept](konzept.html) ist unter Windows vollständig. Offen ist noch:
 
 - Auf Papier drucken: über den Dialog, beidseitig, mehrere Kopien, siehe [drucken.md](drucken.md#bekannte-lücken).
-- Linux und macOS: Beide sind nicht ausprobiert, und dort fehlt das Drucken.
+- Linux und macOS: Blatt baut und startet dort, und die Tests bestehen. Bedient hat es noch niemand, und das Drucken fehlt, siehe [pipeline.md](pipeline.md).
 
 ## Bearbeiten 0.2
 
