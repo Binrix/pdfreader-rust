@@ -22,10 +22,12 @@
 //! highlight only needs to be multiplied by the zoom factor.
 
 mod context;
+mod crypto;
 mod document;
 mod extract;
 mod layout;
 mod nav;
+mod owner;
 mod permissions;
 mod search;
 mod search_text;

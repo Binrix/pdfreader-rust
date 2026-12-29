@@ -163,10 +163,10 @@ mod tests {
     use std::ops::Range;
 
     use blatt_print::{Area, Paper, Picture};
-    use blatt_testkit::pdf;
+    use blatt_testkit::{locked, pdf};
 
     use super::*;
-    use crate::page_texts::tests::{protected_source, source};
+    use crate::page_texts::tests::{locked_sources, protected_source, source};
 
     /// A printer without paper that can be cancelled or fail at a page.
     #[derive(Default)]
@@ -261,6 +261,32 @@ mod tests {
         ] {
             let result = if_allowed(source, || Err(Error::Cancelled));
             assert_eq!(result, Err(PrintError::Failed(Error::Cancelled)));
+        }
+    }
+
+    #[test]
+    fn only_the_owner_of_a_locked_document_may_print_it() {
+        for source in locked_sources(locked::USER) {
+            let result = if_allowed(source, || panic!("the dialog would be open"));
+            assert_eq!(result, Err(PrintError::Forbidden));
+        }
+        for source in locked_sources(locked::OWNER) {
+            let original = Original {
+                file: source.file().clone(),
+                ..original(2)
+            };
+            let order = Order {
+                printer: "Test".into(),
+                selection: Selection::All,
+                copies: Copies::ONE,
+                on_both_sides: false,
+            };
+            let result = if_allowed(source, || {
+                let open = || Ok(TestPrinter::default());
+                carry_out(&original, order, open, &CancelToken::new(), &|_| {})
+            });
+            let sent = result.unwrap();
+            assert_eq!((sent.sides, sent.failed), (2, vec![]));
         }
     }
 

@@ -18,7 +18,7 @@ use crate::Error;
 use crate::extract::Collector;
 use crate::layout::PageText;
 use crate::nav::{Destination, Link, NamedDests, Nav, OutlineItem, page_transform};
-use crate::permissions::{self, Permissions};
+use crate::permissions::{Encryption, Permissions};
 use crate::search::{SearchMatch, SearchQuery};
 
 /// A PDF opened for reading text, outline, labels, links and permissions.
@@ -27,6 +27,8 @@ use crate::search::{SearchMatch, SearchQuery};
 /// Parsing is independent of any renderer, so a document shown by the render
 /// backend is opened here a second time from the same file.
 pub struct TextDocument {
+    /// Its password tells what the reader may do.
+    file: PdfFile,
     pdf: Pdf,
     page_index: HashMap<ObjRef, usize>,
     names: OnceLock<NamedDests>,
@@ -59,6 +61,7 @@ impl TextDocument {
             .filter_map(|(i, page)| Some((ObjRef::from(page.raw().obj_id()?), i)))
             .collect();
         Ok(Self {
+            file: file.clone(),
             pdf,
             page_index,
             names: OnceLock::new(),
@@ -143,13 +146,27 @@ impl TextDocument {
         catch(|| self.nav().links(page)).ok_or(Error::Interpret { page })
     }
 
-    /// Returns what the document allows; everything if hayro panics on that part of it.
+    /// Returns what the document allows to those who have opened it with its password; everything
+    /// if hayro panics on that part of it.
     ///
     /// Nothing here keeps to it: whoever prints or copies has to ask. This is quick unless the
     /// end of the file is damaged; then the whole file is looked through every time.
     pub fn permissions(&self) -> Permissions {
-        let read = || permissions::read(self.pdf.data().as_ref(), self.pdf.xref());
-        catch(read).unwrap_or(Permissions::ALL)
+        let find = || Encryption::find(self.file.data(), self.pdf.xref());
+        let Some(encryption) = catch(find).flatten() else {
+            return Permissions::ALL;
+        };
+        let permissions = encryption.permissions();
+        if permissions == Permissions::ALL {
+            return permissions;
+        }
+        // In doubt it is not the password of the owner, and the bans hold.
+        let is_owner = catch(|| encryption.is_owner_password(self.file.password()));
+        if is_owner == Some(true) {
+            Permissions::ALL
+        } else {
+            permissions
+        }
     }
 
     /// Resolves a named destination, as used in `file.pdf#nameddest=…` links.

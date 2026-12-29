@@ -182,6 +182,15 @@ pub mod tests {
         Arc::new(Source::new(PdfFile::new(data)))
     }
 
+    /// A file for each kind of encryption, opened with `password`.
+    pub fn locked_sources(password: &str) -> impl Iterator<Item = Arc<Source>> {
+        let files = blatt_testkit::locked::FILES.into_iter();
+        files.map(move |(_, data)| {
+            let file = PdfFile::new(data).with_password(password);
+            Arc::new(Source::new(file))
+        })
+    }
+
     /// The texts of a document that has been read completely.
     pub fn cache(pages: &[&str]) -> PageCache {
         let mut out = PageCache::new(LIMIT);
