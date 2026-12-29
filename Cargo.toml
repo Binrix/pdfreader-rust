@@ -1,9 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
-# GUI spikes pull in large toolkits; they build on their own so workspace checks stay fast.
 # Third-party code in vendor keeps its own lints and formatting.
-exclude = ["spikes", "vendor"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"

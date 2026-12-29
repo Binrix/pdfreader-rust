@@ -22,8 +22,7 @@ In die Liste gehört nur, was im fertigen Programm landet. `Cargo.lock` nennt gu
 | Direkte Abhängigkeiten der App und ihrer Crates | Alle werden im Code benutzt (`-Wunused-crate-dependencies` ohne Meldung, dazu von Hand nachgesehen) |
 | PDFium (`blatt-render-pdfium`, `tools/fetch-pdfium.ps1`) | Nicht im Programm. Bleibt für den Vergleich mit hayro, mit acht Paketen, die sonst nichts braucht |
 | `tools/render-spike` | Nicht im Programm. Misst die Renderer und wird nach jeder neuen Version von hayro gebraucht |
-| `spikes/gui-slint`, `spikes/shared` | Nicht im Programm und nicht im Workspace. Nur noch die Quelle der alten Messwerte |
-| iced | Schon entfernt, liegt in der Git-Historie |
+| Prototypen mit Slint und iced (`spikes/`) | Entfernt, liegen in der Git-Historie |
 | `blatt-pdf`, `blatt-doc`, `blatt-api`, `blatt-plugin-host` | Nicht im Programm. Keine Reste, sondern der Anfang von Bearbeiten und Erweiterungen; ohne fremde Pakete |
 
 ## Welche Lizenzen

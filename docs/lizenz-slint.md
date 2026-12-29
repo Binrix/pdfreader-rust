@@ -1,6 +1,6 @@
 # Slint-Lizenz: Prüfung und Empfehlung
 
-Stand 21.12.2026 · geprüft gegen die Originaltexte für Slint **1.19.1** (die Version in `spikes/gui-slint/Cargo.toml`) · **Keine Rechtsberatung**, siehe [Hinweis am Ende](#hinweis-keine-rechtsberatung)
+Stand 21.12.2026 · geprüft gegen die Originaltexte für Slint **1.19.1** (die Version in `crates/blatt-app/Cargo.toml`) · **Keine Rechtsberatung**, siehe [Hinweis am Ende](#hinweis-keine-rechtsberatung)
 
 ## Ergebnis in Kürze
 

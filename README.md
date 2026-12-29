@@ -28,7 +28,7 @@ Heute nutzt `blatt-app` nur `blatt-view`, `blatt-text`, `blatt-render`, `blatt-r
 
 Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md). Sie werden nicht eingecheckt; `.\tools\fetch-corpus.ps1` lädt 100 frei lizenzierte Dateien (114 MB) und prüft ihre Prüfsummen.
 
-Unter [spikes/](spikes) liegen Wegwerf-Prototypen außerhalb des Workspace: `gui-slint` ist der Slint-Prototyp aus dem Toolkit-Vergleich ([docs/spike-gui.md](docs/spike-gui.md); der iced-Gegenpart ist nach der Entscheidung entfernt und liegt in der Git-Historie), das Programm `tiles` darin prüft Kacheln, Nachrendern und Zoom unter Last ([docs/spike-gui-2.md](docs/spike-gui-2.md)) sowie Startzeit und Nachschärfen ([docs/spike-gui-3.md](docs/spike-gui-3.md)). Sie bauen getrennt, damit `cargo test --workspace` schnell bleibt.
+Die Prototypen aus der Vorbereitung sind entfernt und liegen in der Git-Historie. Ihre Ergebnisse stehen in den Dokumenten: Vergleich von Slint und iced ([docs/spike-gui.md](docs/spike-gui.md)), Kacheln, Nachrendern und Zoom unter Last ([docs/spike-gui-2.md](docs/spike-gui-2.md)), Startzeit und Nachschärfen ([docs/spike-gui-3.md](docs/spike-gui-3.md)).
 
 ## Entwickeln
 

@@ -14,10 +14,10 @@ Stand 21.12.2026 · iced 0.14.0 (wgpu) gegen Slint 1.19.1 (FemtoVG/OpenGL) · Re
 
 ## Aufbau
 
-Zwei gleichwertige Prototypen unter [`spikes/`](../spikes), außerhalb des Workspace, weil jedes Toolkit gut 3 Minuten Release-Build und rund 500 Crates mitbringt. Nach der Entscheidung für Slint wurde der iced-Prototyp entfernt; er liegt in der Git-Historie (Commit `3629b30`, `spikes/gui-iced`).
+Zwei gleichwertige Prototypen unter `spikes/`, außerhalb des Workspace, weil jedes Toolkit gut 3 Minuten Release-Build und rund 500 Crates mitbringt. Nach der Entscheidung für Slint wurde der iced-Prototyp entfernt; er liegt in der Git-Historie (Commit `3629b30`, `spikes/gui-iced`). Seit dem 29. Dezember 2026 gilt das auch für den Slint-Prototyp (Commit `b46893c`, `spikes/gui-slint`).
 
 - Werkzeugleiste mit zwei Buttons, Statustext und Suchfeld, darunter die Seiten in einer Scroll-Ansicht.
-- Seiten rendert hayro auf einem Hintergrund-Thread als ganze Seiten bei Zoom 1,5 (893×1263 px); gemeinsamer Code in [`spikes/shared/spike.rs`](../spikes/shared/spike.rs).
+- Seiten rendert hayro auf einem Hintergrund-Thread als ganze Seiten bei Zoom 1,5 (893×1263 px); gemeinsamer Code in `spikes/shared/spike.rs`.
 - `--bench 8` scrollt nach dem Rendern aller Seiten 8 s lang mit 3.000 px/s und misst jedes dargestellte Frame (iced: `window::frames`, Slint: Rendering-Notifier nach dem Zeichnen).
 
 Messdatei: `text-100.pdf` aus `render-spike gen`, die ersten 30 Seiten.
@@ -82,6 +82,12 @@ Abgefragt während des Scrollens, wie es ein Screenreader tut:
 4. **Nächster Schritt des GUI-Spikes**: Kacheln statt ganzer Seiten, Nachrendern während des Scrollens, Zoom – erst dann zeigt sich, ob die 120 Hz auch unter Last halten.
 
 ## Nachmessen
+
+Der Prototyp ist seit dem 29. Dezember 2026 entfernt. Den Stand, mit dem gemessen wurde, holt dieser Befehl in einen eigenen Ordner; dort laufen auch die folgenden:
+
+```powershell
+git worktree add ../blatt-spikes b46893c
+```
 
 ```powershell
 cargo run --release -p render-spike -- gen target/spike/synthetic
