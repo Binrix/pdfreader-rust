@@ -1,10 +1,29 @@
-//! PDF core of Blatt.
+//! PDF core of Blatt: writes changes into PDF files.
 //!
-//! Opening a file is lazy: only the header and the trailing `startxref` are
-//! read, so opening takes the same time for 5 pages as for 5,000. Everything
-//! else is parsed on demand.
+//! [`Original`] is a file as it was opened. Together with the [`Changes`] since then it gives the
+//! bytes of the changed file, which are shown and saved. There are two ways to write them:
+//! appending to the original, and writing everything anew.
+//!
+//! Files are read with hayro-syntax, the same parser that draws them. What Blatt shows is what
+//! it saves, even if a file is damaged and other parsers would understand it differently.
+//!
+//! [`Document`] only looks at the header and the trailing `startxref`, which takes the same time
+//! for 5 pages as for 5,000.
 //!
 //! The crate has no UI dependencies and runs headless (CLI, tests, fuzzing).
+
+mod annotation;
+mod append;
+mod changes;
+mod id;
+mod original;
+mod pages;
+mod rewrite;
+mod write;
+mod xref;
+
+pub use changes::{Annotation, Changes, Highlight, Page, Rect};
+pub use original::{EditError, Original};
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +33,8 @@ use std::sync::Arc;
 const HEADER_WINDOW: usize = 1024;
 const TAIL_WINDOW: usize = 1024;
 const STARTXREF: &[u8] = b"startxref";
+/// Most bytes of a file that is written, because hayro cannot open larger ones.
+const MAX_LEN: usize = i32::MAX as usize;
 
 /// PDF version declared in the file header, such as 1.7 or 2.0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,7 +109,7 @@ impl Document {
     pub fn open(data: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
         let data = data.into();
         let (header_offset, version) = parse_header(&data)?;
-        let startxref = parse_startxref(&data)?;
+        let startxref = parse_startxref(&data, TAIL_WINDOW)?;
         Ok(Self {
             data,
             header_offset,
@@ -152,8 +173,9 @@ fn parse_header(data: &[u8]) -> Result<(usize, Version), Error> {
     }
 }
 
-fn parse_startxref(data: &[u8]) -> Result<usize, Error> {
-    let tail = &data[data.len().saturating_sub(TAIL_WINDOW)..];
+/// Reads the number after the last `startxref`, which has to be in the last `window` bytes.
+fn parse_startxref(data: &[u8], window: usize) -> Result<usize, Error> {
+    let tail = &data[data.len().saturating_sub(window)..];
     // Incremental updates append a new trailer each; only the last one is current.
     let pos = rfind(tail, STARTXREF).ok_or(Error::MissingStartXref)?;
     let after = &tail[pos + STARTXREF.len()..];

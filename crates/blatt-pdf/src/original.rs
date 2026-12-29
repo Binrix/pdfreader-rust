@@ -1,0 +1,216 @@
+//! The opened file, from which every changed version is calculated.
+
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use hayro_syntax::{LoadPdfError, Pdf};
+
+use crate::xref::Newest;
+use crate::{Changes, append, find, pages, rewrite};
+
+/// Error returned when a file cannot be changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EditError {
+    /// hayro cannot read the file.
+    Unreadable,
+    /// The file is encrypted. Whatever would be written now would not be.
+    Encrypted,
+    /// Nothing can be appended because the cross-references are damaged. Rewriting may work.
+    Damaged,
+    /// The tree of pages is damaged, and what is a page can only be guessed.
+    NoPageTree,
+    /// The changes do not fit the file; the text says what is wrong.
+    InvalidChanges(&'static str),
+    /// The new file would be larger than 2 GB, more than hayro can open.
+    TooLarge,
+    /// The new file does not have as many pages as it should.
+    WrongPageCount { expected: usize, found: usize },
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable => f.write_str("cannot read the file"),
+            Self::Encrypted => f.write_str("cannot change encrypted files yet"),
+            Self::Damaged => f.write_str("cannot append to a file with damaged cross-references"),
+            Self::NoPageTree => f.write_str("cannot tell what the pages of the damaged file are"),
+            Self::InvalidChanges(what) => write!(f, "cannot write {what}"),
+            Self::TooLarge => f.write_str("the changed file would be too large"),
+            Self::WrongPageCount { expected, found } => {
+                write!(
+                    f,
+                    "the changed file has {found} pages instead of {expected}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// A PDF file as it was opened, to write changed versions of it.
+///
+/// Both ways of writing take all [`Changes`] since then and return a whole file. They never
+/// change the original, and the same changes always lead to the same bytes.
+///
+/// | | [`append`](Self::append) | [`rewrite`](Self::rewrite) |
+/// |---|---|---|
+/// | The original | stays byte for byte | only what is still in use |
+/// | Pages that are left out | are still in the file | are gone |
+/// | Damaged files | [`EditError::Damaged`] | are repaired |
+///
+/// # Examples
+///
+/// ```
+/// use blatt_pdf::{Changes, Original};
+///
+/// let file = blatt_testkit::pdf::a4("", "0 0 100 100 re f");
+/// let original = Original::open(file.clone())?;
+/// let mut changes = Changes::none(original.page_count());
+/// changes.pages[0].quarter_turns = 1;
+///
+/// let turned = original.append(&changes)?;
+/// assert!(turned.starts_with(&file));
+/// original.check(&changes, &turned)?;
+/// # Ok::<(), blatt_pdf::EditError>(())
+/// ```
+pub struct Original {
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) pdf: Pdf,
+    /// The newest cross-references, or `None` if any of them are damaged.
+    pub(crate) newest: Option<Newest>,
+}
+
+impl fmt::Debug for Original {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Original")
+            .field("bytes", &self.data.len())
+            .field("pages", &self.page_count())
+            .field("newest", &self.newest)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Original {
+    /// Reads the structure of a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::Encrypted`] for every encrypted file, whether it needs a password or
+    /// not, and [`EditError::Unreadable`] if hayro cannot open it.
+    pub fn open(data: impl Into<Arc<[u8]>>) -> Result<Self, EditError> {
+        let data = data.into();
+        catch(|| {
+            let pdf = load(&data)?;
+            let newest = Newest::read(&data, &pdf);
+            let is_encrypted = match &newest {
+                Some(newest) => newest.is_encrypted,
+                // Any mention will do, since hayro does not say which trailer it has taken.
+                None => find(&data, b"/Encrypt").is_some(),
+            };
+            if is_encrypted {
+                return Err(EditError::Encrypted);
+            }
+            Ok(Self {
+                data: Arc::clone(&data),
+                pdf,
+                newest,
+            })
+        })
+    }
+
+    /// Returns the number of pages.
+    pub fn page_count(&self) -> usize {
+        self.pdf.pages().len()
+    }
+
+    /// Returns whether these changes have to be saved with [`rewrite`](Self::rewrite).
+    ///
+    /// That is so if a page has been left out, because it would stay in the file otherwise, and
+    /// if nothing can be appended to the file.
+    pub fn needs_rewrite(&self, changes: &Changes) -> bool {
+        self.newest.is_none() || changes.pages.len() < self.page_count()
+    }
+
+    /// Appends what is different to the original, in the form that it already uses.
+    ///
+    /// This is quick enough to be done after every change, but does not check the result: whoever
+    /// shows it opens it anyway. Before it is saved, it has to pass [`check`](Self::check).
+    ///
+    /// Without any changes, the original comes back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::Damaged`] if nothing can be appended to this file, and an error if
+    /// the changes do not fit it.
+    pub fn append(&self, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
+        pages::check(changes, self.page_count())?;
+        catch(|| append::append(self, changes))
+    }
+
+    /// Writes the file anew with nothing but the objects that are still in use, and checks it.
+    ///
+    /// Links and bookmarks to a page that has been left out lead nowhere afterwards. Whatever
+    /// else tells about that page stays as it is, such as its form fields in the list of the
+    /// whole form.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::NoPageTree`] or [`EditError::WrongPageCount`] if the file is too
+    /// damaged to be saved, and an error if the changes do not fit it.
+    pub fn rewrite(&self, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
+        pages::check(changes, self.page_count())?;
+        let file = catch(|| rewrite::rewrite(self, changes))?.into();
+        self.check(changes, &file)?;
+        Ok(file)
+    }
+
+    /// Opens `file`, which has been written with `changes`, and counts its pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::Unreadable`] if it does not open, and [`EditError::WrongPageCount`]
+    /// if pages are missing or there are too many. Then it must not be saved.
+    pub fn check(&self, changes: &Changes, file: &Arc<[u8]>) -> Result<(), EditError> {
+        let expected = changes.pages.len();
+        let found = catch(|| Ok(load(file)?.pages().len()))?;
+        if found == expected {
+            Ok(())
+        } else {
+            Err(EditError::WrongPageCount { expected, found })
+        }
+    }
+}
+
+fn load(data: &Arc<[u8]>) -> Result<Pdf, EditError> {
+    // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
+    Pdf::new(Arc::new(Arc::clone(data))).map_err(|e| match e {
+        LoadPdfError::Decryption(_) => EditError::Encrypted,
+        LoadPdfError::Invalid => EditError::Unreadable,
+    })
+}
+
+/// Runs `read`, and takes the file for unreadable if hayro panics on it.
+fn catch<T>(read: impl FnOnce() -> Result<T, EditError>) -> Result<T, EditError> {
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(EditError::Unreadable))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_while_reading_becomes_an_error() {
+        assert_eq!(catch(|| Ok(1)), Ok(1));
+        let panicked = catch(|| -> Result<i32, _> { panic!("expected by this test") });
+        assert_eq!(panicked, Err(EditError::Unreadable));
+    }
+
+    #[test]
+    fn the_original_can_move_between_threads() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Original>();
+    }
+}

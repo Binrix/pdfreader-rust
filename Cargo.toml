@@ -27,6 +27,8 @@ blatt-view = { path = "crates/blatt-view" }
 hayro = "0.10.0"
 # Same version hayro uses; text extraction needs the interpreter, not the rasterizer.
 hayro-interpret = "0.10.0"
+# Same version hayro uses; writing PDFs needs the objects of a file and no pictures.
+hayro-syntax = { version = "0.10.0", default-features = false, features = ["std"] }
 # Same version hayro uses; the extra feature lets one page rasterize on several threads.
 vello_cpu = { version = "0.4.0", default-features = false, features = ["multithreading"] }
 # Pinned to the PDFium API that tools/fetch-pdfium.ps1 downloads.

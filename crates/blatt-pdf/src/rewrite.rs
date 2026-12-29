@@ -1,0 +1,307 @@
+//! Writes a file anew with all the objects that are still in use, and only those.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hasher};
+
+use hayro_syntax::metadata::Metadata;
+use hayro_syntax::object::dict::keys::{INFO, LENGTH, PAGE, PAGES, TYPE};
+use hayro_syntax::object::{DateTime, Dict, Name, Object, ObjectIdentifier};
+use miniz_oxide::deflate::compress_to_vec_zlib;
+
+use crate::annotation::Objects;
+use crate::pages::{self, Heritage, Position};
+use crate::write::{self, Reference, References};
+use crate::xref::{self, Form, PACKING, Place};
+use crate::{Changes, EditError, MAX_LEN, Original, Version, id, parse_header};
+
+/// How many objects are packed together. A reader has to unpack all of them to get at one.
+const PACKED_TOGETHER: usize = 200;
+/// The first version of PDF with packed objects.
+const PACKED_SINCE: Version = Version { major: 1, minor: 5 };
+
+pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditError> {
+    let pdf = &original.pdf;
+    let heritage = Heritage::of_all(pdf)?;
+    let old_tree = pages::tree_id(pdf).ok_or(EditError::NoPageTree)?;
+    let old_catalog = pdf.xref().root_id();
+    let trailer = original.newest.as_ref();
+    let trailer = trailer.and_then(|newest| newest.trailer(&original.data));
+
+    let mut numbers = Numbers::default();
+    let mut file = File::new(&original.data);
+    let [catalog, tree] = [numbers.next(), numbers.next()];
+    numbers.places.insert(old_catalog, Some(catalog));
+    numbers.places.insert(old_tree, Some(tree));
+    // Whatever refers to a page that is left out must not bring it back.
+    let ids: Vec<_> = pdf
+        .pages()
+        .iter()
+        .map(|page| pages::own_id(pdf, page))
+        .collect();
+    numbers
+        .places
+        .extend(ids.iter().flatten().map(|id| (*id, None)));
+    let mut kids = Vec::with_capacity(changes.pages.len());
+    for page in &changes.pages {
+        let kid = numbers.next();
+        kids.push(kid);
+        if let Some(id) = ids[page.source] {
+            numbers.places.insert(id, Some(kid));
+        }
+    }
+
+    let dict = pdf
+        .xref()
+        .get::<Dict<'_>>(old_catalog)
+        .ok_or(EditError::Unreadable)?;
+    let mut body = b"<</Type/Catalog/Pages".to_vec();
+    write::reference(&mut body, tree);
+    write::entries(&mut body, &dict, &[TYPE, PAGES], &mut numbers);
+    body.extend(b">>");
+    file.add(catalog, &body, &mut numbers);
+
+    let mut body = Vec::new();
+    pages::write_tree(&mut body, &kids);
+    file.add(tree, &body, &mut numbers);
+
+    for (change, kid) in changes.pages.iter().zip(kids) {
+        let page = &pdf.pages()[change.source];
+        let mut annotations = Vec::new();
+        for annotation in &change.annotations {
+            let objects = Objects::new(annotation, page)?;
+            let [annotation, appearance] = [numbers.next(), numbers.next()];
+            let mut body = Vec::new();
+            objects.write_annotation(&mut body, kid, appearance);
+            file.add(annotation, &body, &mut numbers);
+            file.add_stream(appearance, &objects.appearance, &objects.content);
+            annotations.push(annotation);
+        }
+        let heritage = &heritage[change.source];
+        let position = Some(&Position { tree, heritage });
+        let mut body = Vec::new();
+        pages::write(
+            &mut body,
+            page,
+            change,
+            &annotations,
+            position,
+            &mut numbers,
+        );
+        file.add(kid, &body, &mut numbers);
+    }
+
+    let mut entries = b"/Root".to_vec();
+    write::reference(&mut entries, catalog);
+    let mut info = Vec::new();
+    match trailer
+        .as_ref()
+        .and_then(|trailer| trailer.get::<Dict<'_>>(INFO))
+    {
+        Some(dict) => write::entries(&mut info, &dict, &[], &mut numbers),
+        // hayro does not tell which trailer it has found, but what that says about the file.
+        None => describe(&mut info, pdf.metadata()),
+    }
+    if !info.is_empty() {
+        let number = numbers.next();
+        file.add(number, &[b"<<", &info[..], b">>"].concat(), &mut numbers);
+        entries.extend(b"/Info");
+        write::reference(&mut entries, number);
+    }
+
+    // Each object names others, until all that can be reached are written.
+    while let Some((id, new)) = numbers.todo.pop_front() {
+        let mut body = Vec::new();
+        match pdf.xref().get::<Object<'_>>(id) {
+            Some(Object::Stream(stream)) => {
+                // Only what hayro had to decrypt is a copy.
+                let Cow::Borrowed(data) = stream.raw_data() else {
+                    return Err(EditError::Encrypted);
+                };
+                write::entries(&mut body, stream.dict(), &[LENGTH], &mut numbers);
+                file.add_stream(new, &body, data);
+                if file.out.len() > MAX_LEN {
+                    return Err(EditError::TooLarge);
+                }
+                continue;
+            }
+            // All pages that belong to the new file are already in it.
+            Some(Object::Dict(dict)) if is_page_or_tree(&dict) => body.extend(b"null"),
+            Some(object) => write::object(&mut body, &object, &mut numbers),
+            None => body.extend(b"null"),
+        }
+        file.add(new, &body, &mut numbers);
+    }
+    file.pack(&mut numbers);
+
+    let first = trailer.as_ref().and_then(id::first);
+    id::write(&mut entries, first.as_deref(), file.content);
+    let size = numbers.count + 1;
+    file.places.insert(0, Place::Free);
+    let mut out = file.out;
+    xref::write(&mut out, 0, Form::Stream, file.places, size, &entries)
+        .filter(|()| out.len() <= MAX_LEN)
+        .ok_or(EditError::TooLarge)?;
+    Ok(out)
+}
+
+fn is_page_or_tree(dict: &Dict<'_>) -> bool {
+    matches!(dict.get::<Name<'_>>(TYPE).as_deref(), Some(PAGE | PAGES))
+}
+
+/// Gives the objects new numbers, in the order in which others name them.
+#[derive(Default)]
+struct Numbers {
+    /// The highest number so far.
+    count: u32,
+    /// The new places of old objects, with `None` for those that have to go.
+    places: HashMap<ObjectIdentifier, Option<Reference>>,
+    /// Objects that have a number but are not written yet.
+    todo: VecDeque<(ObjectIdentifier, Reference)>,
+}
+
+impl Numbers {
+    fn next(&mut self) -> Reference {
+        self.count += 1;
+        Reference::first(self.count)
+    }
+}
+
+impl References for Numbers {
+    fn find(&mut self, id: ObjectIdentifier) -> Option<Reference> {
+        if let Some(place) = self.places.get(&id) {
+            return *place;
+        }
+        let new = self.next();
+        self.places.insert(id, Some(new));
+        self.todo.push_back((id, new));
+        Some(new)
+    }
+}
+
+/// The new file so far.
+struct File {
+    out: Vec<u8>,
+    places: BTreeMap<u32, Place>,
+    /// Numbers and bodies of objects that are waiting to be packed.
+    waiting: Vec<(u32, Vec<u8>)>,
+    /// All that has been written but the data of streams, which stays as it was.
+    content: DefaultHasher,
+}
+
+impl File {
+    /// Starts a file that takes the place of `original`.
+    fn new(original: &[u8]) -> Self {
+        let version = parse_header(original).map_or(PACKED_SINCE, |(_, version)| version);
+        let mut out = Vec::with_capacity(original.len());
+        // Bytes that no text has, so that nobody takes the file for one.
+        out.extend(format!("%PDF-{}\n%", version.max(PACKED_SINCE)).as_bytes());
+        out.extend(b"\xE2\xE3\xCF\xD3\n");
+        Self {
+            out,
+            places: BTreeMap::new(),
+            waiting: Vec::new(),
+            content: DefaultHasher::new(),
+        }
+    }
+
+    /// Adds an object that is no stream; `numbers` has one for the stream it gets packed into.
+    fn add(&mut self, reference: Reference, body: &[u8], numbers: &mut Numbers) {
+        self.content.write(body);
+        self.waiting.push((reference.number, body.to_vec()));
+        if self.waiting.len() == PACKED_TOGETHER {
+            self.pack(numbers);
+        }
+    }
+
+    /// Adds a stream with `entries` in its dictionary, which go without the length.
+    fn add_stream(&mut self, reference: Reference, entries: &[u8], data: &[u8]) {
+        self.content.write(entries);
+        // Beyond this, the file is given up anyway.
+        let position = u32::try_from(self.out.len()).unwrap_or(u32::MAX);
+        let generation = reference.generation;
+        let place = Place::At {
+            position,
+            generation,
+        };
+        self.places.insert(reference.number, place);
+        write::indirect(&mut self.out, reference, |out| {
+            write::stream(out, entries, data);
+        });
+    }
+
+    /// Packs the objects that are waiting for it into one stream.
+    fn pack(&mut self, numbers: &mut Numbers) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let stream = numbers.next();
+        let count = self.waiting.len();
+        let (mut index, mut bodies) = (Vec::new(), Vec::new());
+        for (i, (number, body)) in self.waiting.drain(..).enumerate() {
+            write::integer(&mut index, number);
+            write::integer(&mut index, bodies.len() as i64);
+            bodies.extend(body);
+            bodies.push(b'\n');
+            let place = Place::Packed {
+                stream: stream.number,
+                index: i as u16,
+            };
+            self.places.insert(number, place);
+        }
+        index.push(b'\n');
+        let mut entries = b"/Type/ObjStm/Filter/FlateDecode/N".to_vec();
+        write::integer(&mut entries, count as i64);
+        entries.extend(b"/First");
+        write::integer(&mut entries, index.len() as i64);
+        index.extend(bodies);
+        self.add_stream(stream, &entries, &compress_to_vec_zlib(&index, PACKING));
+    }
+}
+
+/// Writes the entries of a dictionary that says about a file what hayro has read there.
+fn describe(out: &mut Vec<u8>, metadata: &Metadata) {
+    let texts = [
+        ("Title", &metadata.title),
+        ("Author", &metadata.author),
+        ("Subject", &metadata.subject),
+        ("Keywords", &metadata.keywords),
+        ("Creator", &metadata.creator),
+        ("Producer", &metadata.producer),
+    ];
+    for (key, text) in texts {
+        if let Some(text) = text {
+            write::name(out, key.as_bytes());
+            write::string(out, text);
+        }
+    }
+    let dates = [
+        ("CreationDate", &metadata.creation_date),
+        ("ModDate", &metadata.modification_date),
+    ];
+    for (key, date) in dates {
+        if let Some(date) = date {
+            write::name(out, key.as_bytes());
+            write::string(out, date_text(date).as_bytes());
+        }
+    }
+}
+
+fn date_text(date: &DateTime) -> String {
+    let DateTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        utc_offset_hour,
+        utc_offset_minute,
+    } = date;
+    let sign = if *utc_offset_hour < 0 { '-' } else { '+' };
+    let offset = utc_offset_hour.unsigned_abs();
+    format!(
+        "D:{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}\
+         {sign}{offset:02}'{utc_offset_minute:02}'"
+    )
+}

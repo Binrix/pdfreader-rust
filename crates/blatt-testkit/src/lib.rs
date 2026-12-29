@@ -4,5 +4,6 @@
 //! The files are valid. `blatt-pdf` builds broken ones for itself.
 
 pub mod backend;
+pub mod damage;
 pub mod locked;
 pub mod pdf;

@@ -1,0 +1,186 @@
+//! Appends changes to a file and leaves everything before them as it is.
+
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hasher};
+use std::sync::Arc;
+
+use hayro_syntax::object::dict::keys::{
+    DECODE_PARMS, FILTER, ID, INDEX, LENGTH, PREV, SIZE, TYPE, W, XREF_STM,
+};
+
+use crate::annotation::Objects;
+use crate::pages::{self, Heritage, Position};
+use crate::write::{self, Reference, Unchanged};
+use crate::xref::{self, HIGHEST_NUMBER, Newest, Place};
+use crate::{Changes, EditError, Original, id};
+
+pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
+    let (data, pdf) = (&original.data, &original.pdf);
+    let newest = original.newest.as_ref().ok_or(EditError::Damaged)?;
+    let trailer = newest.trailer(data).ok_or(EditError::Damaged)?;
+
+    let ids: Vec<_> = changes
+        .pages
+        .iter()
+        .map(|page| pages::own_id(pdf, &pdf.pages()[page.source]).and_then(Reference::to))
+        .collect();
+    let sources = changes.pages.iter().map(|page| page.source);
+    let is_reordered = !sources.eq(0..original.page_count());
+    // A page that is only a part of the tree cannot change without the tree.
+    let needs_tree = is_reordered
+        || changes
+            .pages
+            .iter()
+            .zip(&ids)
+            .any(|(page, id)| page.is_changed() && id.is_none());
+
+    let mut tail = Tail::new(original, newest);
+    let tree = match needs_tree {
+        true => {
+            let id = pages::tree_id(pdf).and_then(Reference::to);
+            Some((id.ok_or(EditError::Damaged)?, Heritage::of_all(pdf)?))
+        }
+        false => None,
+    };
+    let mut kids = Vec::new();
+    for (change, id) in changes.pages.iter().zip(ids) {
+        let page = &pdf.pages()[change.source];
+        let position = tree.as_ref().map(|(tree, heritage)| Position {
+            tree: *tree,
+            heritage: &heritage[change.source],
+        });
+        let is_moved = position
+            .as_ref()
+            .is_some_and(|position| id.is_none() || !position.is_the_old_one(page.raw()));
+        let id = match id {
+            Some(id) => id,
+            // Only listed in the tree, which stays as it is.
+            None if tree.is_none() => continue,
+            None => tail.new_reference()?,
+        };
+        kids.push(id);
+        if !change.is_changed() && !is_moved {
+            continue;
+        }
+        let mut annotations = Vec::new();
+        for annotation in &change.annotations {
+            let objects = Objects::new(annotation, page)?;
+            let (annotation, appearance) = (tail.new_reference()?, tail.new_reference()?);
+            tail.add(annotation, |out| {
+                objects.write_annotation(out, id, appearance)
+            })?;
+            tail.add(appearance, |out| objects.write_appearance(out))?;
+            annotations.push(annotation);
+        }
+        let position = position.as_ref();
+        tail.add(id, |out| {
+            pages::write(out, page, change, &annotations, position, &mut Unchanged);
+        })?;
+    }
+    if let Some((tree, _)) = tree {
+        tail.add(tree, |out| pages::write_tree(out, &kids))?;
+    }
+    if tail.places.is_empty() {
+        return Ok(Arc::clone(data));
+    }
+
+    // Everything else in the trailer goes on, as the standard asks for.
+    let about_itself = [
+        SIZE,
+        PREV,
+        XREF_STM,
+        TYPE,
+        W,
+        INDEX,
+        LENGTH,
+        FILTER,
+        DECODE_PARMS,
+        ID,
+    ];
+    let mut entries = Vec::new();
+    write::entries(&mut entries, &trailer, &about_itself, &mut Unchanged);
+    entries.extend(b"/Prev");
+    write::integer(&mut entries, newest.position as i64);
+    if let Some(first) = id::first(&trailer) {
+        let mut content = DefaultHasher::new();
+        content.write(&tail.out);
+        id::write(&mut entries, Some(&first), content);
+    }
+    let Tail {
+        mut out,
+        places,
+        highest,
+        ..
+    } = tail;
+    xref::write(
+        &mut out,
+        data.len(),
+        newest.form,
+        places,
+        highest + 1,
+        &entries,
+    )
+    .ok_or(EditError::TooLarge)?;
+    if data.len() + out.len() > crate::MAX_LEN {
+        return Err(EditError::TooLarge);
+    }
+    Ok(joined(data, &out))
+}
+
+/// What comes after the original.
+struct Tail {
+    out: Vec<u8>,
+    /// Length of the original.
+    before: usize,
+    places: BTreeMap<u32, Place>,
+    /// The highest number of an object so far.
+    highest: u32,
+}
+
+impl Tail {
+    fn new(original: &Original, newest: &Newest) -> Self {
+        let is_ended = original.data.ends_with(b"\n") || original.data.ends_with(b"\r");
+        Self {
+            out: if is_ended { Vec::new() } else { b"\n".to_vec() },
+            before: original.data.len(),
+            places: BTreeMap::new(),
+            highest: newest.highest,
+        }
+    }
+
+    /// Returns a reference that no object of the original has.
+    fn new_reference(&mut self) -> Result<Reference, EditError> {
+        // Rewritten, the file starts to count anew.
+        if self.highest >= HIGHEST_NUMBER {
+            return Err(EditError::Damaged);
+        }
+        self.highest += 1;
+        Ok(Reference::first(self.highest))
+    }
+
+    /// Adds an object, which replaces an older one with the same reference.
+    fn add(
+        &mut self,
+        reference: Reference,
+        body: impl FnOnce(&mut Vec<u8>),
+    ) -> Result<(), EditError> {
+        let position = u32::try_from(self.before + self.out.len());
+        let place = Place::At {
+            position: position.map_err(|_| EditError::TooLarge)?,
+            generation: reference.generation,
+        };
+        self.places.insert(reference.number, place);
+        write::indirect(&mut self.out, reference, body);
+        Ok(())
+    }
+}
+
+/// Joins the two parts of a file and copies each of them only once.
+fn joined(before: &[u8], after: &[u8]) -> Arc<[u8]> {
+    let mut file: Arc<[u8]> = std::iter::repeat_n(0, before.len() + after.len()).collect();
+    let parts = Arc::get_mut(&mut file).expect("nobody else has it yet");
+    let (first, second) = parts.split_at_mut(before.len());
+    first.copy_from_slice(before);
+    second.copy_from_slice(after);
+    file
+}
