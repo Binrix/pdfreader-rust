@@ -20,6 +20,7 @@ Kurzfassung: Ein Druck braucht rund 0,35 bis 0,6 s je Seite bei 600 dpi. Der Spe
 - **Fortschritt:** „Printing page 12 of 142“ mit Balken. Nach der letzten Seite steht dort „Finishing…“, solange Windows das Dokument abschließt; dann geht Abbrechen nicht mehr.
 - **Währenddessen** lässt sich lesen, suchen, zoomen und eine andere Datei öffnen. Gedruckt wird weiter das Dokument, mit dem es begonnen hat. Ein zweiter Druck geht erst danach, bis dahin kommt ein Hinweis.
 - **Fenster schließen:** Der Druck geht zu Ende, dann beendet sich Blatt von selbst. Das Fenster bleibt so lange offen und sagt es. Wer nicht warten will, bricht den Druck ab.
+- **Druckverbot:** Verbietet die PDF das Drucken, öffnet sich kein Dialog, und unten steht „The author of this document does not allow printing“. Das gilt für Strg+P und beide Menüeinträge. Erlaubt sie nur das Drucken in voller Qualität nicht, druckt Blatt wie sonst. Woher Blatt das weiß, steht in [textauswahl.md](textauswahl.md#kopierverbot).
 - **Meldungen:** Am Ende steht unten „Sent 12 pages to …“. Fehler des Druckers und Seiten, die sich nicht zeichnen ließen, kommen als Meldung, die stehen bleibt. Wer einen der Dialoge abbricht, bekommt keine.
 
 Gedruckt wird das Dokument, nicht die Ansicht. Suchtreffer, Auswahl und dunkles Aussehen zeichnet Blatt getrennt von der Seite; der Druck fragt nur den Renderer und bekommt sie nie zu sehen.
@@ -51,6 +52,8 @@ Der Nachteil: Die Aufträge sind groß, und in einer gedruckten PDF lässt sich 
 **Das Dokument wird ein zweites Mal geöffnet,** aus denselben Bytes im Speicher. So warten Druck und Bildschirm nie aufeinander.
 
 **Zwei Raster-Threads.** Der größere Teil der Zeit gehört dem Drucksystem, und das arbeitet mit einem. Mehr nähme nur dem Fenster Rechenzeit weg.
+
+**Das Verbot prüft die App.** Der Druck-Thread fragt danach, bevor er den Dialog öffnet. `blatt-print` kennt es nicht und druckt, was es bekommt; auch `to-pdf` unten fragt nicht.
 
 **Weiße Flächen werden nicht geschickt.** Lücken ab 128 Pixelzeilen lässt Blatt aus, Seiten ohne Farbe gehen als Graustufen an den Drucker. Das macht die Aufträge kleiner.
 
@@ -160,6 +163,7 @@ cargo test --release -p blatt-print -- --ignored
 
 - **In der laufenden App**, über UI Automation und Fensternachrichten: Strg+P, beide Menüeinträge, Seitenbereich; ein kurzes, ein langes und ein Dokument mit zehn Formaten und Drehungen; Abbrechen im Dialog, bei der Frage nach der Datei und mitten im Druck (nach 0,2 s zu Ende); zweiter Druck währenddessen; Scrollen und Zoomen währenddessen; eine andere Datei öffnen, während gedruckt wird; Fenster schließen und „Quit“ mitten im Druck (Blatt beendet sich nach der letzten Seite, bei Abbruch sofort); eine Zieldatei, die ein anderes Programm geöffnet hält (Meldung, die Datei bleibt unverändert)
 - **Dokument statt Ansicht:** Vier Seiten, einmal mit angezeigten Suchtreffern, einmal mit ausgewähltem Text und einmal ohne beides gedruckt, alle im dunklen Aussehen: Die Ergebnisse sind Pixel für Pixel gleich.
+- **Druckverbot:** zwei gesperrte Dateien des Korpus mit Strg+P und beiden Menüeinträgen; Dateien, die das Drucken erlauben, öffnen den Dialog wie bisher. Zu Ende gedruckt wurde danach nichts mehr, der Weg ab dem Dialog ist derselbe geblieben.
 - **Aussehen:** dunkel; hell mit einer Wegwerf-Variante, die das helle Aussehen erzwingt
 - **Auf Papier**, mit einem HP Smart Tank 7300 über WLAN: A4 hoch mit Farbfeldern, Graustufen, Schrift ab 5 pt und Linien ab 0,1 pt, A4 quer mit `/Rotate` und eine vergrößerte A5-Seite, ein Exemplar, einseitig. Ein eigenes kleines Programm hat sie über `blatt-print` gedruckt, ohne die App und ihren Dialog. Nach 2,7 s waren die drei Seiten übergeben. Mit bloßem Auge angesehen sind sie richtig.
 - **Ränder:** Der HP meldet ringsum 3 mm bei 600 dpi. Eine A4-Seite wird darauf mit 97,2 % ihrer Größe gedruckt, genau in der Mitte. Auf dem Papier war der Rand links etwas schmaler als rechts. Das kommt vermutlich vom Einzug des Papiers; nachgemessen ist es nicht.
@@ -183,7 +187,6 @@ cargo test --release -p blatt-print -- --ignored
 
 **Aufgefallen**
 
-- **Druckverbot in der PDF:** Blatt beachtet es nicht, so wie das Kopierverbot. Ob es das soll, ist offen.
 - **Standarddrucker:** Verwaltet Windows ihn selbst, wird es der zuletzt benutzte Drucker. Das gilt auch für die Tests oben.
 - „Microsoft Print to PDF“ speichert farbige Seiten als JPEG.
 - Beim Ansehen der Ergebnisse ließ hayro in einem stark verkleinerten großen Bild einen Teil einer Textzeile weg. Der Druck selbst ist richtig: Vergrößert und mit dem PDF-Renderer von Windows ist die Zeile vollständig.

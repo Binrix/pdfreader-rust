@@ -24,6 +24,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 15 | Einzel- und Doppelseite | Zwei Seiten nebeneinander, auf Wunsch mit einzelner Titelseite, und Blättern statt Scrollen. Umgeblätterte Seiten sind in Textdokumenten nach höchstens 11 ms scharf, die bisherige Ansicht ist so schnell wie vorher. [seitenanordnung.md](seitenanordnung.md) |
 | 16 | Drucken | Strg+P mit dem Druckdialog von Windows, über die eigene Crate `blatt-print`. Jede Seite passend auf dem Papier, rund 0,35 bis 0,6 s je Seite bei 600 dpi, Fortschritt und Abbrechen im Fenster. Auf Papier sind drei Testseiten geprüft, der Rest nur nach PDF; Linux und macOS fehlen. Start und Bildrate unverändert. [drucken.md](drucken.md) |
 | 17 | Lizenzliste | „Licenses“ im Über-Dialog zeigt alle 222 fremden Pakete, Schriften und Tabellen im Programm mit ihren Lizenztexten. `cargo run -p licenses` schreibt die Listen für Windows, Linux und macOS, ein Test hält sie aktuell. Aus den Spikes ist nichts im Programm übrig. Start unverändert. [lizenzen.md](lizenzen.md) |
+| 18 | Druck- und Kopierverbote | Verbietet eine PDF das Drucken oder Kopieren, tut Blatt es nicht und sagt, warum. Lesen, Suchen und Auswählen bleiben erlaubt. Geprüft wird erst beim Drucken oder Kopieren, meist in Mikrosekunden. [textauswahl.md](textauswahl.md#kopierverbot) |
 
 ### Code-Bewertung
 
@@ -54,7 +55,6 @@ Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [K
 
 - Auf Papier drucken: über den Dialog, beidseitig, mehrere Kopien, siehe [drucken.md](drucken.md#bekannte-lücken).
 - Linux und macOS: Beide sind nicht ausprobiert, und dort fehlt das Drucken.
-- Eine Entscheidung, ob Blatt Druck- und Kopierverbote in einer PDF beachtet. Heute tut es das nicht.
 
 ## Bearbeiten 0.2
 
@@ -68,10 +68,10 @@ Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
 
 - **Code-Bewertung:** Nach jedem Schritt wiederholen, der tempokritischen Code ändert, mit höherem Denkaufwand. Tempo-Vorschläge werden mit Messungen belegt, umgesetzt wird erst nach Auswahl.
 - **Entpackte Bilder behalten:** Nach jedem Zoomschritt entpackt hayro ein großes Bild noch einmal. Das zu sparen, geht nur in hayro selbst, als Beitrag oder eigene Kopie, siehe [bildseiten.md](bildseiten.md). Noch nicht entschieden.
-- **Oberfläche:** Es fehlen Passwortabfrage, Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind der Dateidialog unter Linux und macOS, Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Siehe [oberflaeche.md](oberflaeche.md).
+- **Oberfläche:** Es fehlen Passwortabfrage (das Passwort des Eigentümers muss dann auch Druck- und Kopierverbote aufheben), Programmsymbol und ein Hinweis bei nicht darstellbaren Seiten. Von Hand zu prüfen sind der Dateidialog unter Linux und macOS, Drag & Drop aus dem Explorer, Touchpad, Screenreader und Bildschirme mit verschiedener Skalierung. Siehe [oberflaeche.md](oberflaeche.md).
 - **Systemschriften** (Schritt 8, zurückgestellt): Ein `font_resolver` für `blatt-render-hayro`. Nicht eingebettete CJK-Schriften werden bis dahin nicht gezeichnet, für Arial oder Times New Roman nimmt hayro eingebaute Ersatzschriften. Im selben Schritt: Text durchsuchbar machen, dessen Schrift nur Glyphennummern nennt (`g138`), indem die installierte Originalschrift die Buchstaben liefert und die Zeichenbreiten die Zuordnung bestätigen. Mit Cambria und `pdfjs-TAMReview` passten im Versuch alle 80 Zeichen, siehe [suche-seitenleiste.md](suche-seitenleiste.md). Denkaufwand: high.
 - **Leserichtung von rechts nach links:** In japanischen oder arabischen Büchern stehen die Seiten eines Paars vertauscht, weil Blatt die Angabe in der PDF nicht auswertet. So entschieden am 28. Dezember 2026, Einzelheiten in [seitenanordnung.md](seitenanordnung.md).
 - **hayro:** Zwei Fehler sind upstream noch nicht gemeldet: Eine AES-256-Datei, bei der nur die Anhänge verschlüsselt sind, öffnet nicht. Eine abgeschnittene Datei bekommt nach der Reparatur 3.120 statt höchstens 142 Seiten. Der Vergleich ist zu wiederholen, sobald PR #1395 (Transparenzgruppen) und Issue #1585 (Kontur mit Alpha) erledigt sind.
 - **Lizenzen unter Linux:** Vor einer Weitergabe ist zu klären, was die Plasma-Protokolle unter LGPL verlangen, siehe [lizenzen.md](lizenzen.md#offen).
 - **Slint:** Drei Detailfragen zur Lizenz stehen in [lizenz-slint.md](lizenz-slint.md). Die Frage zu Plugin-Panels muss geklärt sein, bevor die Plugin-API festgeschrieben wird.
-- **Text:** Suche in Arabisch und Hebräisch, Lesereihenfolge bei Tabellen, siehe [spike-text.md](spike-text.md). Beim Kopieren offen: Blatt beachtet ein Kopierverbot nicht, am Zeilenende getrennte Wörter bleiben getrennt, und „Alles auswählen“ nimmt auch unsichtbaren Text mit, siehe [textauswahl.md](textauswahl.md).
+- **Text:** Suche in Arabisch und Hebräisch, Lesereihenfolge bei Tabellen, siehe [spike-text.md](spike-text.md). Beim Kopieren offen: Am Zeilenende getrennte Wörter bleiben getrennt, und „Alles auswählen“ nimmt auch unsichtbaren Text mit, siehe [textauswahl.md](textauswahl.md).
