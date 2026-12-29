@@ -61,6 +61,9 @@ impl ListKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
+    Print,
+    /// The same, but the dialog begins with the current page.
+    PrintPage,
     /// Move the keyboard focus to the page number.
     EnterPage,
     /// Open the search bar.
@@ -119,6 +122,8 @@ impl Command {
         if ctrl {
             return Some(match key.to_ascii_lowercase() {
                 'o' => Self::Open,
+                // Elsewhere there is nothing yet that could print.
+                'p' if cfg!(windows) => Self::Print,
                 'g' => Self::EnterPage,
                 'f' if shift => Self::ListMatches,
                 'f' => Self::Find,
@@ -161,6 +166,8 @@ impl From<Action> for Command {
     fn from(action: Action) -> Self {
         match action {
             Action::Open => Self::Open,
+            Action::Print => Self::Print,
+            Action::PrintPage => Self::PrintPage,
             Action::Copy => Self::Copy,
             Action::SelectAll => Self::SelectAll,
             Action::ZoomIn => Self::ZoomIn,
@@ -258,6 +265,12 @@ mod tests {
         assert_eq!(ctrl('c'), Some(Command::Copy));
         assert_eq!(ctrl('a'), Some(Command::SelectAll));
         assert_eq!((plain('o'), plain('c'), plain('a')), (None, None, None));
+    }
+
+    #[test]
+    fn printing_has_a_key_only_where_it_works() {
+        assert_eq!(ctrl('p'), cfg!(windows).then_some(Command::Print));
+        assert_eq!(plain('p'), None);
     }
 
     #[test]

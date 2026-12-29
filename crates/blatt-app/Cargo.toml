@@ -60,6 +60,7 @@ png = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 blatt-dialog.workspace = true
+blatt-print.workspace = true
 
 [dev-dependencies]
 blatt-testkit.workspace = true

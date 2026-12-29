@@ -43,6 +43,12 @@ impl Source {
         }
     }
 
+    /// Returns the bytes of the file.
+    #[cfg(windows)]
+    pub fn data(&self) -> &Arc<[u8]> {
+        &self.data
+    }
+
     /// Returns the document, or `None` if it is broken. The first call parses it.
     pub fn document(&self) -> Option<&TextDocument> {
         let open = || TextDocument::open(Arc::clone(&self.data)).ok();

@@ -517,6 +517,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "blatt-dialog",
+ "blatt-print",
  "blatt-render",
  "blatt-render-hayro",
  "blatt-testkit",

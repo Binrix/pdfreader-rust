@@ -12,6 +12,8 @@ mod links;
 mod lists;
 mod matches;
 mod motion;
+#[cfg(windows)]
+mod print;
 mod recent;
 mod select;
 mod show;
@@ -109,6 +111,9 @@ pub struct App {
     failed: Option<PathBuf>,
     /// The dialog that has asked for a file last.
     open_dialog: Option<OpenDialog>,
+    /// The document that is being printed.
+    #[cfg(windows)]
+    printing: Option<print::Printing>,
     #[cfg(feature = "bench")]
     pub bench: Option<crate::bench::Bench>,
     #[cfg(feature = "pixel-check")]
@@ -293,6 +298,8 @@ impl App {
                     links,
                 } => self.text_arrived(generation, page, text, links),
                 Message::Copied { copy, result } => self.copied(copy, result),
+                #[cfg(windows)]
+                Message::Printing(news) => self.printing_goes_on(news),
                 Message::NotOpened { reason } => {
                     self.notify(&format!("The link could not be opened: {reason}"));
                 }
