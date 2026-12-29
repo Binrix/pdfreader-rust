@@ -199,7 +199,6 @@ Die gebaute App wurde gestartet und über Fensternachrichten und UI Automation b
 - Seiteninhalt für Screenreader; vorgelesen werden Bedienelemente und Seitenzahl.
 - Fensterposition wird nicht gespeichert.
 - Wischgesten auf Touchscreens, eigenes Programmsymbol
-- Liste der Lizenzen aller Abhängigkeiten, nötig vor einer Veröffentlichung
 - Hinweis, wenn sich eine einzelne Seite nicht darstellen lässt; sie bleibt weiß.
 
 **Aufgefallen**

@@ -1,6 +1,6 @@
 # Slint-Lizenz: Prüfung und Empfehlung
 
-Stand 21.12.2026 · geprüft gegen die Originaltexte für Slint **1.19.1** (die Version in `spikes/gui-slint/Cargo.toml`) · **Keine Rechtsberatung**, siehe [Hinweis am Ende](#hinweis-keine-rechtsberatung)
+Stand 21.12.2026 · geprüft gegen die Originaltexte für Slint **1.19.1** (die Version in `crates/blatt-app/Cargo.toml`) · **Keine Rechtsberatung**, siehe [Hinweis am Ende](#hinweis-keine-rechtsberatung)
 
 ## Ergebnis in Kürze
 
@@ -152,7 +152,7 @@ iced steht unter MIT: keine Hinweispflicht, keine Embedded-Grenze, keine API-Kla
 **Empfohlen** (nicht vom Lizenztext verlangt):
 
 - Im Über-Dialog neben dem Widget ein **Textsatz**, der auch für Screenreader lesbar ist, etwa: „Die Oberfläche nutzt Slint unter der Slint Royalty-free License 2.0.“ mit Link auf <https://slint.dev/legal/royalty-free/>. (Ob das Widget selbst einen Text für Screenreader liefert, ist ungeprüft.)
-- Ein Bereich „Lizenzen“ im Über-Dialog oder eine Datei `THIRD-PARTY-LICENSES` beim Programm: Blatt selbst (MIT OR Apache-2.0), Slint (Royalty-free 2.0, Abschnitte 2 und 3 verlinkt) und die Lizenzen und Copyright-Vermerke der übrigen Abhängigkeiten, erzeugt zum Beispiel mit `cargo-about`.
+- Ein Bereich „Lizenzen“ im Über-Dialog oder eine Datei `THIRD-PARTY-LICENSES` beim Programm: Blatt selbst (MIT OR Apache-2.0), Slint (Royalty-free 2.0, Abschnitte 2 und 3 verlinkt) und die Lizenzen und Copyright-Vermerke der übrigen Abhängigkeiten, erzeugt zum Beispiel mit `cargo-about`. (Seit dem 29. Dezember 2026 eingebaut, siehe [lizenzen.md](lizenzen.md).)
 - Im Repository `LICENSE-MIT` und `LICENSE-APACHE` sowie ein kurzer Absatz im README oder in einer `NOTICE`-Datei: „Die Blatt-App nutzt Slint, das unter GPLv3, der Royalty-free License oder einer kommerziellen Lizenz steht. Offizielle Binaries nutzen die Royalty-free License. Wer Blatt weitergibt, wählt für Slint selbst eine Lizenz; proprietäre Weitergabe braucht dafür die Royalty-free- oder die kommerzielle Lizenz, Embedded-Geräte die GPLv3 oder die kommerzielle Lizenz.“
 - Auf der Download-Seite und im README das unveränderte Logo „Made with Slint“ (Datei aus `logo/MadeWithSlint-*`, CC BY-ND 4.0).
 - Im `CONTRIBUTING.md` die beiden Regeln aus Frage 6.

@@ -159,6 +159,13 @@ fn connect(ui: &MainWindow) {
         }
     });
     #[cfg(windows)]
+    // Only now, because hardly anybody looks at them.
+    let window = ui.as_weak();
+    ui.on_show_licenses(move || {
+        if let Some(ui) = window.upgrade() {
+            ui.set_licenses(crate::licenses::lines());
+        }
+    });
     ui.on_cancel_printing(|| with_app(App::cancel_printing));
     ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
     ui.on_remove_failed(|| with_app(App::remove_failed));

@@ -18,7 +18,7 @@ Teil 1 (iced gegen Slint mit vorab gerenderten ganzen Seiten): [spike-gui.md](sp
 
 ## Aufbau
 
-Zweites Programm im Slint-Prototyp: [`spikes/gui-slint/src/bin/tiles.rs`](../spikes/gui-slint/src/bin/tiles.rs).
+Zweites Programm im Slint-Prototyp: `spikes/gui-slint/src/bin/tiles.rs`.
 
 - **Rendern**: hayro rendert auf zwei Worker-Threads (jeder mit eigenem Dokument und zwei Raster-Threads) in 1024-px-Aufrufen, in **echter Bildschirmauflösung** (Zoom × 1,25 Skalierung).
 - **Anzeigen**: Jeder Aufruf wird in 256-px-GPU-Kacheln zerlegt, als einzelne Slint-Bilder in physischen Pixeln (`phx`) positioniert.
@@ -113,6 +113,12 @@ Fensterbilder aus dem `--snapshot`-Lauf: Text in voller Bildschirmauflösung ges
 6. **Start bleibt ein offenes Thema**: rund 300 ms zwischen „Fenster erstellt“ und dem ersten Frame gehen in den OpenGL-Kontext. Nächster Schritt: Slints Skia-Renderer und Vorwärmen messen.
 
 ## Nachmessen
+
+Der Prototyp ist seit dem 29. Dezember 2026 entfernt. Den Stand, mit dem gemessen wurde, holt dieser Befehl in einen eigenen Ordner; dort laufen auch die folgenden:
+
+```powershell
+git worktree add ../blatt-spikes b46893c
+```
 
 ```powershell
 cargo run --release -p render-spike -- gen target/spike/synthetic

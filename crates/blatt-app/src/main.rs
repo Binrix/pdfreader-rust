@@ -27,6 +27,7 @@ mod highlights;
 mod history;
 mod keys;
 mod labels;
+mod licenses;
 mod links;
 mod list;
 mod match_list;

@@ -21,7 +21,7 @@ Teil 1 (iced gegen Slint): [spike-gui.md](spike-gui.md) · Teil 2 (Kacheln, Nach
 
 ## Aufbau
 
-Weiter im Programm [`spikes/gui-slint/src/bin/tiles.rs`](../spikes/gui-slint/src/bin/tiles.rs) aus Teil 2, mit diesen Erweiterungen:
+Weiter im Programm `spikes/gui-slint/src/bin/tiles.rs` aus Teil 2, mit diesen Erweiterungen:
 
 - **Startreihenfolge** (`--start`):
   - `serial`: wie in Teil 2. Das Programm öffnet zuerst das Dokument, liest die Seitengrößen, erstellt dann das Fenster und erst danach fragt die UI Kacheln an.
@@ -186,6 +186,12 @@ Erkenntnisse, die der Planer in `crates/blatt-view` umsetzen sollte:
 4. **Offen für die App**: Hochladen neuer Texturen auf eine feste Zahl je Bild begrenzen, um die einzelnen 30–60-ms-Bilder beim Nachschärfen zu glätten (nicht gemessen). Auf schwächeren Rechnern und mit großen Scans prüfen, ob dann doch laufende Aufträge abgebrochen werden müssen.
 
 ## Nachmessen
+
+Der Prototyp ist seit dem 29. Dezember 2026 entfernt. Den Stand, mit dem gemessen wurde, holt dieser Befehl in einen eigenen Ordner; dort laufen auch die folgenden:
+
+```powershell
+git worktree add ../blatt-spikes b46893c
+```
 
 ```powershell
 cargo run --release -p render-spike -- gen target/spike/synthetic

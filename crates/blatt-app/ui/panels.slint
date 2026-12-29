@@ -1,4 +1,4 @@
-import { AboutSlint } from "std-widgets.slint";
+import { AboutSlint, ListView } from "std-widgets.slint";
 import { Theme, Modal } from "theme.slint";
 import { BottomLine, Centered, IconButton, Panel, TextButton } from "controls.slint";
 
@@ -217,11 +217,96 @@ export component DropHint inherits Rectangle {
     }
 }
 
-export component AboutDialog inherits Rectangle {
-    in property <string> version;
+// The licenses of the software that Blatt is built with, instead of the dialog that leads here.
+component Licenses inherits Rectangle {
+    in property <[string]> lines;
     callback close;
 
-    // Everything else is switched off by `Modal`, so Tab stays on this button.
+    function scroll-by(distance: length) {
+        list.content-y = min(0px, max(list.visible-height - list.content-height, list.content-y - distance));
+    }
+
+    init => { back-button.focus(); }
+
+    border-radius: 14px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.line;
+    accessible-role: region;
+    accessible-label: @tr("Licenses");
+
+    // Clicks on the card must not close the dialog.
+    TouchArea { }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // The button has the focus, and what it does not want comes here.
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+            } else if event.text == Key.DownArrow {
+                root.scroll-by(40px);
+            } else if event.text == Key.UpArrow {
+                root.scroll-by(-40px);
+            } else if event.text == Key.PageDown {
+                root.scroll-by(list.visible-height * 0.9);
+            } else if event.text == Key.PageUp {
+                root.scroll-by(list.visible-height * -0.9);
+            } else if event.text == Key.Home {
+                root.scroll-by(-list.content-height);
+            } else if event.text == Key.End {
+                root.scroll-by(list.content-height);
+            } else {
+                return reject;
+            }
+            accept
+        }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text {
+                text: @tr("Licenses");
+                color: Theme.ink;
+                font-size: 20px;
+                font-weight: 600;
+            }
+            list := ListView {
+                vertical-stretch: 1;
+                for line in root.lines: HorizontalLayout {
+                    // Beside the scroll bar.
+                    padding-right: 16px;
+                    Text {
+                        text: line;
+                        color: Theme.ink;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                back-button := TextButton {
+                    width: 92px;
+                    in-dialog: true;
+                    primary: true;
+                    text: @tr("Back");
+                    label: self.text;
+                    clicked => { root.close(); }
+                }
+            }
+        }
+    }
+}
+
+export component AboutDialog inherits Rectangle {
+    in property <string> version;
+    in property <[string]> licenses;
+    callback show-licenses;
+    callback close;
+
+    property <bool> shows-licenses;
+
+    // Everything else is switched off by `Modal`, so Tab stays on the buttons here.
     init => { close-button.focus(); }
 
     background: #00000073;
@@ -237,6 +322,7 @@ export component AboutDialog inherits Rectangle {
         TouchArea { clicked => { root.close(); } }
 
         Rectangle {
+            visible: !root.shows-licenses;
             width: min(400px, parent.width - 32px);
             height: content.preferred-height;
             border-radius: 14px;
@@ -273,16 +359,34 @@ export component AboutDialog inherits Rectangle {
                     preferred-height: self.min-height;
                 }
                 HorizontalLayout {
-                    alignment: end;
+                    alignment: space-between;
+                    licenses-button := TextButton {
+                        in-dialog: !root.shows-licenses;
+                        text: @tr("Licenses");
+                        label: self.text;
+                        clicked => {
+                            root.show-licenses();
+                            root.shows-licenses = true;
+                        }
+                    }
                     close-button := TextButton {
                         width: 92px;
-                        in-dialog: true;
+                        in-dialog: !root.shows-licenses;
                         primary: true;
                         text: @tr("Close");
                         label: self.text;
                         clicked => { root.close(); }
                     }
                 }
+            }
+        }
+        if root.shows-licenses: Licenses {
+            width: min(720px, parent.width - 32px);
+            height: min(720px, parent.height - 32px);
+            lines: root.licenses;
+            close => {
+                root.shows-licenses = false;
+                licenses-button.focus();
             }
         }
     }
