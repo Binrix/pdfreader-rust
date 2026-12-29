@@ -56,6 +56,16 @@ Zwei Aufgaben laufen nebeneinander, jede auf allen drei Systemen. Scheitert ein 
 - **Linux und macOS** werden gepackt, weil GitHub beim Hochladen die Rechte der Dateien verliert.
 - **Rust** kommt in der Version aus `rust-toolchain.toml`. Verwendet werden nur Aktionen von GitHub selbst.
 - **Zwischenspeicher:** Übersetzte Abhängigkeiten bleiben liegen, bis sich `Cargo.lock` ändert.
+- **Fehler** stehen auch auf der Seite des Laufs unter „Annotations“ (`.github/tell-why.sh`). Das ganze Protokoll zeigt GitHub nur Angemeldeten.
+
+## Geprüft
+
+Am 29. Dezember 2026, mit den ersten vier Läufen:
+
+- **Programme:** Alle drei bauen und laufen zehn Sekunden, ohne sich zu beenden. Unter Linux geschah das ohne echten Bildschirm (Xvfb). Bedient oder angesehen hat sie dort noch niemand, auch nicht auf dem Mac.
+- **Tests:** auf allen drei Systemen bestanden.
+- **Gefunden:** Seit der Lizenzliste ließ sich Blatt unter Linux und macOS nicht mehr übersetzen. Das ist behoben.
+- **Dauer:** rund 5 bis 15 Minuten.
 
 ## Bekannte Lücken
 
@@ -65,3 +75,4 @@ Zwei Aufgaben laufen nebeneinander, jede auf allen drei Systemen. Scheitert ein 
 - **Drucken** fehlt unter Linux und macOS, siehe [drucken.md](drucken.md).
 - **Linux:** Vor einer Weitergabe ist noch eine Lizenzfrage zu klären, siehe [lizenzen.md](lizenzen.md#offen).
 - Der Pixeltest läuft nicht mit, er braucht OpenGL.
+- **Macs sind bei GitHub manchmal knapp.** Findet sich 15 Minuten lang keiner, bricht der Lauf mit „not acquired by Runner“ ab. Dann auf der Seite des Laufs „Re-run failed jobs“ wählen.
