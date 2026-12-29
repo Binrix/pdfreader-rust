@@ -1,0 +1,195 @@
+# PDFs schreiben
+
+Stand: 29. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md)
+
+`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. In der App ist davon noch nichts zu sehen, das kommt mit Schritt 22.
+
+Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
+
+## Benutzen
+
+```rust
+let original = Original::open(bytes)?;
+let mut changes = Changes::none(original.page_count());
+changes.pages[0].quarter_turns = 1;
+
+let shown = original.append(&changes)?;   // nach jeder Änderung, zum Anzeigen
+let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
+```
+
+- **`Original`** ist die Datei, wie sie geöffnet wurde. Sie wird einmal gelesen und ändert sich nie.
+- **`Changes`** ist die vollständige Liste der Änderungen seit dem Öffnen. Sie nennt alle Seiten der neuen Datei in ihrer Reihenfolge, jede mit Drehung und neuen Anmerkungen. Wer fehlt, fällt weg.
+- **Heraus kommen** die Bytes der ganzen Datei oder ein `EditError`. Dieselben Änderungen ergeben immer dieselben Bytes.
+- **Positionen** gelten wie in `blatt-text` und `blatt-render`: in Punkten ab der linken oberen Ecke der Seite, so wie das Original sie zeigt.
+
+| Funktion | Aufgabe |
+| --- | --- |
+| `append` | hängt an. Schnell, prüft das Ergebnis aber nicht |
+| `rewrite` | schreibt neu und prüft |
+| `check` | öffnet ein Ergebnis und vergleicht die Seitenzahl. Vor dem Speichern eines Anhangs Pflicht |
+| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite weggefallen oder das Original beschädigt ist |
+
+| Fehler | Bedeutung |
+| --- | --- |
+| `Encrypted` | Die Datei ist verschlüsselt. Geht erst mit Schritt 28 |
+| `Damaged` | Die Querverweise sind beschädigt, Anhängen geht nicht. Neu schreiben meist schon |
+| `NoPageTree` | Der Seitenbaum ist zerstört, und hayro hat etwas für eine Seite gehalten, das keine ist |
+| `WrongPageCount` | Das Ergebnis hat eine andere Seitenzahl als verlangt |
+| `Unreadable`, `TooLarge`, `InvalidChanges` | hayro kann die Datei nicht lesen, sie würde größer als 2 GB, oder die Änderungen passen nicht zu ihr |
+
+**Erweitern:** Notizen und Freihand werden weitere Varianten von `Annotation`, mit eigenem Erscheinungsbild in `annotation.rs`. Feldwerte von Formularen bekommen ein eigenes Feld in `Changes`.
+
+## So funktioniert es
+
+Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zeichnet. Jedes Objekt wird aus dem neu geschrieben, was hayro verstanden hat, nie aus den Bytes der Datei kopiert. Nur der Inhalt von Datenblöcken (Bilder, Schriften, Seiteninhalte) bleibt, wie er ist.
+
+| Modul | Aufgabe |
+| --- | --- |
+| `changes` | was sich ändern lässt |
+| `original` | öffnen, prüfen, Fehler |
+| `append`, `rewrite` | die beiden Wege |
+| `pages` | Seiten und Seitenbaum |
+| `annotation` | Markierungen |
+| `xref` | Querverweise lesen und schreiben |
+| `write` | einzelne Werte und Objekte schreiben |
+| `id` | die Kennung der Datei (`/ID`) |
+
+### Anhängen
+
+- **Angehängt werden** nur geänderte und neue Objekte, dazu neue Querverweise in der Form, die die Datei schon benutzt (Tabelle oder Stream). Ohne Änderung kommt das Original zurück.
+- **Querverweise liest Blatt noch einmal selbst.** hayro sagt weder, welche Form sie haben, noch ob es sie reparieren musste. Diese zweite Prüfung ist mit Absicht strenger: Jeder Eintrag muss auf sein Objekt zeigen. Im Zweifel gilt die Datei als beschädigt und wird nicht ergänzt.
+- **Neue Nummern** beginnen über der höchsten, die in irgendeinem Teil der Datei vorkommt. `/Size` allein reicht nicht, `pdfjs-mmtype1` gibt dort weniger an, als es enthält.
+- **Umsortiert** bekommt die Datei einen flachen Seitenbaum. Was eine Seite vom alten Baum geerbt hat (Größe, Ausschnitt, Drehung, Schriften und Bilder), steht danach bei ihr selbst.
+
+### Neu schreiben
+
+- **Hinein kommt,** was vom Katalog und von den verbliebenen Seiten aus erreichbar ist. Alles bekommt neue Nummern.
+- **Gelöschte Seiten** bleiben draußen, auch wenn noch ein Link oder ein Lesezeichen auf sie zeigt. Der Verweis führt dann ins Leere.
+- **Gepackt** werden je 200 Objekte zusammen, die Querverweise ebenso. Die Datei braucht deshalb mindestens PDF 1.5.
+- **Titel, Autor und Datum** bleiben auch bei beschädigten Dateien erhalten, eigene Zusatzfelder dort nicht.
+- **Beschädigte Dateien** sind danach wieder heil. Drei Testdateien öffnet Windows erst in der neuen Fassung.
+
+### Markierung
+
+Sie multipliziert ihre Farbe mit der Seite, damit der Text durchscheint. Das Erscheinungsbild darf dafür keine Transparenzgruppe sein: hayro rechnet eine Gruppe für sich allein, und die Markierung würde den Text verdecken. Der Versuch hatte diesen Fehler. Er fiel nicht auf, weil dort nur gezählt wurde, ob sich Pixel ändern, und nicht, wie.
+
+### Verschlüsselte Dateien
+
+Blatt lehnt sie ab, auch wenn sie sich ohne Passwort öffnen. Drei Prüfungen greifen ineinander: `/Encrypt` in allen Teilen der Querverweise, bei beschädigten Dateien an beliebiger Stelle, und beim Neuschreiben bricht der erste Datenblock ab, den hayro entschlüsselt hat.
+
+Schritt 28 braucht dafür zwei Stellen: Alle Texte gehen durch `write::string`, alle Datenblöcke durch `write::stream`.
+
+## Geprüft
+
+### Mit hayro
+
+`check` ändert jede Datei des Korpus auf sechs Arten und vergleicht die Bilder Pixel für Pixel.
+
+| | richtig | beschädigt | verschlüsselt | öffnet Blatt nicht |
+| --- | ---: | ---: | ---: | ---: |
+| Anhängen: Seite 1 markiert, Seite 1 gedreht, Seiten umgekehrt ohne die erste | 83 | 5 | 8 | 4 |
+| Neu schreiben: unverändert, Seite 1 markiert, Seiten umgekehrt ohne die erste | 87 | 1 | 8 | 4 |
+
+- **Markierung:** Innerhalb hat jedes Pixel die alte Farbe mal der des Markers, außerhalb bleibt alles gleich. Auf 24 der 83 Seiten rundet hayro außerhalb anders, sobald etwas durchscheint, um höchstens 5 von 255 Stufen. Zu sehen ist das nicht.
+- **Drehung:** Maße und Richtung stimmen.
+- **Reihenfolge und unveränderte Seiten:** Erste, mittlere und letzte Seite haben genau dieselben Pixel.
+- **Nichts zu sehen** ist auf zwei Seiten von der Markierung (schwarz und rot) und auf dreien von der Richtung der Drehung (quadratisch oder symmetrisch).
+
+**Gegenprobe:** Mit absichtlich falschen Änderungen fallen alle Dateien durch, auf denen ein Fehler zu sehen sein kann:
+
+| Fehler | fällt auf |
+| --- | --- |
+| Markierung an falscher Stelle, nicht auf der schwarzen Seite | 82 von 82, neu geschrieben 86 von 86 |
+| falsche Drehrichtung | 80 von 80 |
+| falsche Seiten, nur bei mehreren möglich | 21 von 21, neu geschrieben 23 von 23 |
+| neu geschrieben, alle Seiten gedreht | 87 von 87 |
+
+Der Versuch aus [bearbeiten.md](bearbeiten.md) kam auf 82 und 94 Dateien. Die Unterschiede:
+
+- **`pdfjs-scan-bad`** lässt sich jetzt ergänzen. Hinter ihrem Ende steht nur Müll.
+- **`qpdf-bad-content`** ist nicht nur beschädigt, sondern auch verschlüsselt.
+- **Neu geschrieben** hatte der Versuch auch diese Datei und sechs weitere verschlüsselte, und zwar unverschlüsselt. Genau das verhindert Blatt jetzt. Es bleiben 87 von 88.
+- **`derived-p17-truncated`** ist die 88. Datei. Dort findet hayro 3.120 „Seiten“, die meisten sind Anmerkungen. Blatt lehnt sie schon vor dem Schreiben ab (`NoPageTree`), weil die Seitenzahl allein nicht genügt: Schriebe man alle 3.120 in einen neuen Baum, wären es danach auch wieder 3.120.
+
+### Mit Windows
+
+`tools/check-with-windows.ps1` öffnet dieselben Dateien mit dem PDF-Leser von Windows.
+
+- **84 der 87** neu schreibbaren Originale kann Windows öffnen, und davon auch jede geänderte Fassung, mit der richtigen Seitenzahl.
+- **Pixelgleich** mit dem Original sind neu geschrieben 81 Dateien. Die drei übrigen zeichnet Windows schon unverändert jedes Mal etwas anders.
+- **Die Markierung** scheint auch dort durch. Nur bei zwei der drei schwankenden Dateien weichen einzelne Pixel ab, höchstens vier.
+- **Die drei Originale,** die Windows ablehnt, öffnet es nach dem Neuschreiben.
+
+### Mit verfälschten Dateien
+
+Ein eigener Test verfälscht fünf kleine PDFs je 4.000-mal an ein bis acht Stellen: andere Bytes und Zahlen, fehlende, doppelte und abgeschnittene Teile, Schlüsselwörter an falscher Stelle. Die Fehler hängen nur von einem Startwert ab und sind in jedem Lauf dieselben. Dazu kommen 20.000 verfälschte Fassungen der Korpusdateien.
+
+Nichts stürzt ab, nichts hängt, und was neu geschrieben wurde, ist danach heil. Am längsten dauerte eine Datei mit 0,4 s. In einem Fall bekam der Anhang eine falsche Seitenzahl, und `check` hielt ihn auf: Der verfälschte Seitenbaum zeigte auf ein Objekt, das es nicht gab, und dessen Nummer ging an die Markierung.
+
+### Größe
+
+Die 87 neu geschriebenen Dateien haben zusammen 114,4 statt 116,6 MB. Der Versuch kam auf 132 MB. Drei wachsen um 25 bis 32 Byte, das sind höchstens 0,3 %, alle anderen schrumpfen. Eine Ausnahme von der Grenze von 10 % gibt es also nicht. Textlastige Dateien wie die Steuerformulare schrumpfen auf 91 bis 98 %, Scans bleiben gleich.
+
+Der Anhang für eine Markierung ist 0,6 bis 1,7 KB groß, der für 1.298 umgekehrte Seiten 264 KB.
+
+### Zeit
+
+Core i9-12900KF, Release-Build mit LTO, 83 Dateien, Median aus 11 Läufen, beim Zeichnen und Neuschreiben aus 3. Geplant waren 0,1 ms im Median und 11,9 ms bei 1.298 Seiten.
+
+| | Anhang, Kopie, Öffnen | mit Zeichnen (72 dpi) | Neu schreiben und prüfen |
+| --- | ---: | ---: | ---: |
+| Median der 83 Dateien | 0,03 ms | 1,6 ms | 0,1 ms |
+| 1.298 Seiten, 15 MB | 10,7 ms | 13,4 ms | 36 ms |
+| Zeitschrift, gescannt, 18 MB | 3,8 ms | 140 ms | 7 ms |
+| Langsamste beim Neuschreiben: `irs-p17-2023`, 142 Seiten | 3,6 ms | 9 ms | 207 ms |
+
+- **79 der 83 Dateien** bleiben mit Zeichnen unter 50 ms.
+- **Beim Neuschreiben** kostet das Packen die meiste Zeit. Es fällt nur beim Speichern an.
+- **Das Original zu lesen,** kostet einmal beim Öffnen höchstens 7,7 ms.
+
+### Selbst nachmessen
+
+Der Korpus kommt mit `tools\fetch-corpus.ps1`.
+
+```powershell
+cargo run --release -p blatt-pdf --example corpus -- check --out target\changed corpus
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\check-with-windows.ps1 -Changed target\changed
+```
+
+```powershell
+cargo run --release -p blatt-pdf --example corpus -- check --break corpus
+```
+
+```powershell
+cargo run --release -p blatt-pdf --example corpus -- damage --rounds 200 corpus
+```
+
+```powershell
+cargo run --release -p blatt-pdf --example corpus -- time corpus
+```
+
+Alle anderen Tests laufen ohne Korpus mit `cargo test -p blatt-pdf`.
+
+## Bekannte Lücken
+
+**Nicht geprüft**
+
+- Acrobat, Edge, Firefox und Vorschau auf dem Mac. Das ist für Schritt 31 geplant.
+- Digital signierte Dateien. Neu schreiben macht jede Signatur ungültig, Anhängen kann es auch. Blatt sagt dazu noch nichts.
+- PDF/A und andere Normen für Archive. Nach dem Neuschreiben kann eine Datei sie verletzen, weil PDF/A-1 keine gepackten Objekte erlaubt.
+- Pixelvergleiche gibt es je Datei nur für bis zu drei Seiten. Die übrigen Seiten sind nur gezählt.
+- Dateien über 20 MB und der Speicherbedarf.
+
+**Fehlt, für Schritt 23**
+
+- **Spuren gelöschter Seiten:** Der Inhalt einer Seite verschwindet beim Neuschreiben, aber nicht alles, was anderswo über sie steht: ihre Formularfelder in der Liste des Formulars, ihr Text in der Struktur für Screenreader, Titel von Lesezeichen und Seitennamen.
+- **Seitennamen** (`/PageLabels`) hängen an der Position und passen nach dem Umsortieren nicht mehr.
+
+**Fehlt sonst**
+
+- Das Änderungsdatum der Datei bleibt das alte. `blatt-pdf` kennt keine Uhr, weil dieselben Änderungen dieselben Bytes ergeben sollen; das Datum müsste mit den Änderungen hereinkommen.
+- Verschlüsselte Dateien (Schritt 28)
+- Bei Dateien, deren Querverweise im Kreis führen (`qpdf-append-xref-loop`), hängt Blatt an, ohne sie zu reparieren. Jeder Leser muss sie weiter selbst durchsuchen.

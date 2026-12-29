@@ -1,6 +1,6 @@
 # Bearbeiten 0.2: Plan
 
-Stand: 29. Dezember 2026 · beschlossen, noch nichts davon ist gebaut
+Stand: 29. Dezember 2026 · beschlossen, Schritt 21 ist gebaut ([pdf-schreiben.md](pdf-schreiben.md))
 
 Mit 0.2 lassen sich in Blatt Seiten drehen, löschen, verschieben und einfügen, Text markieren, Notizen und Freihandlinien setzen, Formulare ausfüllen und alles in derselben PDF speichern.
 
@@ -62,7 +62,7 @@ Zwei Schreibwege reichen für alles:
 
 ## Geprüft
 
-Ein Wegwerf-Programm mit gut 220 Zeilen hat beide Wege an den 100 Testdateien ausprobiert. Es liegt nicht im Repository. Verglichen wurden die Bilder von hayro Pixel für Pixel und zur Gegenprobe die des PDF-Lesers von Windows.
+Ein Wegwerf-Programm mit gut 220 Zeilen hat beide Wege an den 100 Testdateien ausprobiert. Es liegt nicht im Repository, an seine Stelle ist das Werkzeug aus [pdf-schreiben.md](pdf-schreiben.md#selbst-nachmessen) getreten. Verglichen wurden die Bilder von hayro Pixel für Pixel und zur Gegenprobe die des PDF-Lesers von Windows.
 
 **Anhängen:** auf jeder Datei eine Textmarkierung auf Seite 1, eine gedrehte Seite 1, und alle Seiten umgekehrt ohne die erste.
 
@@ -88,7 +88,9 @@ Ein Wegwerf-Programm mit gut 220 Zeilen hat beide Wege an den 100 Testdateien au
 
 76 der 82 Dateien bleiben unter 50 ms. In der App ist die Auflösung höher, das Zeichnen dauert dort also länger. Der Anhang für eine Markierung ist 0,7 bis 1,8 KB groß, der für 1.297 umsortierte Seiten 291 KB.
 
-**Zu lösen:** Beim Neuschreiben wuchsen die Dateien zusammen von 117 auf 132 MB, einzelne auf das Dreieinhalbfache. Der Versuch schreibt jedes Objekt einzeln, das Original packt sie zusammen. Schritt 21 muss das auch tun.
+**Mit Schritt 21 gelöst:** Beim Neuschreiben wuchsen die Dateien zusammen von 117 auf 132 MB, einzelne auf das Dreieinhalbfache. Blatt packt die Objekte wie das Original zusammen, jetzt sind es 114 MB.
+
+**Zwei Fehler des Versuchs** hat Schritt 21 gefunden: Seine Markierung verdeckte den Text, statt ihn durchscheinen zu lassen, und sieben der 94 neu geschriebenen Dateien waren verschlüsselt und danach nicht mehr. Die Zahlen oben gelten für den Versuch, die heutigen stehen in [pdf-schreiben.md](pdf-schreiben.md#geprüft).
 
 **Nicht geprüft:** Formularfelder, Notizen und Freihand, Anhängen an verschlüsselte Dateien, Acrobat und andere Leser, das Speichern auf die Platte und der Austausch in der App.
 
@@ -98,7 +100,7 @@ Wie bisher bekommt jeder Schritt eine eigene Sitzung und einen eigenen Branch.
 
 | # | Schritt | Umfang | wartet auf |
 | --- | --- | --- | --- |
-| 21 | PDFs schreiben | groß | – |
+| 21 | PDFs schreiben, erledigt | groß | – |
 | 22 | Drehen, rückgängig, speichern | groß | 21 |
 | 23 | Seiten löschen und verschieben | mittel | 22 |
 | 24 | Text markieren | mittel | 22 |
@@ -114,7 +116,7 @@ Schritt 28 kann neben den anderen laufen, weil er fast nur `blatt-pdf` und die P
 
 ### 21 PDFs schreiben
 
-`blatt-pdf` bekommt beide Schreibwege, noch ohne Oberfläche. Es liest über hayro-syntax und schreibt nur, was sich geändert hat, in der Form der Querverweise, die die Datei schon benutzt.
+**Erledigt**, siehe [pdf-schreiben.md](pdf-schreiben.md). `blatt-pdf` bekommt beide Schreibwege, noch ohne Oberfläche. Es liest über hayro-syntax und schreibt nur, was sich geändert hat, in der Form der Querverweise, die die Datei schon benutzt.
 
 Fertig, wenn der Versuch von oben als Test im Repository steht und dieselben Ergebnisse bringt, neu geschriebene Dateien höchstens 10 % größer werden und der Schreibcode zufällig verfälschte Dateien ohne Absturz übersteht. Eine Testdatei gibt weniger Objekte an, als sie enthält; neue Nummern dürfen sich darauf nicht verlassen.
 
@@ -126,7 +128,7 @@ Fertig, wenn eine gedrehte Seite eines Textdokuments nach höchstens 50 ms zu se
 
 ### 23 Seiten löschen und verschieben
 
-In den Miniaturen, mit Mehrfachauswahl, Ziehen und Tastatur. Suche, Links, Gliederung und Seitennamen müssen danach stimmen. Zeigt etwas auf eine gelöschte Seite, fällt der Verweis weg. Hier greift Entscheidung 2.
+In den Miniaturen, mit Mehrfachauswahl, Ziehen und Tastatur. Suche, Links, Gliederung und Seitennamen müssen danach stimmen. Zeigt etwas auf eine gelöschte Seite, fällt der Verweis weg. Hier greift Entscheidung 2. Den Inhalt der Seite entfernt `blatt-pdf` schon; es fehlen ihre Formularfelder, ihr Text in der Struktur für Screenreader und die Titel von Lesezeichen.
 
 Fertig, wenn der Text einer gelöschten Seite nach dem Speichern nirgends mehr in der Datei steht.
 

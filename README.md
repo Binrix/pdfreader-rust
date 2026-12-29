@@ -9,7 +9,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 
 | Crate | Aufgabe |
 |---|---|
-| `blatt-pdf` | PDF-Kern: liest lazy (heute Kopf und `startxref`), später Objektmodell und Writer. Ohne Oberfläche. |
+| `blatt-pdf` | PDF-Kern: schreibt Änderungen in PDFs, angehängt oder die ganze Datei neu. Liest über hayro-syntax. Ohne Oberfläche. |
 | `blatt-file` | Eine PDF-Datei im Speicher mit ihrem Passwort. Alles, was ein Dokument öffnet, nimmt sie entgegen. |
 | `blatt-render` | `Renderer`-Trait, Kachelraster, Abbruch und Prioritäten. Das Backend (PDFium oder hayro) ist austauschbar. |
 | `blatt-render-pdfium` | PDFium-Backend: ein Worker-Thread besitzt Bibliothek und Dokumente, Aufrufe laufen als Nachrichten. |
@@ -21,7 +21,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
 | `blatt-dialog` | Dateidialog von Windows, der die gewählte Datei ohne Wartezeit meldet. |
 | `blatt-print` | Drucken: Einpassen auf das Papier, Seiten in Druckauflösung, Druckdialog und Drucker von Windows. `unsafe` steht nur hier, in `blatt-dialog` und im Pixeltest. |
-| `blatt-testkit` | Nur für Tests: kleine Test-PDFs, verschlüsselte aus `tools/make-locked-pdfs.ps1`, und gemeinsame Prüfungen für jeden `Renderer`. |
+| `blatt-testkit` | Nur für Tests: kleine Test-PDFs, verschlüsselte aus `tools/make-locked-pdfs.ps1`, zufällige Schäden und gemeinsame Prüfungen für jeden `Renderer`. |
 | `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text, zuletzt geöffneten Dateien, Passwortabfrage und Drucken (unter Windows). |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
@@ -54,6 +54,8 @@ cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
 Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md)
+
+PDFs schreiben, noch ohne Oberfläche, und wie sich das am Korpus prüfen lässt: [docs/pdf-schreiben.md](docs/pdf-schreiben.md)
 
 Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet dreimal nacheinander ein Fenster, dauert zusammen etwa drei Minuten und läuft nur auf Anforderung:
 
@@ -95,7 +97,7 @@ Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro s
 
 ## Nächste Schritte
 
-Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Die Schritte bis zum Viewer 0.1 und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
+Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Als Nächstes lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)); alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
 
 ## Lizenz
 
