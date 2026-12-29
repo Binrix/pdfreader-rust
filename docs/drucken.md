@@ -4,7 +4,7 @@ Stand: 29. Dezember 2026 · nach Schritt 15 aus dem [Fahrplan](fahrplan.md)
 
 Blatt druckt unter Windows über den Druckdialog des Systems. Jede Seite wird in Druckauflösung gerendert und passend auf das Papier gesetzt.
 
-Kurzfassung: Ein Druck braucht rund 0,35 bis 0,6 s je Seite bei 600 dpi. Der Speicher hängt nicht von der Zahl der Seiten ab. Das Fenster bleibt dabei bedienbar, der Fortschritt steht oben rechts und lässt sich abbrechen. Start, Scrollen und Zoomen sind so schnell wie vorher. Unter Linux und macOS gibt es das Drucken noch nicht, und auch keinen Menüeintrag dafür. **Auf Papier ist noch nichts gedruckt worden**, nur nach PDF.
+Kurzfassung: Ein Druck braucht rund 0,35 bis 0,6 s je Seite bei 600 dpi. Der Speicher hängt nicht von der Zahl der Seiten ab. Das Fenster bleibt dabei bedienbar, der Fortschritt steht oben rechts und lässt sich abbrechen. Start, Scrollen und Zoomen sind so schnell wie vorher. Unter Linux und macOS gibt es das Drucken noch nicht, und auch keinen Menüeintrag dafür. Auf Papier sind bisher drei Testseiten gedruckt, einseitig und ohne den Dialog; alles andere ist nur nach PDF geprüft.
 
 ## Bedienung
 
@@ -149,7 +149,7 @@ Beim Bau des Druckens meldete der Test auf diesem Rechner noch einen Fehler, auc
 
 ## Geprüft
 
-Kein Test hat etwas auf einem echten Drucker ausgegeben. Alles lief mit „Microsoft Print to PDF“; die Ergebnisse wurden gerendert und angesehen.
+Bis auf drei Testseiten auf Papier lief alles mit „Microsoft Print to PDF“; die Ergebnisse wurden gerendert und angesehen.
 
 - **Tests ohne Drucker** (34): Seitenbereiche, auch rückwärts und über das Ende hinaus; Kopien, sortiert oder nicht, und leere Rückseiten; Einpassen in alle Formate mit ungleichen Rändern; Drehung in der PDF und auf dem Papier; Streifen und Kacheln ohne Lücken; Graustufen und Farbe; Abbruch an verschiedenen Seiten; Fehler des Druckers bei jedem Schritt; Seiten, die sich nicht zeichnen lassen; ein Dokument, das sich nicht öffnen lässt
 - **Tests mit „Microsoft Print to PDF“**, nur auf Anforderung: acht Seiten aller Formate und Drehungen, als PDF zurückgelesen und an ihren Ecken geprüft; ein abgebrochener Auftrag hinterlässt kein Dokument; Kopien bleiben dem Programm überlassen
@@ -161,14 +161,15 @@ cargo test --release -p blatt-print -- --ignored
 - **In der laufenden App**, über UI Automation und Fensternachrichten: Strg+P, beide Menüeinträge, Seitenbereich; ein kurzes, ein langes und ein Dokument mit zehn Formaten und Drehungen; Abbrechen im Dialog, bei der Frage nach der Datei und mitten im Druck (nach 0,2 s zu Ende); zweiter Druck währenddessen; Scrollen und Zoomen währenddessen; eine andere Datei öffnen, während gedruckt wird; Fenster schließen und „Quit“ mitten im Druck (Blatt beendet sich nach der letzten Seite, bei Abbruch sofort); eine Zieldatei, die ein anderes Programm geöffnet hält (Meldung, die Datei bleibt unverändert)
 - **Dokument statt Ansicht:** Vier Seiten, einmal mit angezeigten Suchtreffern, einmal mit ausgewähltem Text und einmal ohne beides gedruckt, alle im dunklen Aussehen: Die Ergebnisse sind Pixel für Pixel gleich.
 - **Aussehen:** dunkel; hell mit einer Wegwerf-Variante, die das helle Aussehen erzwingt
-- **Ränder eines echten Druckers**, nur abgefragt, ohne ein Dokument zu beginnen: Ein HP Smart Tank 7300 meldet ringsum 3 mm bei 600 dpi. Eine A4-Seite wird darauf mit 97,2 % ihrer Größe gedruckt.
+- **Auf Papier**, mit einem HP Smart Tank 7300 über WLAN: A4 hoch mit Farbfeldern, Graustufen, Schrift ab 5 pt und Linien ab 0,1 pt, A4 quer mit `/Rotate` und eine vergrößerte A5-Seite, ein Exemplar, einseitig. Ein eigenes kleines Programm hat sie über `blatt-print` gedruckt, ohne die App und ihren Dialog. Nach 2,7 s waren die drei Seiten übergeben. Mit bloßem Auge angesehen sind sie richtig.
+- **Ränder:** Der HP meldet ringsum 3 mm bei 600 dpi. Eine A4-Seite wird darauf mit 97,2 % ihrer Größe gedruckt, genau in der Mitte. Auf dem Papier war der Rand links etwas schmaler als rechts. Das kommt vermutlich vom Einzug des Papiers; nachgemessen ist es nicht.
 - **Ohne die Windows-Teile** übersetzt der Code. Dafür wurden sie in einer Kopie unter Windows abgeschaltet; auf Linux oder macOS selbst wurde nichts übersetzt oder ausprobiert.
 
 ## Bekannte Lücken
 
 **Nicht geprüft**
 
-- **Papier.** Kein Drucker außer „Microsoft Print to PDF“ hat etwas ausgegeben. Offen sind damit echte Ränder, beidseitiger Druck, Kopien durch den Drucker, Farben und die Größe der Aufträge bei älteren Treibern.
+- **Mehr auf Papier.** Offen sind der Weg über den Dialog mit einem echten Drucker, beidseitiger Druck, Kopien durch den Drucker, lange Dokumente, andere Drucker und die Größe der Aufträge bei älteren Treibern.
 - **Ein Drucker, der mitten im Druck verschwindet**, und eine Seite, an der hayro scheitert: Beides ist nur im Test nachgestellt.
 - Windows 10 und dessen älterer Dialog
 
