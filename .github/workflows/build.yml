@@ -68,7 +68,9 @@ jobs:
         if: matrix.system == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libfontconfig1-dev xvfb
+          # All but the first are only there to start the program; every desktop has them.
+          sudo apt-get install --yes --no-install-recommends libfontconfig1-dev \
+            xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
           cargo build --release --locked --package blatt-app 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
           mkdir dist
           # An archive, because downloads lose the permission to run.
