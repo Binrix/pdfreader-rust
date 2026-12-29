@@ -20,6 +20,7 @@ blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
 blatt-render-hayro = { path = "crates/blatt-render-hayro" }
 blatt-api = { path = "crates/blatt-api" }
 blatt-dialog = { path = "crates/blatt-dialog" }
+blatt-print = { path = "crates/blatt-print" }
 blatt-testkit = { path = "crates/blatt-testkit" }
 blatt-text = { path = "crates/blatt-text" }
 blatt-view = { path = "crates/blatt-view" }

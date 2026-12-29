@@ -558,6 +558,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blatt-print"
+version = "0.1.0"
+dependencies = [
+ "blatt-render",
+ "blatt-render-hayro",
+ "blatt-testkit",
+ "raw-window-handle",
+ "windows",
+]
+
+[[package]]
 name = "blatt-render"
 version = "0.1.0"
 
