@@ -17,7 +17,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
 defaults:
@@ -61,7 +60,7 @@ jobs:
           # Without this, the program needs the Visual C++ runtime, which not every PC has.
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
-          cargo build --release --locked --package blatt-app
+          cargo build --release --locked --package blatt-app 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
           mkdir dist
           cp target/release/blatt.exe dist/Blatt-windows-x64.exe
 
@@ -70,7 +69,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libfontconfig1-dev xvfb
-          cargo build --release --locked --package blatt-app
+          cargo build --release --locked --package blatt-app 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
           mkdir dist
           # An archive, because downloads lose the permission to run.
           tar --create --gzip --file dist/Blatt-linux-x64.tar.gz --directory target/release blatt
@@ -79,7 +78,7 @@ jobs:
         if: matrix.system == 'macOS'
         run: |
           mkdir dist
-          packaging/macos/build.sh dist
+          packaging/macos/build.sh dist 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
 
       - name: Check that it starts
         run: |
@@ -88,7 +87,7 @@ jobs:
             Linux) start=(xvfb-run --auto-servernum target/release/blatt) ;;
             macOS) start=(target/Blatt.app/Contents/MacOS/blatt) ;;
           esac
-          "${start[@]}" &
+          "${start[@]}" >>"$RUNNER_TEMP/log.txt" 2>&1 &
           program=$!
           sleep 10
           # It would have ended by now if it could not open its window.
@@ -100,6 +99,9 @@ jobs:
           path: dist/*
           archive: false
           if-no-files-found: error
+      - name: Tell why it failed
+        if: failure()
+        run: .github/tell-why.sh "$RUNNER_TEMP/log.txt"
 
   test:
     name: Tests on ${{ matrix.runner }}
@@ -127,4 +129,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libfontconfig1-dev
-      - run: cargo test --workspace --locked
+      - name: Run the tests
+        run: cargo test --workspace --locked 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
+      - name: Tell why it failed
+        if: failure()
+        run: .github/tell-why.sh "$RUNNER_TEMP/log.txt"
