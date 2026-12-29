@@ -1,0 +1,253 @@
+//! Printing a document, away from the UI thread.
+//!
+//! One thread per job shows the dialog of the system, renders the pages and hands them to the
+//! printer. It opens the document once more from the same bytes: pages on paper and pages on
+//! screen do not wait for each other, and printing goes on when the user opens another file.
+
+use std::io;
+use std::sync::Arc;
+use std::thread;
+
+use blatt_print::{Copies, Error, Offer, Printer, Selection, WindowsPrinter, sides};
+use blatt_render::CancelToken;
+use blatt_render_hayro::HayroRenderer;
+
+use crate::document::{Message, Outbox};
+
+/// Raster threads for a page. Most of the time goes to the print system, which has one thread,
+/// so more of them would only take the processor away from the window.
+const RASTER_THREADS: u16 = 2;
+
+/// What the user wants to print.
+pub struct Original {
+    /// Name of the file, which the queue of the printer shows.
+    pub name: String,
+    pub data: Arc<[u8]>,
+    /// What there is to choose from in the dialog.
+    pub offer: Offer,
+}
+
+/// How far a job has come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    /// The user has answered the dialog, and the printer is being asked.
+    Chosen,
+    /// This many of all sides are done. Once all of them are, the print system closes the
+    /// document, which can no longer be given up.
+    Printing {
+        done: usize,
+        sides: usize,
+    },
+    Ended(Result<Sent, Error>),
+}
+
+/// What has gone to the printer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    /// Name of the printer.
+    pub printer: String,
+    /// Sides with a page on them.
+    pub sides: usize,
+    /// Pages that could not be drawn, counted from 0.
+    pub failed: Vec<u32>,
+}
+
+/// What to print and how often, from the answer to the dialog.
+struct Order {
+    printer: String,
+    selection: Selection,
+    copies: Copies,
+    on_both_sides: bool,
+}
+
+/// Asks the user for printer and pages, and prints them.
+///
+/// The dialog belongs to `window`, which takes no input as long as it is open. Everything that
+/// happens comes as [`Message::Printing`], at last [`News::Ended`]. Setting the token that this
+/// returns gives the document up, but does not close the dialog.
+///
+/// # Errors
+///
+/// Fails if `window` is no window of the system or if there is no thread to be had.
+pub fn start(
+    window: &slint::Window,
+    original: Original,
+    outbox: Outbox,
+) -> io::Result<CancelToken> {
+    let owner = blatt_print::Owner::new(&window.window_handle())?;
+    let cancel = CancelToken::new();
+    let token = cancel.clone();
+    let send = move |news| {
+        // Without a window there is nobody left to tell.
+        outbox.send(Message::Printing(news));
+    };
+    thread::Builder::new().name("print".into()).spawn(move || {
+        let result = match blatt_print::choose(owner, original.offer) {
+            Ok(Some(choice)) => {
+                let order = Order {
+                    printer: choice.target.name(),
+                    selection: choice.selection,
+                    copies: choice.copies,
+                    on_both_sides: choice.target.prints_on_both_sides(),
+                };
+                let open = || WindowsPrinter::start(&choice.target, &original.name, None);
+                carry_out(&original, order, open, &token, &send)
+            }
+            Ok(None) => Err(Error::Cancelled),
+            Err(e) => Err(e),
+        };
+        send(News::Ended(result));
+    })?;
+    Ok(cancel)
+}
+
+/// Prints what the user has chosen; `open` begins the document on the printer.
+fn carry_out<P: Printer>(
+    original: &Original,
+    order: Order,
+    open: impl FnOnce() -> Result<P, Error>,
+    cancel: &CancelToken,
+    send: &impl Fn(News),
+) -> Result<Sent, Error> {
+    send(News::Chosen);
+    let pages = order.selection.pages(original.offer.pages);
+    let list = sides(&pages, order.copies, order.on_both_sides);
+    let count = list.len();
+    let renderer = HayroRenderer::with_raster_threads(RASTER_THREADS);
+    // Can wait for the user, for example to name a file.
+    let printer = open()?;
+    let progress = |done| send(News::Printing { done, sides: count });
+    let printed = blatt_print::print(&renderer, &original.data, list, printer, cancel, progress)?;
+    Ok(Sent {
+        printer: order.printer,
+        sides: printed.sides,
+        failed: printed.failed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::ops::Range;
+
+    use blatt_print::{Area, Paper, Picture};
+    use blatt_testkit::pdf;
+
+    use super::*;
+
+    /// A printer without paper that can be cancelled or fail at a page.
+    #[derive(Default)]
+    struct TestPrinter {
+        pages: usize,
+        cancels_at: Option<(usize, CancelToken)>,
+        fails_at: Option<usize>,
+    }
+
+    impl Printer for TestPrinter {
+        fn begin_page(&mut self, _is_wide: bool) -> Result<Paper, Error> {
+            self.pages += 1;
+            if let Some((page, cancel)) = &self.cancels_at
+                && *page == self.pages
+            {
+                cancel.cancel();
+            }
+            if self.fails_at == Some(self.pages) {
+                return Err(Error::Printer("out of paper".into()));
+            }
+            Ok(Paper {
+                size: (120, 170),
+                margin: (5, 5),
+                printable: (110, 160),
+                dpi: (14, 14),
+            })
+        }
+
+        fn draw(&mut self, _picture: &Picture<'_>, _area: Area) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn end_page(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn finish(self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    fn original(pages: u32) -> Original {
+        let page = ("/MediaBox [0 0 595 842]", "0 g 99 99 99 99 re f");
+        Original {
+            name: "Test.pdf".into(),
+            data: pdf::document((0..pages).map(|_| page)),
+            offer: Offer {
+                pages,
+                current: 1,
+                begins_with_current: false,
+            },
+        }
+    }
+
+    /// Prints three pages twice and returns the result with everything that was told.
+    fn print_twice(
+        printer: Result<TestPrinter, Error>,
+        cancel: &CancelToken,
+    ) -> (Result<Sent, Error>, Vec<News>) {
+        let order = Order {
+            printer: "Test".into(),
+            selection: Selection::Ranges(vec![(1, 3)]),
+            copies: Copies {
+                count: 2,
+                is_collated: true,
+            },
+            on_both_sides: false,
+        };
+        let news = RefCell::new(Vec::new());
+        let send = |new| news.borrow_mut().push(new);
+        let result = carry_out(&original(5), order, || printer, cancel, &send);
+        (result, news.into_inner())
+    }
+
+    fn printing(sides: Range<usize>) -> Vec<News> {
+        let of_6 = sides.map(|done| News::Printing { done, sides: 6 });
+        [News::Chosen].into_iter().chain(of_6).collect()
+    }
+
+    #[test]
+    fn every_side_is_announced() {
+        let (result, news) = print_twice(Ok(TestPrinter::default()), &CancelToken::new());
+        let sent = Sent {
+            printer: "Test".into(),
+            sides: 6,
+            failed: vec![],
+        };
+        assert_eq!(result, Ok(sent));
+        assert_eq!(news, printing(0..7));
+    }
+
+    #[test]
+    fn a_job_can_be_given_up() {
+        let cancel = CancelToken::new();
+        let printer = TestPrinter {
+            cancels_at: Some((3, cancel.clone())),
+            ..Default::default()
+        };
+        let (result, news) = print_twice(Ok(printer), &cancel);
+        assert_eq!(result, Err(Error::Cancelled));
+        assert_eq!(news, printing(0..3));
+    }
+
+    #[test]
+    fn a_printer_that_fails_ends_the_job() {
+        let printer = TestPrinter {
+            fails_at: Some(2),
+            ..Default::default()
+        };
+        let (result, news) = print_twice(Ok(printer), &CancelToken::new());
+        assert_eq!(result, Err(Error::Printer("out of paper".into())));
+        assert_eq!(news, printing(0..2));
+        // Not even the document is opened if the printer is gone or the user names no file.
+        let (result, news) = print_twice(Err(Error::Cancelled), &CancelToken::new());
+        assert_eq!((result, news), (Err(Error::Cancelled), printing(0..0)));
+    }
+}

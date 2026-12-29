@@ -56,6 +56,10 @@ const REPEAT: f64 = 1.0 / 30.0;
 /// How often the mouse reports a new position between two looks at the script, which
 /// makes 1,000 per second.
 const MOVES: usize = 4;
+/// A page of the pixel test, counted from 0, that is wide, low and not turned, so that all of
+/// its link to the web is in view up to 150 %, and still below the mouse at 50 %.
+#[cfg(feature = "pixel-check")]
+const LINKED_PAGE: u32 = 10;
 const REFRESH: f64 = 1000.0 / 120.0;
 /// Median interval in milliseconds that no display in use explains. Windows
 /// slows down to 30 frames per second while the display is off.
@@ -131,6 +135,8 @@ enum Act {
     RowsReport,
     /// Goes to this share of the document.
     GoTo(f64),
+    /// Goes to the top of this page, counted from 0.
+    Page(u32),
     /// Moves the mouse between two places without pressing its button, as in [`Drag`](Self::Drag),
     /// and measures how long it takes to find out what is there.
     Hover {
@@ -164,6 +170,7 @@ enum Order {
     Run(Command),
     ScrollTo(f64),
     GoTo(f64),
+    Page(u32),
     /// Moves the mouse to these places one after another, without its button.
     Hover([(f32, f32); MOVES]),
     Back,
@@ -727,6 +734,8 @@ fn check_script() -> VecDeque<Act> {
         Act::Wait(0.1),
         wheel(125.0, 0.04, 0.5),
         Act::Find("line"),
+        // The end of the list, and so everything after it, depends on how far the search is.
+        Act::Searched,
         Act::ListTo(1.0),
         Act::OpenMatch(1),
         list(-800.0, 0.5),
@@ -798,13 +807,16 @@ fn check_script() -> VecDeque<Act> {
     let hover = |from, to| Act::Hover {
         from,
         to,
-        seconds: 0.8,
+        // Long enough for a display with 60 Hz to show the label in enough frames.
+        seconds: 1.2,
     };
     for zoom in [100, 50, 150] {
         script.extend([
             Act::Zoom("with links", zoom),
+            // Where the steps before end depends on the display. From the top of this page, a
+            // link to the web is in the way of the mouse at each of these zooms.
+            Act::Page(LINKED_PAGE),
             Act::Wait(0.3),
-            // Over both pages of a pair, so that some link to the web is in the way.
             hover((0.3, 0.02), (0.3, 0.98)),
             hover((0.7, 0.98), (0.7, 0.02)),
             wheel(125.0, 0.04, 0.5),
@@ -1161,6 +1173,7 @@ impl Bench {
                     None
                 }
                 Act::GoTo(share) => Some(Order::GoTo(share)),
+                Act::Page(page) => Some(Order::Page(page)),
                 Act::Back => Some(Order::Back),
                 Act::TextReady if self.text_since.is_some() => return Order::Nothing,
                 Act::TextReady => {
@@ -1413,6 +1426,7 @@ fn tick(app: &mut App) {
             let height = app.viewer().map_or(0.0, |v| v.layout().height());
             app.scroll_by(0.0, height * share - y, false);
         }
+        Order::Page(page) => app.jump_to_page(page),
         Order::Hover(places) => {
             for at in places {
                 let at = app.in_view(at);

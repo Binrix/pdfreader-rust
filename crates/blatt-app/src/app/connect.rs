@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use blatt_view::{Point, Rect};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-use slint::{ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, RenderingState, Timer, VecModel};
 
 use super::arrange::show_arrangement;
 use super::links::Links;
@@ -58,6 +58,7 @@ pub fn create(
     ui.set_sidebar_tab(settings.sidebar_tab.into());
     ui.set_sidebar_width(settings.sidebar_width);
     show_arrangement(&ui, settings.arrangement);
+    ui.set_can_print(cfg!(windows));
     if let Some(path) = loading {
         ui.set_loading(document::display_name(path).into());
         ui.set_starting(true);
@@ -119,6 +120,8 @@ pub fn create(
         recent: RecentFiles::new(&ui, history),
         failed: None,
         open_dialog: None,
+        #[cfg(windows)]
+        printing: None,
         #[cfg(feature = "bench")]
         bench: None,
         #[cfg(feature = "pixel-check")]
@@ -129,11 +132,34 @@ pub fn create(
     Ok(ui)
 }
 
+/// Returns whether nothing is going on that has to be done before the program ends.
+fn may_quit() -> bool {
+    #[cfg(windows)]
+    {
+        let mut may_quit = true;
+        with_app(|app| may_quit = app.may_quit());
+        may_quit
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 fn connect(ui: &MainWindow) {
     ui.on_run(|action| with_app(|app| app.run(action.into())));
     ui.on_quit(|| {
-        let _ = slint::quit_event_loop();
+        if may_quit() {
+            let _ = slint::quit_event_loop();
+        }
     });
+    ui.window().on_close_requested(|| {
+        if may_quit() {
+            CloseRequestResponse::HideWindow
+        } else {
+            CloseRequestResponse::KeepWindowShown
+        }
+    });
+    #[cfg(windows)]
+    ui.on_cancel_printing(|| with_app(App::cancel_printing));
     ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
     ui.on_remove_failed(|| with_app(App::remove_failed));
     ui.on_open_recent(|row| with_app(|app| app.open_recent(row as usize)));

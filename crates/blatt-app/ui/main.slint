@@ -1,7 +1,7 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
 import { DocumentView, Area, MarkSet, PointedAt } from "document-view.slint";
-import { Banner, DropHint, LinkTarget, Notice, AboutDialog } from "panels.slint";
+import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog } from "panels.slint";
 import { StartView, RecentFile } from "start-view.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, MatchRow, OutlineRow, ThumbCell } from "sidebar.slint";
@@ -42,6 +42,15 @@ export component MainWindow inherits Window {
     in property <bool> has-selection <=> view.has-selection;
     in property <int> text-version <=> view.text-version;
     in property <string> notice;
+    // Whether there is a way to print on this system.
+    in property <bool> can-print;
+    // How far the printer is; empty if nothing is being printed.
+    in property <string> print-status;
+    in property <float> print-share;
+    in property <string> print-name;
+    in property <bool> print-can-cancel;
+    // Whether Blatt closes when that is done.
+    in property <bool> print-quits;
     // Where the link under the mouse leads; empty if there is nothing to tell.
     in property <string> link-target <=> link-target.text;
     // Shows it on the right, because the mouse is where it would be otherwise.
@@ -115,6 +124,7 @@ export component MainWindow inherits Window {
 
     callback run(action: Action);
     callback quit;
+    callback cancel-printing;
     callback dismiss-error;
     callback remove-failed;
     callback open-recent(index: int);
@@ -235,6 +245,7 @@ export component MainWindow inherits Window {
                 sidebar-open: root.sidebar-open;
                 find-open: root.find-open;
                 has-selection: root.has-selection;
+                can-print: root.can-print;
                 recent-files: root.recent-files;
                 zoom-percent: root.zoom-percent;
                 fits-width: root.fits-width;
@@ -308,6 +319,20 @@ export component MainWindow inherits Window {
                         open-file(index) => { root.open-recent(index); }
                         remove-file(index) => { root.remove-recent(index); }
                         clear-files => { root.clear-recent(); }
+                    }
+                    if root.print-status != "": PrintProgress {
+                        x: parent.width - self.width - 20px;
+                        y: 16px;
+                        width: min(340px, parent.width - 40px);
+                        status: root.print-status;
+                        share: root.print-share;
+                        document-name: root.print-name;
+                        can-cancel: root.print-can-cancel;
+                        quits: root.print-quits;
+                        cancel => {
+                            root.cancel-printing();
+                            root.focus-content();
+                        }
                     }
                     if root.dragging-file: DropHint { }
                 }

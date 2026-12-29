@@ -37,6 +37,8 @@ mod outline;
 mod page_texts;
 mod page_turns;
 mod pixels;
+#[cfg(windows)]
+mod printing;
 mod recent;
 mod requests;
 mod rows;

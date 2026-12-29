@@ -51,6 +51,12 @@ impl App {
             | Command::ListMatches
             | Command::Leave
             | Command::ToggleSidebar => {}
+            #[cfg(windows)]
+            Command::Print => self.print(false),
+            #[cfg(windows)]
+            Command::PrintPage => self.print(true),
+            #[cfg(not(windows))]
+            Command::Print | Command::PrintPage => {}
             Command::Copy => self.copy(),
             Command::SelectAll => self.select_all(),
             Command::Back => self.go_back(),

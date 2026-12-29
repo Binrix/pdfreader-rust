@@ -242,7 +242,7 @@ impl App {
     }
 
     /// Jumps to the top of a page.
-    pub(super) fn jump_to_page(&mut self, page: u32) {
+    pub fn jump_to_page(&mut self, page: u32) {
         self.jump_to(Place { page, at: None }, None);
     }
 

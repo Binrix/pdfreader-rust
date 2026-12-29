@@ -138,6 +138,8 @@ Die Testseiten haben jetzt Links, und der Ablauf fährt mit der Maus darüber, k
 
 Ergebnis: 0 falsche von 9.846 Bildern, in 918 davon war die Anzeige zu sehen. Der Test dauert jetzt 160 Sekunden.
 
+**Nachtrag vom 29. Dezember 2026:** Der Test verlangt, dass die Anzeige in mehr als 50 Bildern zu sehen ist. Auf einem Rechner mit 100 % Skalierung waren es im ersten Durchlauf nur etwa 40. Wo das Dokument beim Teil mit den Links steht, hing von allen Schritten davor ab und damit von der Skalierung und vom Tempo der Suche; bei zwei von drei Zoomstufen lag dort kein Web-Link unter der Maus. Jetzt springt der Ablauf vorher auf eine feste Seite, auf der bei jeder der drei Stufen einer im Weg liegt, und er wartet auf das Ende der Suche, bevor er ans Ende der Trefferliste geht. Die Maus fährt außerdem langsamer, damit es auch bei 60 Hz genug Bilder sind. In sechs Läufen mit 60 bis 280 Hz und 100 bis 150 % Skalierung waren es 75 bis 469. Andere Bildraten als 280 Hz und andere Skalierungen als 100 % waren dabei nachgestellt.
+
 ## Geprüft
 
 - **Tests:** die Regel für Adressen (Groß- und Kleinschreibung, Leerzeichen, Zeilenumbrüche, Unicode, Länge, Täuschungen, Anhänge an Mails), Links auf gedrehten und beschnittenen Seiten, mehrzeilige, überlappende, leere, verdrehte, versteckte und ziellose Links, Zurück und Vor, Kopieren mit einer eigenen Zwischenablage

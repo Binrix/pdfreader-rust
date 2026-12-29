@@ -18,12 +18,13 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
-| `blatt-dialog` | Dateidialog von Windows, der die gewählte Datei ohne Wartezeit meldet. Neben dem Pixeltest die einzige Stelle mit `unsafe`. |
+| `blatt-dialog` | Dateidialog von Windows, der die gewählte Datei ohne Wartezeit meldet. |
+| `blatt-print` | Drucken: Einpassen auf das Papier, Seiten in Druckauflösung, Druckdialog und Drucker von Windows. `unsafe` steht nur hier, in `blatt-dialog` und im Pixeltest. |
 | `blatt-testkit` | Nur für Tests: kleine Test-PDFs und gemeinsame Prüfungen für jeden `Renderer`. |
-| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text und zuletzt geöffneten Dateien. |
+| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text, zuletzt geöffneten Dateien und Drucken (unter Windows). |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
-Heute nutzt `blatt-app` nur `blatt-view`, `blatt-text`, `blatt-render`, `blatt-render-hayro` und unter Windows `blatt-dialog`; Bearbeiten und Erweiterungen sind noch nicht angebunden.
+Heute nutzt `blatt-app` nur `blatt-view`, `blatt-text`, `blatt-render`, `blatt-render-hayro` und unter Windows `blatt-dialog` und `blatt-print`; Bearbeiten und Erweiterungen sind noch nicht angebunden.
 
 Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md). Sie werden nicht eingecheckt; `.\tools\fetch-corpus.ps1` lädt 100 frei lizenzierte Dateien (114 MB) und prüft ihre Prüfsummen.
 
@@ -51,7 +52,7 @@ git config core.hooksPath .githooks
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
-Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md)
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md)
 
 Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet dreimal nacheinander ein Fenster, dauert zusammen etwa drei Minuten und läuft nur auf Anforderung:
 

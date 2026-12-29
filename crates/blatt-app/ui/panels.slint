@@ -97,6 +97,81 @@ export component Notice inherits Rectangle {
     }
 }
 
+// How far the printer is, in a corner of the document.
+export component PrintProgress inherits Rectangle {
+    in property <string> status;
+    in property <float> share;
+    in property <string> document-name;
+    in property <bool> can-cancel;
+    // Whether Blatt closes when printing is done.
+    in property <bool> quits;
+    callback cancel;
+
+    height: layout.preferred-height;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card;
+    accessible-role: progress-indicator;
+    accessible-label: root.status;
+    accessible-description: root.document-name;
+    accessible-value: round(root.share * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+
+    // The document below must not get what happens here.
+    TouchArea {
+        scroll-event(event) => { accept }
+    }
+    layout := VerticalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.status;
+                    color: Theme.ink;
+                    font-size: Theme.text;
+                    font-weight: 600;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.quits ? @tr("Blatt closes when this is done") : root.document-name;
+                    color: Theme.mute;
+                    font-size: Theme.small;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+            Centered {
+                TextButton {
+                    text: @tr("Cancel");
+                    label: @tr("Cancel printing");
+                    enabled: root.can-cancel;
+                    clicked => { root.cancel(); }
+                }
+            }
+        }
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.line;
+            Rectangle {
+                x: 0px;
+                width: parent.width * clamp(root.share, 0, 1);
+                border-radius: 2px;
+                background: Theme.accent;
+            }
+        }
+    }
+}
+
 // Where the link under the mouse leads, in the lower left corner of the document.
 export component LinkTarget inherits Rectangle {
     in property <string> text;

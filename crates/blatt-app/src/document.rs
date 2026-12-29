@@ -22,6 +22,8 @@ use crate::match_texts::MatchReader;
 use crate::outline::Outline;
 use crate::page_texts::{self, PageCache, PageReader};
 use crate::pixels::{Outcome, Viewer};
+#[cfg(windows)]
+use crate::printing::News;
 use crate::recent::{self, Entry};
 use crate::search::PageResult;
 use crate::spot::Spot;
@@ -139,6 +141,9 @@ pub enum Message {
         copy: u64,
         result: Result<Copied, CopyError>,
     },
+    /// The job at the printer goes on or has ended.
+    #[cfg(windows)]
+    Printing(News),
     /// The system could not open the address of a link.
     NotOpened {
         /// In the words of the system.

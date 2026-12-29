@@ -517,6 +517,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "blatt-dialog",
+ "blatt-print",
  "blatt-render",
  "blatt-render-hayro",
  "blatt-testkit",
@@ -555,6 +556,17 @@ name = "blatt-plugin-host"
 version = "0.1.0"
 dependencies = [
  "blatt-api",
+]
+
+[[package]]
+name = "blatt-print"
+version = "0.1.0"
+dependencies = [
+ "blatt-render",
+ "blatt-render-hayro",
+ "blatt-testkit",
+ "raw-window-handle",
+ "windows",
 ]
 
 [[package]]
