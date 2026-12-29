@@ -61,6 +61,10 @@ Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern ver
 cargo test --release -p blatt-app --features pixel-check --test pixels -- --ignored
 ```
 
+## Fertige Programme
+
+Nach jedem Push baut GitHub Blatt für Windows, Linux und macOS. Wo die Dateien liegen und wie man sie auf dem Mac öffnet, steht in [docs/pipeline.md](docs/pipeline.md).
+
 ## Renderer-Spike
 
 PDFium wird nicht eingecheckt. Das Skript lädt die zu `pdfium-render` passende Version (8179), prüft die SHA-256-Prüfsumme und legt sie in `.pdfium/` ab:

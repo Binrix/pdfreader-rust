@@ -159,7 +159,6 @@ fn connect(ui: &MainWindow) {
             CloseRequestResponse::KeepWindowShown
         }
     });
-    #[cfg(windows)]
     // Only now, because hardly anybody looks at them.
     let window = ui.as_weak();
     ui.on_show_licenses(move || {
@@ -167,6 +166,7 @@ fn connect(ui: &MainWindow) {
             ui.set_licenses(crate::licenses::lines());
         }
     });
+    #[cfg(windows)]
     ui.on_cancel_printing(|| with_app(App::cancel_printing));
     ui.on_try_password(|password| with_app(|app| app.try_password(&password)));
     ui.on_cancel_password(|| with_app(App::cancel_password));

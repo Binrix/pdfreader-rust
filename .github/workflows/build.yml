@@ -1,0 +1,138 @@
+# Builds Blatt for Windows, Linux and macOS after every push, see docs/pipeline.md.
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    # They change nothing in the program.
+    paths-ignore: ["docs/**", "**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces a run that is still going on.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Program for ${{ matrix.system }}
+    strategy:
+      # The programs for the other systems are still of use.
+      fail-fast: false
+      matrix:
+        include:
+          - system: Windows
+            runner: windows-2025
+          # The program needs a glibc at least as new as the one it is built with.
+          - system: Linux
+            runner: ubuntu-24.04
+          - system: macOS
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            target/
+          key: build-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Build for Windows
+        if: matrix.system == 'Windows'
+        env:
+          # Without this, the program needs the Visual C++ runtime, which not every PC has.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked --package blatt-app 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
+          mkdir dist
+          cp target/release/blatt.exe dist/Blatt-windows-x64.exe
+
+      - name: Build for Linux
+        if: matrix.system == 'Linux'
+        run: |
+          sudo apt-get update
+          # All but the first are only there to start the program; every desktop has them.
+          sudo apt-get install --yes --no-install-recommends libfontconfig1-dev \
+            xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
+          cargo build --release --locked --package blatt-app 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
+          mkdir dist
+          # An archive, because downloads lose the permission to run.
+          tar --create --gzip --file dist/Blatt-linux-x64.tar.gz --directory target/release blatt
+
+      - name: Build for macOS
+        if: matrix.system == 'macOS'
+        run: |
+          mkdir dist
+          packaging/macos/build.sh dist 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
+
+      - name: Check that it starts
+        run: |
+          case "${{ matrix.system }}" in
+            Windows) start=(dist/Blatt-windows-x64.exe) ;;
+            Linux) start=(xvfb-run --auto-servernum target/release/blatt) ;;
+            macOS) start=(target/Blatt.app/Contents/MacOS/blatt) ;;
+          esac
+          "${start[@]}" >>"$RUNNER_TEMP/log.txt" 2>&1 &
+          program=$!
+          sleep 10
+          # It would have ended by now if it could not open its window.
+          kill -0 "$program"
+          kill "$program"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/*
+          archive: false
+          if-no-files-found: error
+      - name: Tell why it failed
+        if: failure()
+        run: .github/tell-why.sh "$RUNNER_TEMP/log.txt"
+
+  test:
+    name: Tests on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            target/
+          key: test-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install Rust
+        run: rustup toolchain install
+      - name: Install libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libfontconfig1-dev
+      - name: Run the tests
+        run: cargo test --workspace --locked 2>&1 | tee -a "$RUNNER_TEMP/log.txt"
+      - name: Tell why it failed
+        if: failure()
+        run: .github/tell-why.sh "$RUNNER_TEMP/log.txt"
