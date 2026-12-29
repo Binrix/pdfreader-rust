@@ -7,6 +7,7 @@
 //! - [`SelectableText`]: what the mouse points at on a page, and copying an [`Excerpt`].
 //! - [`OutlineItem`], [`Destination`], [`Link`] and page labels: everything a
 //!   viewer needs to jump around in a document.
+//! - [`Permissions`]: whether the document may be printed and its text copied.
 //!
 //! All results are owned data without lifetimes, so the UI and extensions can
 //! keep them, move them to other threads or serialize them. Reading uses
@@ -25,6 +26,7 @@ mod document;
 mod extract;
 mod layout;
 mod nav;
+mod permissions;
 mod search;
 mod search_text;
 mod select;
@@ -33,6 +35,7 @@ pub use context::MatchedText;
 pub use document::TextDocument;
 pub use layout::{Line, PageText, TextChar, TextRun, Word};
 pub use nav::{Destination, Fit, Link, OutlineItem, Target};
+pub use permissions::Permissions;
 pub use search::{SearchMatch, SearchQuery};
 pub use search_text::{SearchText, TextMatch};
 pub use select::{Excerpt, SelectableText};

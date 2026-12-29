@@ -37,6 +37,8 @@ pub struct Copied {
 /// Why nothing has been copied, worded for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyError {
+    /// The document does not allow it.
+    Forbidden,
     NoText,
     TooLong,
     Unreadable,
@@ -47,6 +49,9 @@ pub enum CopyError {
 impl fmt::Display for CopyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Forbidden => {
+                f.write_str("The author of this document does not allow copying its text")
+            }
             Self::NoText => f.write_str("There is no text to copy"),
             Self::TooLong => f.write_str("This is too much text for the clipboard"),
             Self::Unreadable => f.write_str("The text of this document cannot be read"),
@@ -129,6 +134,8 @@ impl Copier {
     }
 
     /// Copies a text that is at hand; otherwise the same as [`copy`](Self::copy).
+    ///
+    /// Not for text of the pages, because nobody asks whether the document allows it.
     pub fn copy_text(&mut self, text: String, outbox: Outbox) -> u64 {
         let done = Copied {
             is_mostly_unknown: false,
@@ -182,7 +189,8 @@ impl Copier {
 
 /// Puts the text of `span` together, page by page on lines of their own.
 ///
-/// Returns `None` if `is_wanted` says no before it is done.
+/// Returns `None` if `is_wanted` says no before it is done. All text of the pages that gets into
+/// the clipboard comes through here, so this is where a document can forbid it.
 fn gather(
     source: &Source,
     span: Span,
@@ -190,6 +198,9 @@ fn gather(
     limit: usize,
     is_wanted: &(dyn Fn() -> bool + Sync),
 ) -> Gathered {
+    if !source.permissions().copy {
+        return Err(CopyError::Forbidden);
+    }
     let first = span.start.page;
     let count = (span.end.page - first) as usize + 1;
     let excerpts: Vec<OnceLock<Excerpt>> = vec![OnceLock::new(); count];
@@ -291,7 +302,7 @@ mod tests {
 
     use super::*;
     use crate::document::{self, Inbox};
-    use crate::page_texts::tests::{cache, source};
+    use crate::page_texts::tests::{cache, protected_source, source};
     use crate::selection::Place;
 
     fn span(start: (u32, usize), end: (u32, usize)) -> Span {
@@ -358,6 +369,31 @@ mod tests {
         let broken = Source::new(Arc::from(&b"not a PDF"[..]));
         assert_eq!(text(&broken, all(1), &known).unwrap(), "planted");
         assert_eq!(text(&broken, all(2), &known), Err(CopyError::Unreadable));
+    }
+
+    #[test]
+    fn a_ban_on_copying_leaves_the_clipboard_alone() {
+        let known: Vec<KnownPage> = cache(&["one", "two"]).in_range(0..=1).collect();
+        // Without the bit for copying, with and without the one for printing.
+        for permissions in [-4 - 16, -4 - 16 - 4] {
+            let source = protected_source(permissions, &["one", "two"]);
+            // Nothing helps: neither a part of a page nor pages that have been read already.
+            for (span, known) in [
+                (all(2), Vec::new()),
+                (all(2), known.clone()),
+                (span((0, 1), (0, 2)), known.clone()),
+            ] {
+                let (clipboard, written) = clipboard();
+                let (outbox, inbox) = document::channel(|| {});
+                let mut copier = Copier::new(clipboard);
+                let id = copier.copy(Arc::clone(&source), span, known, outbox);
+                assert_eq!(answer(&inbox), Some((id, Err(CopyError::Forbidden))));
+                assert!(written.lock().unwrap().is_empty());
+            }
+        }
+        // A ban on printing is none on copying.
+        let source = protected_source(-4 - 4, &["one", "two"]);
+        assert_eq!(text(&source, all(2), &[]).unwrap(), "one\ntwo");
     }
 
     #[test]

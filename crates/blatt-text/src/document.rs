@@ -17,9 +17,10 @@ use crate::Error;
 use crate::extract::Collector;
 use crate::layout::PageText;
 use crate::nav::{Destination, Link, NamedDests, Nav, OutlineItem, page_transform};
+use crate::permissions::{self, Permissions};
 use crate::search::{SearchMatch, SearchQuery};
 
-/// A PDF opened for reading text, outline, labels and links.
+/// A PDF opened for reading text, outline, labels, links and permissions.
 ///
 /// It is `Send` and `Sync`: pages can be extracted on several threads at once.
 /// Parsing is independent of any renderer, so a document shown by the render
@@ -138,6 +139,15 @@ impl TextDocument {
     pub fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
         self.check_page(page)?;
         catch(|| self.nav().links(page)).ok_or(Error::Interpret { page })
+    }
+
+    /// Returns what the document allows; everything if hayro panics on that part of it.
+    ///
+    /// Nothing here keeps to it: whoever prints or copies has to ask. This is quick unless the
+    /// end of the file is damaged; then the whole file is looked through every time.
+    pub fn permissions(&self) -> Permissions {
+        let read = || permissions::read(self.pdf.data().as_ref(), self.pdf.xref());
+        catch(read).unwrap_or(Permissions::ALL)
     }
 
     /// Resolves a named destination, as used in `file.pdf#nameddest=…` links.

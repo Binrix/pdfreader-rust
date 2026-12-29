@@ -4,6 +4,7 @@
 //! printer. It opens the document once more from the same bytes: pages on paper and pages on
 //! screen do not wait for each other, and printing goes on when the user opens another file.
 
+use std::fmt;
 use std::io;
 use std::sync::Arc;
 use std::thread;
@@ -13,6 +14,7 @@ use blatt_render::CancelToken;
 use blatt_render_hayro::HayroRenderer;
 
 use crate::document::{Message, Outbox};
+use crate::text::Source;
 
 /// Raster threads for a page. Most of the time goes to the print system, which has one thread,
 /// so more of them would only take the processor away from the window.
@@ -38,8 +40,27 @@ pub enum News {
         done: usize,
         sides: usize,
     },
-    Ended(Result<Sent, Error>),
+    Ended(Result<Sent, PrintError>),
 }
+
+/// Why nothing has been printed, worded for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrintError {
+    /// The document does not allow it.
+    Forbidden,
+    Failed(Error),
+}
+
+impl fmt::Display for PrintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Forbidden => f.write_str("The author of this document does not allow printing"),
+            Self::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PrintError {}
 
 /// What has gone to the printer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +81,7 @@ struct Order {
     on_both_sides: bool,
 }
 
-/// Asks the user for printer and pages, and prints them.
+/// Asks the user for printer and pages, and prints them, if `source` allows it.
 ///
 /// The dialog belongs to `window`, which takes no input as long as it is open. Everything that
 /// happens comes as [`Message::Printing`], at last [`News::Ended`]. Setting the token that this
@@ -71,6 +92,7 @@ struct Order {
 /// Fails if `window` is no window of the system or if there is no thread to be had.
 pub fn start(
     window: &slint::Window,
+    source: Arc<Source>,
     original: Original,
     outbox: Outbox,
 ) -> io::Result<CancelToken> {
@@ -82,23 +104,33 @@ pub fn start(
         outbox.send(Message::Printing(news));
     };
     thread::Builder::new().name("print".into()).spawn(move || {
-        let result = match blatt_print::choose(owner, original.offer) {
-            Ok(Some(choice)) => {
-                let order = Order {
-                    printer: choice.target.name(),
-                    selection: choice.selection,
-                    copies: choice.copies,
-                    on_both_sides: choice.target.prints_on_both_sides(),
-                };
-                let open = || WindowsPrinter::start(&choice.target, &original.name, None);
-                carry_out(&original, order, open, &token, &send)
-            }
-            Ok(None) => Err(Error::Cancelled),
-            Err(e) => Err(e),
+        let print = || {
+            let choice = blatt_print::choose(owner, original.offer)?.ok_or(Error::Cancelled)?;
+            let order = Order {
+                printer: choice.target.name(),
+                selection: choice.selection,
+                copies: choice.copies,
+                on_both_sides: choice.target.prints_on_both_sides(),
+            };
+            let open = || WindowsPrinter::start(&choice.target, &original.name, None);
+            carry_out(&original, order, open, &token, &send)
         };
-        send(News::Ended(result));
+        send(News::Ended(if_allowed(source, print)));
     })?;
     Ok(cancel)
+}
+
+/// Runs `print`, which begins with the dialog, unless the document forbids printing.
+fn if_allowed(
+    source: Arc<Source>,
+    print: impl FnOnce() -> Result<Sent, Error>,
+) -> Result<Sent, PrintError> {
+    if !source.permissions().print {
+        return Err(PrintError::Forbidden);
+    }
+    // The user may open another document long before this one is printed.
+    drop(source);
+    print().map_err(PrintError::Failed)
 }
 
 /// Prints what the user has chosen; `open` begins the document on the printer.
@@ -134,6 +166,7 @@ mod tests {
     use blatt_testkit::pdf;
 
     use super::*;
+    use crate::page_texts::tests::{protected_source, source};
 
     /// A printer without paper that can be cancelled or fail at a page.
     #[derive(Default)]
@@ -211,6 +244,24 @@ mod tests {
     fn printing(sides: Range<usize>) -> Vec<News> {
         let of_6 = sides.map(|done| News::Printing { done, sides: 6 });
         [News::Chosen].into_iter().chain(of_6).collect()
+    }
+
+    #[test]
+    fn a_ban_on_printing_comes_before_the_dialog() {
+        for permissions in [-4 - 4, -4 - 4 - 16] {
+            let source = protected_source(permissions, &["one"]);
+            let result = if_allowed(source, || panic!("the dialog would be open"));
+            assert_eq!(result, Err(PrintError::Forbidden));
+        }
+        // The last one forbids copying, and printing in full quality.
+        for source in [
+            source(&["one"]),
+            protected_source(-4, &["one"]),
+            protected_source(-4 - 16 - 2048, &["one"]),
+        ] {
+            let result = if_allowed(source, || Err(Error::Cancelled));
+            assert_eq!(result, Err(PrintError::Failed(Error::Cancelled)));
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ Kurzfassung: Scrollen bleibt bei 120 Bildern pro Sekunde, auch wenn alle 1.298 S
 - **Gewöhnlicher Strich am Zeilenende:** Strich und Umbruch bleiben. Der Datei ist nicht anzusehen, ob er zum Wort gehört („well-known“) oder nur trennt. Wegzulassen, was auf der Seite steht, wäre der schlimmere Fehler. Der Preis: Fast alle PDFs des Korpus trennen mit gewöhnlichen Strichen, in 40 Seiten von `irs-p17-2023` stehen 886 davon am Zeilenende. Diese Wörter bleiben in der Kopie getrennt.
 - **Unlesbare Zeichen**, die die Schrift nicht benennt, werden zu U+FFFD. Machen sie mehr als die Hälfte aus, sagt das ein Hinweis. Steuerzeichen zählen dazu; eine Null würde sonst den Text in der Zwischenablage abschneiden.
 
-Hinweise erscheinen unten im Dokument und verschwinden nach fünf Sekunden: kein Text zum Kopieren, unlesbarer Text, nicht lesbare Seiten, Zwischenablage belegt. Dauert das Kopieren länger als 300 ms, steht dort die Zahl der Seiten und dass Esc abbricht.
+Hinweise erscheinen unten im Dokument und verschwinden nach fünf Sekunden: [Kopierverbot](#kopierverbot), kein Text zum Kopieren, unlesbarer Text, nicht lesbare Seiten, Zwischenablage belegt. Dauert das Kopieren länger als 300 ms, steht dort die Zahl der Seiten und dass Esc abbricht.
 
 ## Aufbau
 
@@ -159,7 +159,46 @@ Von den Zeilen des Korpus springen in fast allen Dateien unter 3 % nach oben, oh
 
 ## Kopierverbot
 
-PDFs können das Kopieren verbieten. Blatt beachtet das nicht. Im Korpus sind es vier Dateien: `qpdf-aes-256-owner`, `qpdf-rc4-128-owner`, `qpdf-rc4-40-owner` und `qpdf-rc4-128-user-password`; die letzte öffnet Blatt wegen des Passworts nicht. Andere Programme:
+Eine verschlüsselte PDF kann das Kopieren und das Drucken verbieten. Blatt beachtet beides, so entschieden am 29. Dezember 2026. Was beim Drucken gilt, steht in [drucken.md](drucken.md#bedienung).
+
+- **Gesperrt** ist jeder Weg, auf dem Text der Seiten kopiert wird: Strg+C, Kontextmenü und Menü, für eine Stelle wie für das ganze Dokument. Die Zwischenablage behält, was sie hat, und unten steht „The author of this document does not allow copying its text“.
+- **Erlaubt bleiben** Lesen, Suchen, die Trefferliste und das Auswählen.
+- **Die Adresse eines Links** lässt sich weiter kopieren („Copy link address“). Sie ist kein Text der Seite, sondern das Ziel des Links, und Blatt zeigt sie ohnehin an.
+- **Ausnahmen gibt es keine.** Wer die Datei mit dem Passwort des Eigentümers öffnet, dürfte alles, aber Blatt öffnet Dateien immer ohne Passwort. Das wird erst mit einer Passwortabfrage wichtig.
+
+Die Verbote sind einzelne Bits der Zahl `/P`. Manche Programme schreiben sie mit Vorzeichen, manche ohne; Blatt liest beides.
+
+| Bit | Wert | erlaubt | fehlt es in der Datei |
+| --- | --- | --- | --- |
+| 3 | 4 | Drucken | druckt Blatt nicht |
+| 5 | 16 | Kopieren | kopiert Blatt nicht |
+| 10 | 512 | Text für Vorlesehilfen | ändert sich nichts |
+| 12 | 2048 | Drucken in voller Qualität | ändert sich nichts, weil Blatt nur Bilder druckt |
+
+**Woher Blatt das weiß.** hayro braucht `/P` nur zum Entschlüsseln und gibt es nicht heraus. `TextDocument::permissions` liest deshalb den Trailer noch einmal, und zwar den, auf den das Ende der Datei zeigt, als Tabelle oder als Stream. Den nimmt auch hayro. Trailer älterer Fassungen zählen nicht, ebenso wenig Bytes, die nur wie eine Verschlüsselung aussehen, etwa in einer eingebetteten PDF. Nur wenn das Ende der Datei beschädigt ist, sucht Blatt rückwärts nach dem letzten `/Encrypt`, das zu einer Verschlüsselung führt.
+
+**Wann.** Erst beim Kopieren oder Drucken, auf deren Threads. Beim Start und beim Scrollen passiert davon nichts. Gemessen auf einem Core i9-12900KF, Release-Build:
+
+| | Zeit |
+| --- | --- |
+| Unbeschädigte Dateien des Korpus | höchstens 0,02 ms |
+| Größte Datei, `commons-napanee-express-1890`, 19 MB | 0,001 ms |
+| Dieselbe Datei mit beschädigtem Ende, also ganz durchsucht | 11,5 ms |
+
+Im Korpus verbieten vier Dateien etwas, jeweils Drucken und Kopieren zugleich: `qpdf-aes-256-owner`, `qpdf-rc4-128-owner`, `qpdf-rc4-40-owner` und `qpdf-rc4-128-user-password`; die letzte öffnet Blatt wegen des Passworts nicht. Von den übrigen vier verschlüsselten erlauben drei alles, und `pdfjs-encrypted-attachment` öffnet hayro nicht. Nachsehen und nachmessen:
+
+```powershell
+cargo run --release -p blatt-text --example permissions -- datei.pdf
+```
+
+**Geprüft:**
+
+- Tests: `/P` mit und ohne Vorzeichen, jedes Verbot einzeln, Wörterbuch im Trailer und als eigenes Objekt, Xref-Stream, mehrere Trailer, `/EncryptMetadata`, Zufallstreffer, beschädigte und unverschlüsselte Dateien; dass die Zwischenablage unberührt bleibt, auch wenn Blatt den Text schon gelesen hat; dass kein Druckdialog aufgeht; dass die Suche geht.
+- Im Fenster, über Fensternachrichten: zwei gesperrte Dateien des Korpus, je eine Datei mit nur einem der Verbote und eine freie, mit Tasten, Menü und Kontextmenü, dazu die Suche und die Adresse eines Links.
+
+**Grenze:** Steckt in einer beschädigten Datei unkomprimiert eine fremde PDF, die etwas verbietet, kann Blatt deren Verbot für das der Datei halten. In unbeschädigten Dateien geht das nicht.
+
+Andere Programme:
 
 - Beachten es: Acrobat und Chrome (nach allgemeiner Kenntnis, nicht nachgeprüft), [SumatraPDF](https://forum.sumatrapdfreader.org/t/bypass-pdf-copy-protection-document-restrictions/583) (kopiert dann nur ein Bild), [Okular](https://userbase.kde.org/Okular) (abschaltbar).
 - Beachten es nicht: [Firefox](https://bugzilla.mozilla.org/show_bug.cgi?id=1663843) (einschaltbar), [Evince](https://bugzilla.gnome.org/show_bug.cgi?id=382700).

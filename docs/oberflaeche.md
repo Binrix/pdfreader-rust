@@ -41,6 +41,8 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 
 Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md).
 
+Verbietet eine PDF das Kopieren oder das Drucken, tut Blatt es nicht und sagt, warum, siehe [textauswahl.md](textauswahl.md#kopierverbot).
+
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
 Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%\Blatt\settings.txt`, eine Zeile je Wert. Unlesbare Werte werden einzeln durch Vorgaben ersetzt.

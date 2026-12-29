@@ -14,7 +14,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-render-pdfium` | PDFium-Backend: ein Worker-Thread besitzt Bibliothek und Dokumente, Aufrufe laufen als Nachrichten. |
 | `blatt-render-hayro` | hayro-Backend (reines Rust): ein Worker-Thread pro Dokument, optional mehrere Raster-Threads pro Seite. |
 | `blatt-view` | Viewer-Kern ohne Oberfläche: Seitenlayout, Kachel-Cache mit Speicherbudget, Planer und Ersatzkacheln beim Zoom. |
-| `blatt-text` | Text mit Positionen, Suche, Gliederung, Seitenbeschriftungen und Links. |
+| `blatt-text` | Text mit Positionen, Suche, Gliederung, Seitenbeschriftungen, Links sowie Druck- und Kopierverbote. |
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |

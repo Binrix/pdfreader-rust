@@ -160,17 +160,24 @@ pub mod tests {
     use crate::document::{self, Inbox};
 
     /// Pages of 200 × 300 points that show these lines, 20 points apart from y = 100 on.
-    pub fn pdf(pages: &[impl AsRef<str>]) -> Arc<[u8]> {
-        blatt_testkit::pdf::document(pages.iter().map(|text| {
+    fn written(pages: &[impl AsRef<str>]) -> impl Iterator<Item = (&'static str, String)> {
+        pages.iter().map(|text| {
             let lines = text.as_ref().lines();
             let shown: String = lines.map(|line| format!("({line}) Tj T* ")).collect();
             let content = format!("BT /F 12 Tf 20 TL 20 200 Td {shown} ET");
             ("/MediaBox [0 0 200 300]", content)
-        }))
+        })
     }
 
     pub fn source(pages: &[impl AsRef<str>]) -> Arc<Source> {
-        Arc::new(Source::new(pdf(pages)))
+        let data = blatt_testkit::pdf::document(written(pages));
+        Arc::new(Source::new(data))
+    }
+
+    /// The same as [`source`] with these flags that tell what the document allows.
+    pub fn protected_source(permissions: i64, pages: &[impl AsRef<str>]) -> Arc<Source> {
+        let data = blatt_testkit::pdf::protected(permissions, written(pages));
+        Arc::new(Source::new(data))
     }
 
     /// The texts of a document that has been read completely.
