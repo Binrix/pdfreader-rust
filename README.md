@@ -95,3 +95,9 @@ Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](doc
 ## Lizenz
 
 MIT oder Apache-2.0, nach Wahl.
+
+Was von anderen im Programm steckt, zeigt Blatt unter „About Blatt“ → „Licenses“. Nach jeder Änderung an einer Abhängigkeit sind die Listen neu zu schreiben, siehe [docs/lizenzen.md](docs/lizenzen.md):
+
+```powershell
+cargo run -p licenses
+```
