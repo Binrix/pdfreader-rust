@@ -143,7 +143,9 @@ cargo run --release -p blatt-print --example to-pdf -- ein.pdf aus.pdf 1 20
 
 ## Pixeltest
 
-Alle drei Durchläufe zeigen das Richtige: 0 falsche von 38.917 Bildern. Auf diesem Rechner meldet der Test trotzdem einen Fehler, **auch mit dem Stand vor dem Drucken**: Er verlangt, dass das Ziel eines Links in mehr als 50 Bildern zu sehen ist, im ersten Durchlauf sind es nur 41 (vorher 39). Für die Zahlen hier galt vorübergehend eine Schwelle von 20. Der Test selbst ist unverändert.
+Alle drei Durchläufe zeigen das Richtige: 0 falsche von 40.447 Bildern.
+
+Beim Bau des Druckens meldete der Test auf diesem Rechner noch einen Fehler, auch mit dem Stand davor: Das Ziel eines Links war in zu wenigen Bildern zu sehen. Das lag am Ablauf des Tests und ist behoben, siehe [links.md](links.md#pixeltest).
 
 ## Geprüft
 
