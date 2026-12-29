@@ -1,6 +1,6 @@
 # Fahrplan
 
-Stand: 28. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
+Stand: 29. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
 
 Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte „wartet auf“ zeigt, was vorher fertig sein muss.
 
@@ -22,6 +22,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 13 | Zuletzt geöffnete Dateien | Liste in Startansicht und Menü; jedes Dokument öffnet an der alten Stelle, schon im ersten Bild. Von Anfang an eingeschaltet, abschaltbar in `settings.txt`. [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) |
 | 14 | Trefferliste | Dritter Reiter der Seitenleiste mit Text und Seite zu jedem Treffer. 120 Bilder/s auch bei 684.633 Treffern, Start und Suche unverändert. [trefferliste.md](trefferliste.md) |
 | 15 | Einzel- und Doppelseite | Zwei Seiten nebeneinander, auf Wunsch mit einzelner Titelseite, und Blättern statt Scrollen. Umgeblätterte Seiten sind in Textdokumenten nach höchstens 11 ms scharf, die bisherige Ansicht ist so schnell wie vorher. [seitenanordnung.md](seitenanordnung.md) |
+| 16 | Drucken | Strg+P mit dem Druckdialog von Windows, über die eigene Crate `blatt-print`. Jede Seite passend auf dem Papier, rund 0,35 bis 0,6 s je Seite bei 600 dpi, Fortschritt und Abbrechen im Fenster. Bisher nur nach PDF geprüft, nicht auf Papier; Linux und macOS fehlen. Start und Bildrate unverändert. [drucken.md](drucken.md) |
 
 ### Code-Bewertung
 
@@ -48,7 +49,12 @@ Zurückgestellt sind weitere Lints, das Zusammenlegen von `History` und Zustand 
 
 Ziel ist, dass das Lesen vollständig funktioniert und die Zielwerte erreicht.
 
-Alle bisher geplanten Schritte sind erledigt. Vom Kernumfang „Lesen“ aus dem [Konzept](konzept.html) fehlt noch das Drucken.
+Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [Konzept](konzept.html) ist unter Windows vollständig. Offen ist noch:
+
+- Ein Druck auf Papier: Ränder, beidseitig, Kopien, siehe [drucken.md](drucken.md#bekannte-lücken).
+- Linux und macOS: Beide sind nicht ausprobiert, und dort fehlt das Drucken.
+- Eine Entscheidung, ob Blatt Druck- und Kopierverbote in einer PDF beachtet. Heute tut es das nicht.
+- Die Liste der Lizenzen aller Abhängigkeiten, siehe [oberflaeche.md](oberflaeche.md#bekannte-lücken).
 
 ## Bearbeiten 0.2
 
