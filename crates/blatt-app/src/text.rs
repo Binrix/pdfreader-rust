@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use blatt_text::{SearchQuery, SearchText, TextDocument, TextMatch};
+use blatt_text::{Permissions, SearchQuery, SearchText, TextDocument, TextMatch};
 
 use crate::document::{Message, Outbox};
 use crate::labels::Labels;
@@ -53,6 +53,13 @@ impl Source {
     pub fn document(&self) -> Option<&TextDocument> {
         let open = || TextDocument::open(Arc::clone(&self.data)).ok();
         self.doc.get_or_init(open).as_ref()
+    }
+
+    /// Returns what the document allows, a broken one everything. Takes as long as
+    /// [`document`](Self::document), so this is nothing for the UI thread.
+    pub fn permissions(&self) -> Permissions {
+        self.document()
+            .map_or(Permissions::ALL, TextDocument::permissions)
     }
 }
 
@@ -301,6 +308,17 @@ mod tests {
         let (mut reader, inbox) = reader(pdf(&["one two", "nothing", "two two"]));
         let id = reader.search(query("TWO"), 1);
         assert_eq!(results(&inbox, id, 3), [(0, 1), (1, 0), (2, 2)]);
+    }
+
+    #[test]
+    fn a_document_that_forbids_everything_can_be_searched() {
+        let page = ("/MediaBox [0 0 200 300]", "BT /F 12 Tf (a word) Tj ET");
+        let data = blatt_testkit::pdf::protected(-4 - 4 - 16, [page]);
+        let permissions = Source::new(Arc::clone(&data)).permissions();
+        assert!(!permissions.print && !permissions.copy);
+        let (mut reader, inbox) = reader(data);
+        let id = reader.search(query("word"), 0);
+        assert_eq!(results(&inbox, id, 1), [(0, 1)]);
     }
 
     #[test]

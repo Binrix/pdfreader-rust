@@ -8,7 +8,7 @@ use slint::ComponentHandle;
 
 use super::App;
 use crate::document;
-use crate::printing::{self, News, Original, Sent};
+use crate::printing::{self, News, Original, PrintError, Sent};
 
 /// Most pages to name that could not be drawn.
 const NAMED_PAGES: usize = 10;
@@ -69,6 +69,8 @@ impl Status {
 impl App {
     /// Asks for printer and pages, and prints; one document at a time.
     ///
+    /// If the document forbids it, the user is told so instead.
+    ///
     /// The dialog begins with all pages, or with the one that is being read.
     pub(super) fn print(&mut self, begins_with_current: bool) {
         if let Some(printing) = &self.printing {
@@ -92,7 +94,8 @@ impl App {
                 begins_with_current,
             },
         };
-        match printing::start(ui.window(), original, self.outbox.clone()) {
+        let source = Arc::clone(&document.source);
+        match printing::start(ui.window(), source, original, self.outbox.clone()) {
             Ok(cancel) => {
                 self.printing = Some(Printing {
                     name,
@@ -138,19 +141,20 @@ impl App {
         }
     }
 
-    fn printed(&mut self, result: Result<Sent, Error>) {
+    fn printed(&mut self, result: Result<Sent, PrintError>) {
         let Some(printing) = self.printing.take() else {
             return;
         };
         self.show_printing();
         let name = &printing.name;
         match result {
-            Err(Error::Cancelled) => {
+            Err(PrintError::Failed(Error::Cancelled)) => {
                 // Closing the dialog, or that of the printer for a file, is an answer, not news.
                 if !matches!(printing.status, None | Some(Status::Starting)) {
                     self.notify("Printing was cancelled");
                 }
             }
+            Err(e @ PrintError::Forbidden) => self.notify(&e.to_string()),
             Err(e) => return self.show_error(&format!("Cannot print “{name}”"), &e.to_string()),
             Ok(sent) if !sent.failed.is_empty() => {
                 let title = format!("“{name}” is printed with gaps");
