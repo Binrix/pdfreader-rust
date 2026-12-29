@@ -9,6 +9,8 @@ pub const FULL_PAGE: &str = "q 595 0 0 842 0 0 cm /I Do Q";
 #[derive(Debug, Default)]
 pub struct PdfBuilder {
     objects: Vec<Vec<u8>>,
+    /// More entries of the trailer.
+    trailer: String,
 }
 
 impl PdfBuilder {
@@ -52,6 +54,11 @@ impl PdfBuilder {
         )
     }
 
+    /// Encrypts the file with this dictionary or a reference to it, see [`encryption`].
+    pub fn encrypt(&mut self, encryption: &str) {
+        self.trailer = format!("/Encrypt {encryption}");
+    }
+
     /// Writes the file. The object `tree` becomes the page tree and holds the objects
     /// `pages`; the catalog gets `extra` entries.
     pub fn finish(mut self, tree: u32, pages: &[u32], extra: &str) -> Arc<[u8]> {
@@ -75,8 +82,10 @@ impl PdfBuilder {
         for offset in offsets {
             pdf.extend(format!("{offset:010} 00000 n \n").bytes());
         }
-        let trailer =
-            format!("trailer\n<< /Size {size} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        let more = self.trailer;
+        let trailer = format!(
+            "trailer\n<< /Size {size} /Root {root} 0 R {more} >>\nstartxref\n{xref}\n%%EOF\n"
+        );
         pdf.extend(trailer.bytes());
         pdf.into()
     }
@@ -90,11 +99,45 @@ pub fn letter_page(tree: u32, font: u32, contents: u32, extra: &str) -> String {
     )
 }
 
+/// Describes an encryption for [`PdfBuilder::encrypt`] with `permissions` as its `/P`.
+///
+/// The file opens without a password. Its strings and streams stay as they are, which the
+/// standard allows, so that tests need no cipher.
+pub fn encryption(permissions: i64) -> String {
+    // The SHA-256 of an empty password with a salt of zeros, and then the salts.
+    let user = "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc";
+    let zeros = |bytes: usize| "00".repeat(bytes);
+    format!(
+        "<< /Filter /Standard /V 5 /R 5 /Length 256 /P {permissions} \
+         /O <{}> /U <{user}{}> /OE <{key}> /UE <{key}> /EncryptMetadata false >>",
+        zeros(48),
+        zeros(16),
+        key = zeros(32)
+    )
+}
+
 /// Writes a file of pages, each with its own entries and content; `/F` is Helvetica.
 pub fn document<E: AsRef<str>, C: AsRef<[u8]>>(
     pages: impl IntoIterator<Item = (E, C)>,
 ) -> Arc<[u8]> {
+    write_pages(PdfBuilder::default(), pages)
+}
+
+/// Writes a file like [`document`] does, but encrypted and with `permissions` as its `/P`.
+pub fn protected<E: AsRef<str>, C: AsRef<[u8]>>(
+    permissions: i64,
+    pages: impl IntoIterator<Item = (E, C)>,
+) -> Arc<[u8]> {
     let mut b = PdfBuilder::default();
+    let encryption = b.add(encryption(permissions));
+    b.encrypt(&format!("{encryption} 0 R"));
+    write_pages(b, pages)
+}
+
+fn write_pages<E: AsRef<str>, C: AsRef<[u8]>>(
+    mut b: PdfBuilder,
+    pages: impl IntoIterator<Item = (E, C)>,
+) -> Arc<[u8]> {
     let tree = b.reserve();
     let font = b.add_helvetica();
     let pages: Vec<u32> = pages
