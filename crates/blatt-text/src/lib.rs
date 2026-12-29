@@ -22,15 +22,18 @@
 //! highlight only needs to be multiplied by the zoom factor.
 
 mod context;
+mod crypto;
 mod document;
 mod extract;
 mod layout;
 mod nav;
+mod owner;
 mod permissions;
 mod search;
 mod search_text;
 mod select;
 
+pub use blatt_file::PdfFile;
 pub use context::MatchedText;
 pub use document::TextDocument;
 pub use layout::{Line, PageText, TextChar, TextRun, Word};

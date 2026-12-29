@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+blatt-file.workspace = true
 hayro-interpret.workspace = true
 
 [dev-dependencies]

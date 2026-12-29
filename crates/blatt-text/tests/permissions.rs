@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use blatt_testkit::locked;
 use blatt_testkit::pdf::{self, encryption};
-use blatt_text::{Permissions, TextDocument};
+use blatt_text::{PdfFile, Permissions, TextDocument};
 
 /// `/P` of a file that allows everything, as most programs write it.
 const ALL: i64 = -4;
@@ -14,7 +15,13 @@ const PAGE: (&str, &str) = ("/MediaBox [0 0 200 300]", "BT /F 12 Tf (text) Tj ET
 
 /// Returns whether printing and copying is allowed.
 fn read(data: Arc<[u8]>) -> (bool, bool) {
-    let doc = TextDocument::open(data).expect("hayro should open the file");
+    read_with("", data)
+}
+
+/// Returns whether printing and copying is allowed to somebody with this password.
+fn read_with(password: &str, data: impl Into<Arc<[u8]>>) -> (bool, bool) {
+    let file = PdfFile::new(data).with_password(password);
+    let doc = TextDocument::open(&file).expect("hayro should open the file");
     // Otherwise the encryption for tests would be a wrong one.
     assert!(!doc.page_text(0).unwrap().chars.is_empty());
     let Permissions { print, copy } = doc.permissions();
@@ -192,4 +199,53 @@ fn a_damaged_file_is_searched_for_its_encryption() {
     let mut file = damaged(unprotected());
     file.extend(hits.bytes());
     assert_eq!(read(file.into()), (true, true));
+}
+
+#[test]
+fn the_bans_hold_for_users_but_not_for_the_owner() {
+    for (name, data) in locked::FILES {
+        assert_eq!(read_with(locked::USER, data), (false, false), "{name}");
+        assert_eq!(read_with(locked::OWNER, data), (true, true), "{name}");
+        let stream = with_xref_stream(data.to_vec());
+        assert_eq!(
+            read_with(locked::USER, stream.clone()),
+            (false, false),
+            "{name}"
+        );
+        assert_eq!(read_with(locked::OWNER, stream), (true, true), "{name}");
+    }
+}
+
+#[test]
+fn a_password_that_is_also_the_one_of_the_owner_counts_as_that() {
+    for (name, data) in locked::SAME {
+        assert_eq!(read_with(locked::USER, data), (true, true), "{name}");
+    }
+}
+
+#[test]
+fn a_file_that_opens_without_a_password_keeps_its_bans() {
+    // hayro opens it with any password, because the empty one is right.
+    for password in ["", "something", locked::OWNER] {
+        assert_eq!(read_with(password, protected(NOTHING)), (false, false));
+    }
+}
+
+#[test]
+fn the_owner_of_a_damaged_file_is_known_only_for_certain() {
+    for (name, data) in locked::FILES {
+        let file = damaged(data.to_vec());
+        assert_eq!(
+            read_with(locked::USER, file.clone()),
+            (false, false),
+            "{name}"
+        );
+        // The older encryptions need the trailer to check a password.
+        let is_known = name.starts_with("AES, 256");
+        assert_eq!(
+            read_with(locked::OWNER, file),
+            (is_known, is_known),
+            "{name}"
+        );
+    }
 }

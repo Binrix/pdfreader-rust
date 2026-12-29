@@ -12,6 +12,7 @@ mod links;
 mod lists;
 mod matches;
 mod motion;
+mod password;
 #[cfg(windows)]
 mod print;
 mod recent;
@@ -33,6 +34,7 @@ use crate::copy::Copier;
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
 use crate::highlights::Highlights;
 use crate::open_dialog::{self, OpenDialog};
+use crate::openings::Openings;
 use crate::page_turns::PageTurns;
 #[cfg(feature = "bench")]
 use crate::pixels::Viewer;
@@ -52,8 +54,7 @@ pub struct App {
     ui: slint::Weak<MainWindow>,
     outbox: Outbox,
     inbox: Inbox,
-    /// Number of the latest opening; results of earlier ones are outdated.
-    latest: u64,
+    openings: Openings,
     document: Option<Opened>,
     /// Finished jobs of the open document.
     backlog: Backlog,
@@ -173,20 +174,25 @@ pub fn view(width: f64, height: f64, scale: f32) -> View {
 impl App {
     /// Starts opening a file; the current document stays until the new one is there.
     pub fn open(&mut self, path: PathBuf) {
-        self.latest += 1;
+        let number = self.openings.begin();
+        self.close_password_dialog();
         // It may be the same file again.
         self.note_spot();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_loading(document::display_name(&path).into());
         }
         self.show_error("", "");
-        let expected = ExpectedView {
+        let spots = self.recent.history().spots();
+        let outbox = self.outbox.clone();
+        document::open(path, number, self.expected_view(), spots, outbox);
+    }
+
+    fn expected_view(&self) -> ExpectedView {
+        ExpectedView {
             view: self.view,
             zoom: self.zoom,
             arrangement: self.settings.arrangement,
-        };
-        let spots = self.recent.history().spots();
-        document::open(path, self.latest, expected, spots, self.outbox.clone());
+        }
     }
 
     fn choose_file(&mut self) {
@@ -217,14 +223,15 @@ impl App {
         let count = messages.len();
         for message in messages {
             match message {
-                Message::Opened(document) if document.generation == self.latest => {
+                Message::Opened(document) if self.openings.is_latest(document.generation) => {
                     self.opened(*document);
                 }
                 Message::Failed {
                     generation,
                     path,
                     error,
-                } if generation == self.latest => {
+                } if self.openings.is_latest(generation) => {
+                    self.close_password_dialog();
                     if let Some(ui) = self.ui.upgrade() {
                         ui.set_loading("".into());
                         ui.set_starting(false);
@@ -234,6 +241,11 @@ impl App {
                     self.failed = Some(path);
                     self.show_whether_removable();
                 }
+                Message::Locked {
+                    generation,
+                    locked,
+                    is_wrong,
+                } if self.openings.is_latest(generation) => self.ask_for_password(locked, is_wrong),
                 Message::Recent(list) => self.show_recent(list),
                 Message::Rendered {
                     generation,
@@ -303,7 +315,7 @@ impl App {
                 Message::NotOpened { reason } => {
                     self.notify(&format!("The link could not be opened: {reason}"));
                 }
-                Message::Opened(_) | Message::Failed { .. } => {}
+                Message::Opened(_) | Message::Failed { .. } | Message::Locked { .. } => {}
             }
         }
         #[cfg(feature = "bench")]
@@ -363,6 +375,7 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         // The user can have read on while the new document was opening.
         self.note_spot();
+        self.close_password_dialog();
         ui.set_document_name(document::display_name(&document.path).into());
         ui.set_page_count(document.viewer.layout().pages().len() as i32);
         ui.set_has_document(true);

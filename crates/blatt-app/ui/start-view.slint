@@ -129,9 +129,10 @@ component RecentList inherits Rectangle {
     border-color: Theme.line;
     background: Theme.card;
 
-    // The keys work at once, without looking for the list first.
-    init => { scope.focus(); }
-    changed focus-calls => { scope.focus(); }
+    // The keys work at once, without looking for the list first. Behind a dialog they must not:
+    // the focus would jump to whatever comes next, which is somewhere in the dialog.
+    init => { if !Modal.open { scope.focus(); } }
+    changed focus-calls => { if !Modal.open { scope.focus(); } }
 
     scope := FocusScope {
         enabled: !Modal.open;

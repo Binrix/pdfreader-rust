@@ -1,7 +1,7 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
 import { DocumentView, Area, MarkSet, PointedAt } from "document-view.slint";
-import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog } from "panels.slint";
+import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog, PasswordDialog } from "panels.slint";
 import { StartView, RecentFile } from "start-view.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, MatchRow, OutlineRow, ThumbCell } from "sidebar.slint";
@@ -53,6 +53,15 @@ export component MainWindow inherits Window {
     in property <bool> print-can-cancel;
     // Whether Blatt closes when that is done.
     in property <bool> print-quits;
+    in-out property <bool> shows-about <=> Modal.about;
+    // Whether a file waits for its password, and its name.
+    in-out property <bool> asks-password <=> Modal.password;
+    in property <string> password-file;
+    // Counts the files asked for, each of which begins with an empty field.
+    in property <int> password-question;
+    // How many passwords for this file were wrong.
+    in property <int> wrong-passwords;
+    in property <bool> trying-password;
     // Where the link under the mouse leads; empty if there is nothing to tell.
     in property <string> link-target <=> link-target.text;
     // Shows it on the right, because the mouse is where it would be otherwise.
@@ -128,6 +137,8 @@ export component MainWindow inherits Window {
     callback quit;
     callback show-licenses;
     callback cancel-printing;
+    callback try-password(password: string);
+    callback cancel-password;
     callback dismiss-error;
     callback remove-failed;
     callback open-recent(index: int);
@@ -166,6 +177,8 @@ export component MainWindow inherits Window {
     property <int> focus-calls;
     // Gives the keyboard to the document, or to the recent files while there is none.
     function focus-content() {
+        // A dialog keeps it until it closes, and then this is called again.
+        if Modal.open { return; }
         view.focus();
         // The list still exists for a moment after a document has opened.
         if !root.has-document { root.focus-calls += 1; }
@@ -214,8 +227,9 @@ export component MainWindow inherits Window {
 
     // Whatever had the focus before can be gone.
     property <bool> has-recent: root.recent-files.length > 0;
-    changed has-recent => { if !root.has-recent && !root.has-document { view.focus(); } }
+    changed has-recent => { if !root.has-recent && !root.has-document { root.focus-content(); } }
     changed has-document => { root.focus-content(); }
+    changed asks-password => { if !root.asks-password { root.focus-content(); } }
     changed view-width => { root.view-changed(); }
     changed view-height => { root.view-changed(); }
     changed device-scale => { root.view-changed(); }
@@ -256,7 +270,7 @@ export component MainWindow inherits Window {
                 run(action) => { root.run(action); }
                 open-recent(index) => { root.open-recent(index); }
                 clear-recent => { root.clear-recent(); }
-                about => { Modal.open = true; }
+                about => { root.shows-about = true; }
                 quit => { root.quit(); }
                 go-to(text) => { root.go-to(text); }
                 leave-page-field => { root.focus-content(); }
@@ -343,13 +357,21 @@ export component MainWindow inherits Window {
         }
     }
 
-    if Modal.open: AboutDialog {
+    if root.shows-about: AboutDialog {
         version: root.version;
         licenses: root.licenses;
         show-licenses => { root.show-licenses(); }
         close => {
-            Modal.open = false;
+            root.shows-about = false;
             root.focus-content();
         }
+    }
+    if root.asks-password: PasswordDialog {
+        file: root.password-file;
+        question: root.password-question;
+        wrong-tries: root.wrong-passwords;
+        trying: root.trying-password;
+        try(password) => { root.try-password(password); }
+        cancel => { root.cancel-password(); }
     }
 }

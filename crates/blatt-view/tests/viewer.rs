@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
+use blatt_render::{CancelToken, PdfFile, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
     Arrangement, COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan,
     Point, Rect, Viewer,
@@ -46,7 +46,7 @@ impl Renderer for Fake {
     type Doc = Vec<Size>;
     type Error = FakeError;
 
-    fn open(&self, _data: Arc<[u8]>) -> Result<Vec<Size>, FakeError> {
+    fn open(&self, _file: &PdfFile) -> Result<Vec<Size>, FakeError> {
         Err(FakeError)
     }
 

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blatt_text::{OutlineItem, PageText, SearchQuery, TextDocument};
+use blatt_text::{OutlineItem, PageText, PdfFile, SearchQuery, TextDocument};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,7 +46,7 @@ fn bench(path: &str, query: &SearchQuery, threads: usize) -> Result<String, Box<
     let data: Arc<[u8]> = std::fs::read(path)?.into();
 
     let t = Instant::now();
-    let doc = TextDocument::open(data)?;
+    let doc = TextDocument::open(&PdfFile::new(data))?;
     let open = t.elapsed();
     let n = doc.page_count();
 

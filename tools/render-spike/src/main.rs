@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use blatt_render::{
-    CancelToken, DEFAULT_TILE_EDGE, Priority, Renderer, Tile, TileGrid, TileRequest,
+    CancelToken, DEFAULT_TILE_EDGE, PdfFile, Priority, Renderer, Tile, TileGrid, TileRequest,
 };
 use blatt_render_hayro::HayroRenderer;
 use blatt_render_pdfium::PdfiumRenderer;
@@ -388,7 +388,7 @@ fn measure<R: Renderer>(r: &R, path: &Path, o: &Options) -> Result<Row> {
         .map(|_| ms(t));
 
     let t = Instant::now();
-    let doc = r.open(Arc::clone(&bytes))?;
+    let doc = r.open(&PdfFile::new(Arc::clone(&bytes)))?;
     let open = ms(t);
     let pages = r.page_count(&doc);
     if pages == 0 {

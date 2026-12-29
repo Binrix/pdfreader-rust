@@ -568,6 +568,12 @@ fn decode_uri(bytes: &[u8]) -> String {
     uri
 }
 
+/// Encodes a text in PDFDocEncoding, or returns `None` if that lacks one of the characters.
+pub(crate) fn encode_pdf_doc(text: &str) -> Option<Vec<u8>> {
+    let encode = |c| (0..=u8::MAX).find(|&b| pdf_doc_char(b) == c);
+    text.chars().map(encode).collect()
+}
+
 fn pdf_doc_char(b: u8) -> char {
     const LOW: [char; 8] = [
         '\u{02D8}', '\u{02C7}', '\u{02C6}', '\u{02D9}', '\u{02DD}', '\u{02DB}', '\u{02DA}',
@@ -597,6 +603,18 @@ mod tests {
         assert_eq!(decode_text(&[0xFE, 0xFF, 0x00, 0xDC, 0x00, 0x62]), "Üb");
         assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF, 0xC3, 0xA4]), "ä");
         assert_eq!(decode_text(&[0x84, 0xA0, 0xE4]), "—€ä");
+    }
+
+    #[test]
+    fn encodes_what_it_decodes() {
+        assert_eq!(encode_pdf_doc("aü€—").unwrap(), [b'a', 0xFC, 0xA0, 0x84]);
+        assert_eq!(encode_pdf_doc("Ω"), None);
+        // Not the control character, which looks like the bullet in this encoding.
+        assert_eq!(encode_pdf_doc("\u{80}"), None);
+        for b in 0..=u8::MAX {
+            let decoded = decode_text(&[b]);
+            assert_eq!(encode_pdf_doc(&decoded).unwrap(), [b], "{b:#x}");
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
-use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
+use blatt_render::{CancelToken, PdfFile, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::page::Page;
@@ -55,7 +55,7 @@ const RENEW_AT_LATEST: u32 = 4 * RENEW_AFTER;
 pub enum Error {
     /// hayro could not parse the document.
     Load(String),
-    /// The document cannot be opened without a password.
+    /// The document needs a password, or another one than it has got.
     PasswordRequired,
     /// The document's encryption is damaged or of an unknown kind.
     UnsupportedEncryption,
@@ -75,7 +75,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(msg) => write!(f, "cannot load PDF: {msg}"),
-            Self::PasswordRequired => f.write_str("document is protected by a password"),
+            Self::PasswordRequired => f.write_str("document needs another password"),
             Self::UnsupportedEncryption => f.write_str("document uses unsupported encryption"),
             Self::PageOutOfRange { page, count } => {
                 write!(f, "page {page} out of range, document has {count} pages")
@@ -266,9 +266,10 @@ impl Renderer for HayroRenderer {
     type Doc = HayroDoc;
     type Error = Error;
 
-    fn open(&self, data: Arc<[u8]>) -> Result<HayroDoc, Error> {
+    fn open(&self, file: &PdfFile) -> Result<HayroDoc, Error> {
         // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
-        let pdf = panic::catch_unwind(|| Pdf::new(Arc::new(data)))
+        let data = Arc::new(Arc::clone(file.data()));
+        let pdf = panic::catch_unwind(|| Pdf::new_with_password(data, file.password()))
             .map_err(|_| Error::Load("hayro panicked".into()))??;
         HayroDoc::new(Arc::new(pdf), *self, Arc::default())
     }
@@ -495,6 +496,7 @@ mod tests {
 
     use super::*;
     use blatt_testkit::backend::{self, BLACK_CORNER, a4_with_black_corner, pixel, request};
+    use blatt_testkit::locked;
     use blatt_testkit::pdf::{FULL_PAGE, a4, a4_with_image, one_page};
 
     #[test]
@@ -518,7 +520,7 @@ mod tests {
     /// Only the tiles can come from a recording, because one alone needs none.
     fn assert_tiles_match_whole_page(data: Arc<[u8]>, scale: f32, recordings: usize) {
         let r = HayroRenderer::new();
-        let doc = r.open(data).unwrap();
+        let doc = r.open(&PdfFile::new(data)).unwrap();
         let page = backend::render(&r, &doc, &backend::whole_page(scale));
         assert_eq!(doc.recordings.count(), 0);
         backend::check_tiles_match(&r, &doc, &page);
@@ -574,7 +576,9 @@ mod tests {
             "/MediaBox [0 0 33.3 7.7]",
         ];
         for page in pages {
-            let doc = r.open(one_page(page, backend::BLACK_PAGE)).unwrap();
+            let doc = r
+                .open(&PdfFile::new(one_page(page, backend::BLACK_PAGE)))
+                .unwrap();
             let width = r.page_size(&doc, 0).unwrap().width;
             let zooms = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
             let displays = [1.0, 1.25, 1.5, 2.0];
@@ -588,7 +592,9 @@ mod tests {
     fn recorded_black_pages_are_black_up_to_every_edge() {
         let r = HayroRenderer::new();
         for extra in ["", "/Rotate 90", "/CropBox [31.37 17.61 512.913 823.457]"] {
-            let doc = r.open(with_photo(extra, backend::BLACK_PAGE)).unwrap();
+            let doc = r
+                .open(&PdfFile::new(with_photo(extra, backend::BLACK_PAGE)))
+                .unwrap();
             let size = r.page_size(&doc, 0).unwrap();
             for scale in [1.0, 1.13, 1.25, 1.6666667, 1.8833334] {
                 let grid = TileGrid::new(size, scale);
@@ -612,7 +618,7 @@ mod tests {
     fn recordings_follow_the_zoom() {
         let r = HayroRenderer::new();
         let data = with_photo("", BLACK_CORNER);
-        let doc = r.open(Arc::clone(&data)).unwrap();
+        let doc = r.open(&PdfFile::new(Arc::clone(&data))).unwrap();
         let tile = |doc: &HayroDoc, scale, col| {
             let req = TileRequest {
                 scale,
@@ -623,7 +629,7 @@ mod tests {
         };
         for scale in [1.0, 1.5, 1.0, 1.25] {
             // Never seen this page at another zoom.
-            let fresh = r.open(Arc::clone(&data)).unwrap();
+            let fresh = r.open(&PdfFile::new(Arc::clone(&data))).unwrap();
             for col in [1, 0, 2] {
                 assert!(tile(&doc, scale, col) == tile(&fresh, scale, col));
             }
@@ -634,9 +640,9 @@ mod tests {
     #[test]
     fn shared_documents_draw_a_recording_once() {
         let r = HayroRenderer::new();
-        let first = r.open(with_photo("", BLACK_CORNER)).unwrap();
+        let first = r.open(&PdfFile::new(with_photo("", BLACK_CORNER))).unwrap();
         let second = first.share().unwrap();
-        let apart = r.open(with_photo("", BLACK_CORNER)).unwrap();
+        let apart = r.open(&PdfFile::new(with_photo("", BLACK_CORNER))).unwrap();
         let render = |doc: &HayroDoc, col| {
             let tile = r.render_tile(doc, &request(col, 1), &CancelToken::new());
             tile.unwrap().unwrap().rgba
@@ -667,7 +673,7 @@ mod tests {
     #[test]
     fn cancelled_tiles_do_not_start_or_wait_for_recordings() {
         let r = HayroRenderer::new();
-        let doc = r.open(with_photo("", "")).unwrap();
+        let doc = r.open(&PdfFile::new(with_photo("", ""))).unwrap();
         let cancel = CancelToken::new();
         cancel.cancel();
         let tile = |cancel: &CancelToken| r.render_tile(&doc, &request(0, 0), cancel).unwrap();
@@ -695,7 +701,7 @@ mod tests {
     #[test]
     fn unused_recordings_are_freed() {
         let r = HayroRenderer::new();
-        let doc = r.open(with_photo("", "")).unwrap();
+        let doc = r.open(&PdfFile::new(with_photo("", ""))).unwrap();
         let start = Instant::now();
         let tile = r.render_tile(&doc, &request(0, 0), &CancelToken::new());
         assert!(tile.unwrap().is_some());
@@ -711,7 +717,7 @@ mod tests {
     fn rotation_and_crop_box_apply() {
         let r = HayroRenderer::new();
         let tile = |extra: &str| {
-            let doc = r.open(a4(extra, BLACK_CORNER)).unwrap();
+            let doc = r.open(&PdfFile::new(a4(extra, BLACK_CORNER))).unwrap();
             let size = r.page_size(&doc, 0).unwrap();
             let whole = TileRequest {
                 edge: 1024,
@@ -747,7 +753,7 @@ mod tests {
     fn a_new_worker_draws_the_same_pixels() {
         let r = HayroRenderer::new();
         let text = "BT /F 14 Tf 50 700 Td (All the same) Tj ET 0.8 0.2 0.1 rg 9 9 400 300 re f";
-        let doc = r.open(a4("", text)).unwrap();
+        let doc = r.open(&PdfFile::new(a4("", text))).unwrap();
         let tile = |(col, row), priority| {
             let req = TileRequest {
                 priority,
@@ -793,8 +799,16 @@ mod tests {
             ..request(0, 0)
         };
         let cancel = CancelToken::new();
-        let a = single.render_tile(&single.open(a4_with_black_corner()).unwrap(), &req, &cancel);
-        let b = multi.render_tile(&multi.open(a4_with_black_corner()).unwrap(), &req, &cancel);
+        let a = single.render_tile(
+            &single.open(&PdfFile::new(a4_with_black_corner())).unwrap(),
+            &req,
+            &cancel,
+        );
+        let b = multi.render_tile(
+            &multi.open(&PdfFile::new(a4_with_black_corner())).unwrap(),
+            &req,
+            &cancel,
+        );
         assert_eq!(a.unwrap().unwrap().rgba, b.unwrap().unwrap().rgba);
     }
 
@@ -815,7 +829,7 @@ mod tests {
     #[test]
     fn priorities_render_the_same_pixels() {
         let r = HayroRenderer::with_raster_threads_by_priority(4, 0);
-        let doc = r.open(a4_with_black_corner()).unwrap();
+        let doc = r.open(&PdfFile::new(a4_with_black_corner())).unwrap();
         let cancel = CancelToken::new();
         let visible = TileRequest {
             edge: 1024,
@@ -841,7 +855,7 @@ mod tests {
             .map(|i| format!("{} 0 m {} 842 l S\n", i % 595, i * 7 % 595))
             .collect();
         let r = HayroRenderer::new();
-        let doc = r.open(a4("", &lines)).unwrap();
+        let doc = r.open(&PdfFile::new(a4("", &lines))).unwrap();
         let req = request(0, 0);
         let start = Instant::now();
         assert!(
@@ -871,9 +885,35 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         let err = HayroRenderer::new()
-            .open(Arc::from(&b"not a pdf"[..]))
+            .open(&PdfFile::new(*b"not a pdf"))
             .unwrap_err();
         assert!(matches!(err, Error::Load(_)));
+    }
+
+    #[test]
+    fn a_locked_document_opens_with_either_password() {
+        let r = HayroRenderer::new();
+        for (name, data) in locked::FILES {
+            let file = PdfFile::new(data);
+            for password in [locked::USER, locked::OWNER] {
+                let doc = r.open(&file.with_password(password)).unwrap();
+                assert_eq!(r.page_count(&doc), 2, "{name}");
+                // A black box on white.
+                let page = backend::render(&r, &doc, &backend::whole_page(1.0));
+                assert_eq!(backend::pixel(&page, 100, 35), [0, 0, 0, 255], "{name}");
+                assert_eq!(backend::pixel(&page, 100, 250), [255; 4], "{name}");
+            }
+            for wrong in ["", "schlüssel", "Schlüssel ", "Schluessel", "Ω"] {
+                let error = r.open(&file.with_password(wrong)).unwrap_err();
+                assert_eq!(error, Error::PasswordRequired, "{name} with {wrong:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_superfluous_password_does_no_harm() {
+        let file = PdfFile::new(a4_with_black_corner()).with_password("anything");
+        assert!(HayroRenderer::new().open(&file).is_ok());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use blatt_render::{CancelToken, Renderer, Size, Tile, TileGrid, TileRequest};
+use blatt_render::{CancelToken, PdfFile, Renderer, Size, Tile, TileGrid, TileRequest};
 use pdfium_render::prelude::*;
 
 /// Error returned by [`PdfiumRenderer`].
@@ -27,6 +27,8 @@ pub enum Error {
     Library(String),
     /// PDFium rejected the document or failed to render.
     Pdfium(String),
+    /// The document needs a password, or another one than it has got.
+    PasswordRequired,
     /// The page index is past the last page.
     PageOutOfRange { page: u32, count: u32 },
     /// The tile lies outside the page at the requested scale.
@@ -40,6 +42,7 @@ impl fmt::Display for Error {
         match self {
             Self::Library(msg) => write!(f, "cannot load PDFium: {msg}"),
             Self::Pdfium(msg) => write!(f, "PDFium error: {msg}"),
+            Self::PasswordRequired => f.write_str("document needs another password"),
             Self::PageOutOfRange { page, count } => {
                 write!(f, "page {page} out of range, document has {count} pages")
             }
@@ -53,7 +56,12 @@ impl std::error::Error for Error {}
 
 impl From<PdfiumError> for Error {
     fn from(e: PdfiumError) -> Self {
-        Self::Pdfium(format!("{e:?}"))
+        match e {
+            PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+                Self::PasswordRequired
+            }
+            _ => Self::Pdfium(format!("{e:?}")),
+        }
     }
 }
 
@@ -76,7 +84,7 @@ impl Drop for PdfiumDoc {
 enum Job {
     Open {
         id: u64,
-        data: Arc<[u8]>,
+        file: PdfFile,
         reply: Sender<Result<u32, Error>>,
     },
     PageSize {
@@ -143,9 +151,10 @@ impl Renderer for PdfiumRenderer {
     type Doc = PdfiumDoc;
     type Error = Error;
 
-    fn open(&self, data: Arc<[u8]>) -> Result<PdfiumDoc, Error> {
+    fn open(&self, file: &PdfFile) -> Result<PdfiumDoc, Error> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let page_count = self.call(|reply| Job::Open { id, data, reply })?;
+        let file = file.clone();
+        let page_count = self.call(|reply| Job::Open { id, file, reply })?;
         Ok(PdfiumDoc {
             id,
             page_count,
@@ -203,10 +212,12 @@ fn worker(library: &Path, jobs: Receiver<Job>, ready: Sender<Result<(), Error>>)
 
     for job in jobs {
         match job {
-            Job::Open { id, data, reply } => {
+            Job::Open { id, file, reply } => {
+                let password = Some(file.password()).filter(|password| !password.is_empty());
                 // A cursor over the shared bytes lets PDFium read blocks on demand without copying the file.
+                let data = Cursor::new(Arc::clone(file.data()));
                 let result = pdfium
-                    .load_pdf_from_reader(Cursor::new(data), None)
+                    .load_pdf_from_reader(data, password)
                     .map_err(Error::from)
                     .map(|doc| {
                         let count = page_count(&doc);
@@ -353,7 +364,7 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blatt_testkit::{backend, pdf::one_page};
+    use blatt_testkit::{backend, locked, pdf::one_page};
     use std::sync::OnceLock;
 
     const NEEDS_PDFIUM: &str =
@@ -385,7 +396,9 @@ mod tests {
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn whole_page_matches_small_tiles() {
         let r = renderer();
-        let doc = r.open(backend::a4_with_black_corner()).unwrap();
+        let doc = r
+            .open(&PdfFile::new(backend::a4_with_black_corner()))
+            .unwrap();
         let page = backend::render(r, &doc, &backend::whole_page(1.0));
         backend::check_tiles_match(r, &doc, &page);
     }
@@ -395,7 +408,7 @@ mod tests {
     fn black_pages_are_black_up_to_every_edge() {
         let r = renderer();
         let data = one_page("/MediaBox [0 0 595.276 841.89]", backend::BLACK_PAGE);
-        let doc = r.open(data).unwrap();
+        let doc = r.open(&PdfFile::new(data)).unwrap();
         backend::check_black_edges(r, &doc, (10..60).map(|i| i as f32 * 0.043));
     }
 
@@ -407,8 +420,24 @@ mod tests {
 
     #[test]
     #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
+    fn a_locked_document_opens_with_either_password() {
+        for (name, data) in locked::FILES {
+            let file = PdfFile::new(data);
+            for password in [locked::USER, locked::OWNER] {
+                let doc = renderer().open(&file.with_password(password)).unwrap();
+                assert_eq!(renderer().page_count(&doc), 2, "{name}");
+            }
+            for wrong in ["", "Schluessel"] {
+                let error = renderer().open(&file.with_password(wrong)).unwrap_err();
+                assert_eq!(error, Error::PasswordRequired, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs PDFium: run tools/fetch-pdfium.ps1, then cargo test -- --ignored"]
     fn rejects_garbage() {
-        let err = renderer().open(Arc::from(&b"not a pdf"[..])).unwrap_err();
+        let err = renderer().open(&PdfFile::new(*b"not a pdf")).unwrap_err();
         assert!(matches!(err, Error::Pdfium(_)));
     }
 }

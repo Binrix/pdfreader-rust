@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use blatt_testkit::pdf::{self, PdfBuilder, letter_page};
-use blatt_text::{Destination, Fit, Link, Point, Rect, Target, TextDocument};
+use blatt_text::{Destination, Fit, Link, PdfFile, Point, Rect, Target, TextDocument};
 
 /// Four empty pages with an outline, named destinations, page labels and links.
 fn sample() -> Arc<[u8]> {
@@ -98,7 +98,7 @@ fn dest(page: usize, at: Option<(f32, f32)>, fit: Fit) -> Option<Target> {
 
 #[test]
 fn reads_the_outline_with_all_kinds_of_targets() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     let outline = doc.outline();
     let titles: Vec<&str> = outline.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, ["Kapitel 1", "Web", "Kaputt", "Übersicht"]);
@@ -138,7 +138,7 @@ fn reads_the_outline_with_all_kinds_of_targets() {
 
 #[test]
 fn resolves_named_destinations_from_both_sources() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     assert_eq!(doc.named_destination("sec11").unwrap().page, 1);
     assert_eq!(doc.named_destination("old").unwrap().page, 2);
     assert_eq!(doc.named_destination("missing"), None);
@@ -146,13 +146,13 @@ fn resolves_named_destinations_from_both_sources() {
 
 #[test]
 fn computes_page_labels() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     assert_eq!(doc.page_labels().unwrap(), ["i", "ii", "A-5", "A-6"]);
 }
 
 #[test]
 fn reads_link_annotations() {
-    let doc = TextDocument::open(sample()).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(sample())).unwrap();
     let links = doc.links(0).unwrap();
     assert_eq!(links.len(), 2);
     assert_eq!(links[0].areas, [rect(72.0, 172.0, 200.0, 192.0)]);
@@ -175,7 +175,10 @@ fn links(entries: &str, annots: &[&str]) -> Vec<Link> {
     let first = format!("{entries} /Annots [{annots}]");
     let pages = [first.as_str(), "/MediaBox [0 0 9 9]", "/MediaBox [0 0 9 9]"];
     let data = pdf::document(pages.map(|entries| (entries, "")));
-    TextDocument::open(data).unwrap().links(0).unwrap()
+    TextDocument::open(&PdfFile::new(data))
+        .unwrap()
+        .links(0)
+        .unwrap()
 }
 
 /// The clickable areas on a page with these entries, one link after the other.
@@ -301,7 +304,7 @@ fn documents_without_navigation_give_empty_results() {
     let font = b.add_helvetica();
     let empty = b.add_stream("");
     let p = b.add(letter_page(pages, font, empty, ""));
-    let doc = TextDocument::open(b.finish(pages, &[p], "")).unwrap();
+    let doc = TextDocument::open(&PdfFile::new(b.finish(pages, &[p], ""))).unwrap();
     assert!(doc.outline().is_empty());
     assert_eq!(doc.page_labels(), None);
     assert!(doc.links(0).unwrap().is_empty());

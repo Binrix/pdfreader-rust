@@ -22,5 +22,8 @@ export global Theme {
 
 // Turns off everything behind a dialog, for the mouse as well as for Tab.
 export global Modal {
-    in-out property <bool> open: false;
+    // Which dialog is open, at most one of them.
+    in-out property <bool> about: false;
+    in-out property <bool> password: false;
+    out property <bool> open: root.about || root.password;
 }

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use blatt_render::{
-    CancelToken, DEFAULT_TILE_EDGE, Priority, Renderer, Size, Tile, TileGrid, TileRequest,
+    CancelToken, DEFAULT_TILE_EDGE, PdfFile, Priority, Renderer, Size, Tile, TileGrid, TileRequest,
 };
 
 use crate::pdf;
@@ -58,7 +58,9 @@ pub fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 4] {
 
 /// Checks the number and size of pages; `no_page_1` is the error for one page too many.
 pub fn check_page_size<R: Renderer<Error: PartialEq>>(renderer: &R, no_page_1: &R::Error) {
-    let doc = renderer.open(a4_with_black_corner()).unwrap();
+    let doc = renderer
+        .open(&PdfFile::new(a4_with_black_corner()))
+        .unwrap();
     assert_eq!(renderer.page_count(&doc), 1);
     let a4 = Size {
         width: 595.0,
@@ -70,7 +72,9 @@ pub fn check_page_size<R: Renderer<Error: PartialEq>>(renderer: &R, no_page_1: &
 
 /// Checks that each tile shows its own part of the page and ends where the page does.
 pub fn check_tile_places<R: Renderer>(renderer: &R) {
-    let doc = renderer.open(a4_with_black_corner()).unwrap();
+    let doc = renderer
+        .open(&PdfFile::new(a4_with_black_corner()))
+        .unwrap();
     let tile = |col, row| render(renderer, &doc, &request(col, row));
 
     let top_left = tile(0, 0);
@@ -137,7 +141,9 @@ pub fn check_black_edges<R: Renderer>(
 /// Checks that cancelled tiles are left out and that `no_tile` is the error for one
 /// beyond the page.
 pub fn check_refused_tiles<R: Renderer<Error: PartialEq>>(renderer: &R, no_tile: &R::Error) {
-    let doc = renderer.open(a4_with_black_corner()).unwrap();
+    let doc = renderer
+        .open(&PdfFile::new(a4_with_black_corner()))
+        .unwrap();
     let cancel = CancelToken::new();
     cancel.cancel();
     let cancelled = renderer.render_tile(&doc, &request(0, 0), &cancel);

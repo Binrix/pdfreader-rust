@@ -7,14 +7,14 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use blatt_text::{OutlineItem, TextDocument};
+use blatt_text::{OutlineItem, PdfFile, TextDocument};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let path = args.next().ok_or("usage: text-dump FILE.pdf [PAGE]")?;
     let page: usize = args.next().map_or(Ok(0), |p| p.parse())?;
     let data: Arc<[u8]> = std::fs::read(path)?.into();
-    let doc = TextDocument::open(data)?;
+    let doc = TextDocument::open(&PdfFile::new(data))?;
 
     let text = doc.page_text(page)?;
     println!("--- page {page}: {} lines ---", text.lines.len());
