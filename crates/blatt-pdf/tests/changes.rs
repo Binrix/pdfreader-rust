@@ -8,7 +8,7 @@ use blatt_render_hayro::HayroRenderer;
 use blatt_testkit::backend::{BLACK_CORNER, a4_with_black_corner, pixel, render, whole_page};
 use blatt_testkit::{locked, pdf};
 use hayro_syntax::Pdf;
-use hayro_syntax::object::{Array, Dict, MaybeRef, Object};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
 
 const WHITE: [u8; 4] = [255; 4];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -26,6 +26,26 @@ fn file(objects: &[(u32, u16, &str)], trailer: &str) -> Vec<u8> {
     let position = out.len();
     let end = format!("trailer\n<< {trailer} >>\nstartxref\n{position}\n%%EOF\n");
     [out, table.into_bytes(), end.into_bytes()].concat()
+}
+
+/// Writes a file of objects that are numbered from 1 on, and a stream that lists them.
+fn file_with_stream(objects: &[String], trailer: &str) -> Vec<u8> {
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut entries = vec![0; 3];
+    let entry = |position: usize| [1, (position >> 8) as u8, position as u8];
+    for (i, body) in objects.iter().enumerate() {
+        entries.extend(entry(out.len()));
+        out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+    }
+    let position = out.len();
+    entries.extend(entry(position));
+    let number = objects.len() + 1;
+    let (size, len) = (number + 1, entries.len());
+    let dict = format!("<< /Type /XRef /W [1 2 0] /Size {size} /Length {len} {trailer} >>");
+    out.extend(format!("{number} 0 obj\n{dict}\nstream\n").bytes());
+    out.extend(entries);
+    out.extend(format!("\nendstream\nendobj\nstartxref\n{position}\n%%EOF\n").bytes());
+    out
 }
 
 fn stream(content: &str) -> String {
@@ -418,6 +438,58 @@ fn new_objects_never_take_the_number_of_old_ones() {
         let tile = draw(&file, 0);
         assert_eq!(pixel(&tile, 10, 90), BLACK, "the content is still there");
         assert_ne!(pixel(&tile, 70, 15), WHITE, "and the highlight is as well");
+    }
+}
+
+#[test]
+fn new_objects_never_stand_in_for_missing_ones() {
+    // A file may refer to objects that it does not have. They count as `null` and have to stay
+    // missing. The next numbers would be 7 and 8.
+    let missing = [7, 8, 10];
+    let refers = "[7 0 R 8 0 R 10 0 R]";
+    let nothing = String::new;
+    for (page, content, trailer) in [
+        (format!("/Annots {refers}"), nothing(), nothing()),
+        (nothing(), format!("/A << /B {refers} >>"), nothing()),
+        (nothing(), nothing(), format!("/A {refers}")),
+    ] {
+        let kid = "/Type /Page /Parent 2 0 R /MediaBox [0 0 100 100]";
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            format!("<< {kid} /Contents 5 0 R >>"),
+            format!("<< {kid} {page} >>"),
+            format!("<< /Length 0 {content} >>\nstream\n\nendstream"),
+        ];
+        let trailer = format!("/Root 1 0 R {trailer}");
+        // The stream is an object as well and becomes number 6.
+        let with_stream = file_with_stream(&objects, &trailer);
+        objects.push("null".into());
+        let objects: Vec<_> = (1..).zip(&objects).map(|(i, o)| (i, 0, &o[..])).collect();
+        let with_table = file(&objects, &format!("/Size 7 {trailer}"));
+
+        for source in [with_table, with_stream] {
+            let mut changes = Changes::none(2);
+            changes.pages[0] = highlighted(&[[60.0, 10.0, 90.0, 20.0]]).pages.remove(0);
+            let marked = both(source.clone(), &changes);
+            for file in &marked {
+                assert_ne!(pixel(&draw(file, 0), 70, 15), WHITE, "{page}{content}");
+                assert_eq!(pixel(&draw(file, 1), 70, 15), WHITE, "{page}{content}");
+            }
+            // Adds nothing but cross-references, which are an object of their own in a stream.
+            let mut changes = Changes::none(2);
+            changes.pages[0].quarter_turns = 1;
+            let [turned, _] = both(source, &changes);
+
+            for file in [&marked[0], &turned] {
+                let pdf = parse(file);
+                for number in missing {
+                    let id = ObjectIdentifier::new(number, 0);
+                    let object = pdf.xref().get::<Object<'_>>(id);
+                    assert!(object.is_none(), "{number} is {object:?}");
+                }
+            }
+        }
     }
 }
 

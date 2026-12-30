@@ -96,6 +96,9 @@ impl fmt::Debug for Original {
 impl Original {
     /// Reads the structure of a file.
     ///
+    /// All objects are looked at once, so this takes longer than what comes after it and should
+    /// be done in the background.
+    ///
     /// # Errors
     ///
     /// Returns [`EditError::Encrypted`] for every encrypted file, whether it needs a password or

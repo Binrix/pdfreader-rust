@@ -16,6 +16,7 @@ mod annotation;
 mod append;
 mod changes;
 mod id;
+mod missing;
 mod original;
 mod pages;
 mod rewrite;
