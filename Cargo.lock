@@ -607,6 +607,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "blatt-save"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "blatt-testkit"
 version = "0.1.0"
 dependencies = [
