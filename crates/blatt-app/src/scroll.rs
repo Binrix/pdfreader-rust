@@ -266,6 +266,11 @@ impl Scroller {
         self.pinned = pinned.or(self.pinned);
     }
 
+    /// Makes `page` the current one in the viewport `goal`, after the pages have changed.
+    pub fn stay_on(&mut self, layout: &Layout, goal: Rect, page: u32) {
+        self.arrive(layout, goal, goal, page);
+    }
+
     /// Returns where the user is, to [`resume`](Self::resume) there later.
     pub fn spot(&self, layout: &Layout, viewport: Rect) -> Option<Spot> {
         let page = self.current_page(layout, viewport)?;

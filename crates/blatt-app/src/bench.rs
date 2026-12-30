@@ -10,6 +10,7 @@
 //! blatt --bench-select file.pdf   select with the mouse, scroll with everything selected, copy it
 //! blatt --bench-matches file.pdf   scroll through the list of matches, also while searching
 //! blatt --bench-links file.pdf   move the mouse over the links near the end of the document
+//! blatt --bench-edit file.pdf   turn pages, undo it, and save copies to the folder for temporary files
 //! blatt --bench-pages file.pdf   scroll and zoom pairs of pages, turn pages, change the arrangement
 //! ```
 //!
@@ -91,6 +92,10 @@ enum Act {
     /// Reports how long the changes since the last report took until everything was sharp, for
     /// changes of the arrangement and keys.
     ChangeReport,
+    /// Selects all pages in the thumbnails.
+    SelectPages,
+    /// Saves the document to another file and reports how long that took.
+    Save,
     /// Waits until everything in view is sharp.
     Sharp,
     /// Reports how long the zooms since the last report took, and the memory.
@@ -184,6 +189,8 @@ enum Order {
     OpenMatch(usize),
     /// Presses the mouse button at a place, in shares of the size of the view.
     Press((f32, f32)),
+    SelectPages,
+    Save(PathBuf),
     /// Moves the mouse to these places one after another.
     Drag([(f32, f32); MOVES]),
     Release,
@@ -220,6 +227,10 @@ struct FrameCost {
 struct ZoomEvent {
     name: String,
     start: Instant,
+    /// When the next frame was drawn.
+    next: Option<f64>,
+    /// When the changed file was ready to be drawn, if the document has changed.
+    revised: Option<f64>,
     center: Option<f64>,
     sharp: Option<f64>,
     white_frames: usize,
@@ -271,6 +282,8 @@ pub struct Bench {
     /// Most bytes that the text of the rows has taken.
     rows_size: usize,
     copy_finished: bool,
+    /// What has become of the last save.
+    saved: Option<Result<(), String>>,
     /// Private memory before the copy, in megabytes.
     memory_before: usize,
     /// Whether [`check`](crate::check) is to look at every frame of the script.
@@ -672,6 +685,44 @@ fn pages_script() -> VecDeque<Act> {
     script
 }
 
+/// Turns a page again and again, then all pages, and saves in between.
+fn edit_script() -> VecDeque<Act> {
+    let turn = [
+        Act::Press(Command::RotateRight),
+        Act::Sharp,
+        Act::Wait(0.15),
+    ];
+    let undo = [Act::Press(Command::Undo), Act::Sharp, Act::Wait(0.15)];
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::GoTo(0.5),
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(0.7),
+        Act::Press(Command::ToggleEditing),
+        Act::Sharp,
+        Act::Wait(0.7),
+        Act::ChangeReport,
+        Act::Phase("turn a page"),
+    ]);
+    script.extend([turn; 12].concat());
+    script.extend([Act::ChangeReport, Act::Phase("undo")]);
+    script.extend([undo; 11].concat());
+    script.extend([Act::ChangeReport, Act::Phase("save")]);
+    script.extend([[Act::Save, Act::Wait(0.1)]; 7].concat());
+    script.extend([Act::Phase("turn all pages"), Act::SelectPages]);
+    script.extend([turn; 5].concat());
+    script.extend([
+        Act::ChangeReport,
+        Act::Save,
+        Act::Phase("scroll through turned pages"),
+        Act::Scroll {
+            speed: SPEED,
+            seconds: 3.0,
+        },
+    ]);
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -853,6 +904,7 @@ impl Bench {
                 Some("--bench-select") => script = Some(select_script()),
                 Some("--bench-matches") => script = Some(matches_script()),
                 Some("--bench-links") => script = Some(links_script()),
+                Some("--bench-edit") => script = Some(edit_script()),
                 Some("--bench-pages") => script = Some(pages_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
@@ -885,6 +937,7 @@ impl Bench {
             row_delays: Vec::new(),
             rows_size: 0,
             copy_finished: false,
+            saved: None,
             memory_before: 0,
             #[cfg(feature = "pixel-check")]
             checks_pixels,
@@ -952,6 +1005,7 @@ impl Bench {
             && zoom.sharp.is_none()
         {
             let ms = now.duration_since(zoom.start).as_secs_f64() * 1000.0;
+            zoom.next.get_or_insert(ms);
             if self.shown.center {
                 zoom.center.get_or_insert(ms);
             }
@@ -1017,6 +1071,19 @@ impl Bench {
         } else if let Some(since) = self.rows_since.take() {
             self.row_delays.push(since.elapsed().as_secs_f64() * 1000.0);
         }
+    }
+
+    /// Notes that the changed file is ready to be drawn.
+    pub fn revised(&mut self) {
+        if let Some(change) = self.zooms.last_mut() {
+            let elapsed = change.start.elapsed().as_secs_f64() * 1000.0;
+            change.revised.get_or_insert(elapsed);
+        }
+    }
+
+    /// Notes that a save has ended, with the reason if it has failed.
+    pub fn saved(&mut self, error: Option<String>) {
+        self.saved = Some(error.map_or(Ok(()), Err));
     }
 
     /// Notes that a copy is in the clipboard, or has failed.
@@ -1205,6 +1272,24 @@ impl Bench {
                 }
                 Act::Click(at, count) => Some(Order::Click(at, count)),
                 Act::SelectAll => Some(Order::SelectAll),
+                Act::SelectPages => Some(Order::SelectPages),
+                Act::Save if self.notches == 0 => {
+                    self.notches = 1;
+                    self.saved = None;
+                    let name = format!("blatt-bench-{}.pdf", std::process::id());
+                    return Order::Save(std::env::temp_dir().join(name));
+                }
+                Act::Save if self.saved.is_none() => return Order::Nothing,
+                Act::Save => {
+                    self.notches = 0;
+                    let result = self.saved.take();
+                    println!(
+                        "SAVE {:.0} ms, {result:?} | private {} MB",
+                        elapsed * 1000.0,
+                        memory().1
+                    );
+                    None
+                }
                 Act::Copy if self.notches == 0 => {
                     self.notches = 1;
                     self.copy_finished = false;
@@ -1253,6 +1338,8 @@ impl Bench {
         self.zooms.push(ZoomEvent {
             name,
             start: Instant::now(),
+            next: None,
+            revised: None,
             center: None,
             sharp: None,
             white_frames: 0,
@@ -1273,6 +1360,24 @@ impl Bench {
                 self.zooms.iter().filter(|z| z.white_frames > 0).count(),
                 memory().1
             );
+        }
+        for (what, times) in [
+            (
+                "next frame",
+                Spread::of(self.zooms.iter().filter_map(|z| z.next)),
+            ),
+            (
+                "changed file",
+                Spread::of(self.zooms.iter().filter_map(|z| z.revised)),
+            ),
+        ] {
+            if !times.0.is_empty() {
+                println!(
+                    "  {what} after p50 {:.1} | max {:.1} ms",
+                    times.at(0.5),
+                    times.at(1.0)
+                );
+            }
         }
         self.zooms.clear();
     }
@@ -1472,6 +1577,8 @@ fn tick(app: &mut App) {
             }
         }
         Order::SelectAll => app.run(Command::SelectAll),
+        Order::SelectPages => app.select_all_pages(),
+        Order::Save(path) => app.save_to(path),
         Order::Copy => app.run(Command::Copy),
         Order::Quit => {
             app.bench = None;

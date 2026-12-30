@@ -23,6 +23,7 @@ impl App {
             thumbs: &mut document.thumbs,
             labels: &document.labels,
             search: self.search.as_ref(),
+            selected: &self.selected_pages,
         };
         Some(f(&mut self.sidebar, contents))
     }
@@ -33,7 +34,7 @@ impl App {
         }
         let jobs = self.with_sidebar(|sidebar, contents| sidebar.show(ui, contents));
         if let (Some(jobs), Some(document)) = (jobs, &self.document) {
-            document.queue.replace_spare(jobs);
+            document.render_thumbs(jobs);
         }
         if let (Some(pages), Some(document)) = (self.sidebar.matches.wanted(), &mut self.document) {
             document.match_reader.want(pages);

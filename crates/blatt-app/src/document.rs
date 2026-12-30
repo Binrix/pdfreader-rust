@@ -9,12 +9,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
+use blatt_doc::Pages;
+use blatt_pdf::EditError;
 use blatt_render::{PdfFile, Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
+use blatt_save::Stamp;
 use blatt_text::{MatchedText, SelectableText};
-use blatt_view::{Arrangement, Config, Job, JobQueue, Layout, Rect};
+use blatt_view::{Arrangement, Config, Job, JobQueue, Layout, PageSlot, Plan, Rect};
 
 use crate::copy::{Copied, CopyError};
+use crate::edits::{Edits, Prepared, Refusal};
 use crate::history::Spots;
 use crate::labels::Labels;
 use crate::links::PageLinks;
@@ -25,10 +29,13 @@ use crate::pixels::{Outcome, Viewer};
 #[cfg(windows)]
 use crate::printing::News;
 use crate::recent::{self, Entry};
+use crate::saving::Saved;
 use crate::search::PageResult;
 use crate::spot::Spot;
 use crate::text::{Navigation, Source, TextReader};
 use crate::thumbs::Thumbs;
+use crate::turns::Turn;
+use crate::versions::{Latest, Version};
 use crate::zoom::{RowSize, View, ZoomMode};
 
 /// Size used for pages whose own size cannot be read: A4.
@@ -144,6 +151,25 @@ pub enum Message {
         copy: u64,
         result: Result<Copied, CopyError>,
     },
+    /// The document can be changed, or not.
+    Editable {
+        generation: u64,
+        result: Result<Prepared, Refusal>,
+    },
+    /// An edit has been worked out.
+    Revised {
+        generation: u64,
+        /// The number of the edit.
+        number: u64,
+        /// The pages that it has led to.
+        pages: Pages,
+        version: Result<Box<Version>, EditError>,
+    },
+    /// Saving has ended, one way or the other.
+    Saved {
+        generation: u64,
+        saved: Saved,
+    },
     /// The job at the printer goes on or has ended.
     #[cfg(windows)]
     Printing(News),
@@ -159,6 +185,7 @@ pub struct Locked {
     /// Absolute.
     pub path: PathBuf,
     file: PdfFile,
+    stamp: Stamp,
 }
 
 /// A document that is open and already rendering its first page.
@@ -171,6 +198,9 @@ pub struct Opened {
     pub spot: Option<Spot>,
     pub viewer: Viewer,
     pub queue: RenderQueue,
+    /// What the render threads draw from.
+    pub latest: Arc<Latest>,
+    pub edits: Edits,
     pub thumbs: Thumbs,
     pub text: TextReader,
     pub match_reader: MatchReader,
@@ -188,6 +218,34 @@ impl Opened {
     /// Returns where the pages are and which part of them is in view.
     pub fn layout_and_viewport(&self) -> (&Layout, Rect) {
         (self.viewer.layout(), self.viewer.viewport())
+    }
+
+    /// Hands the jobs of a plan to the render threads.
+    ///
+    /// Those for pages whose changes are still being worked out have to wait. Once they can be
+    /// drawn, [`Viewer::plan`](blatt_view::Viewer::plan) names them again.
+    pub fn render(&self, plan: Plan) {
+        self.queue.replace(self.drawable(plan.jobs));
+    }
+
+    /// Does the same for the thumbnails, which are rendered while there is nothing else to do.
+    pub fn render_thumbs(&self, jobs: Vec<Job>) {
+        self.queue.replace_spare(self.drawable(jobs));
+    }
+
+    fn drawable(&self, mut jobs: Vec<Job>) -> Vec<Job> {
+        jobs.retain(|job| !self.edits.is_awaited(job.request.page));
+        jobs
+    }
+
+    /// Returns how far a page has been turned since the document was opened.
+    pub fn turn(&self, page: u32) -> Turn {
+        let slot = self.viewer.layout().page(page);
+        slot.map_or(Turn::default(), |slot| self.turn_of(slot))
+    }
+
+    fn turn_of(&self, slot: &PageSlot) -> Turn {
+        Turn::of(self.edits.pages(), slot)
     }
 }
 
@@ -321,9 +379,10 @@ pub fn unlock(
     outbox: Outbox,
 ) {
     let file = locked.file.with_password(password);
+    let stamp = locked.stamp;
     open_file(
         locked.path,
-        || Ok(file),
+        move || Ok((file, stamp)),
         generation,
         expected,
         spots,
@@ -334,7 +393,7 @@ pub fn unlock(
 /// Opens what `file` returns, which may take its time.
 fn open_file(
     path: PathBuf,
-    file: impl FnOnce() -> Result<PdfFile, OpenError> + Send + 'static,
+    file: impl FnOnce() -> Result<(PdfFile, Stamp), OpenError> + Send + 'static,
     generation: u64,
     expected: ExpectedView,
     spots: Spots,
@@ -344,18 +403,20 @@ fn open_file(
         let outbox = outbox.clone();
         let path = path.clone();
         thread::Builder::new().name("open".into()).spawn(move || {
-            let answer = match file().and_then(load) {
-                Ok(Loading::Done(loaded)) => {
+            let loading = file().and_then(|(file, stamp)| Ok((load(file)?, stamp)));
+            let answer = match loading {
+                Ok((Loading::Done(loaded), stamp)) => {
                     let spot = spots.find(&path);
-                    return start(loaded, path, spot, generation, expected, outbox);
+                    return start(loaded, path, stamp, spot, generation, expected, outbox);
                 }
-                Ok(Loading::Locked(file)) => Message::Locked {
+                Ok((Loading::Locked(file), stamp)) => Message::Locked {
                     generation,
                     is_wrong: !file.password().is_empty(),
                     // There is no use for a wrong password any more.
                     locked: Locked {
                         path,
                         file: file.with_password(""),
+                        stamp,
                     },
                 },
                 Err(error) => Message::Failed {
@@ -398,18 +459,22 @@ enum Loading {
     Locked(PdfFile),
 }
 
-fn read(path: &Path) -> Result<PdfFile, OpenError> {
-    match std::fs::read(path) {
-        Ok(data) => Ok(PdfFile::new(data)),
+fn read(path: &Path) -> Result<(PdfFile, Stamp), OpenError> {
+    match blatt_save::read(path) {
+        Ok((data, stamp)) => Ok((PdfFile::new(data), stamp)),
         // Windows calls this a missing permission.
         Err(_) if path.is_dir() => Err(OpenError::Folder),
         Err(e) => Err(e.into()),
     }
 }
 
+/// Returns the renderer for the pages in the window.
+pub fn renderer() -> HayroRenderer {
+    HayroRenderer::with_raster_threads_by_priority(RASTER_THREADS.0, RASTER_THREADS.1)
+}
+
 fn load(file: PdfFile) -> Result<Loading, OpenError> {
-    let renderer =
-        HayroRenderer::with_raster_threads_by_priority(RASTER_THREADS.0, RASTER_THREADS.1);
+    let renderer = renderer();
     let doc = match renderer.open(&file) {
         Ok(doc) => doc,
         Err(Error::PasswordRequired) => return Ok(Loading::Locked(file)),
@@ -454,6 +519,7 @@ fn is_usable(size: &Size) -> bool {
 fn start(
     loaded: Loaded,
     path: PathBuf,
+    stamp: Stamp,
     spot: Option<Spot>,
     generation: u64,
     expected: ExpectedView,
@@ -473,6 +539,7 @@ fn start(
     let spot = spot.map(|spot| spot.within(sizes.len()));
     let row = RowSize::of(arrangement, &sizes, spot.map_or(0, |spot| spot.page));
     let thumbs = Thumbs::new(sizes.clone());
+    let edits = Edits::new(sizes.len() as u32, stamp);
     let mut viewer = Viewer::new(sizes, Config::default());
     let zoom = row.map_or(viewer.zoom(), |row| zoom.zoom(row, view));
     let size = (view.width, view.height);
@@ -489,13 +556,16 @@ fn start(
 
     let queue = Arc::new(JobQueue::new());
     queue.replace(plan.jobs);
-    let source = Arc::new(Source::new(file.clone()));
+    let latest = Arc::new(Latest::new(Version::new(0, file.clone(), doc, 1)));
+    let source = Arc::new(Source::new(file));
     let opened = Message::Opened(Box::new(Opened {
         generation,
         path,
         spot,
         viewer,
         queue: RenderQueue(Arc::clone(&queue)),
+        latest: Arc::clone(&latest),
+        edits,
         thumbs,
         text: TextReader::new(Arc::clone(&source), generation, outbox.clone()),
         match_reader: MatchReader::new(Arc::clone(&source), generation, outbox.clone()),
@@ -510,19 +580,20 @@ fn start(
         return;
     }
     for _ in 1..render_threads() {
-        // A hayro document renders on one thread; parallel tiles need one document each.
         // Fewer render threads are slower but still work.
-        let Ok(doc) = doc.share() else { break };
-        let (file, queue, outbox) = (file.clone(), Arc::clone(&queue), outbox.clone());
+        if !latest.add() {
+            break;
+        }
+        let (latest, queue, outbox) = (Arc::clone(&latest), Arc::clone(&queue), outbox.clone());
         let _ = thread::Builder::new().name("render".into()).spawn(move || {
-            render(renderer, doc, &file, &queue, generation, &outbox);
+            render(renderer, &latest, &queue, generation, &outbox);
         });
     }
-    render(renderer, doc, &file, &queue, generation, &outbox);
+    render(renderer, &latest, &queue, generation, &outbox);
 }
 
 /// About half the cores, so that raster threads and the UI find room next to them.
-fn render_threads() -> usize {
+pub fn render_threads() -> usize {
     // Counts hardware threads, of which common processors have two per core.
     let threads = thread::available_parallelism().map_or(4, usize::from);
     threads.div_ceil(4).clamp(2, 4)
@@ -530,25 +601,33 @@ fn render_threads() -> usize {
 
 fn render(
     renderer: HayroRenderer,
-    mut doc: HayroDoc,
-    file: &PdfFile,
+    latest: &Latest,
     queue: &JobQueue,
     generation: u64,
     outbox: &Outbox,
 ) {
     while let Some(job) = queue.pop() {
-        let outcome = match renderer.render_tile(&doc, &job.request, &job.cancel) {
-            Ok(Some(tile)) => job.cut(&tile),
-            Ok(None) => Outcome::Cancelled,
-            Err(e) => {
-                // A page that makes hayro panic takes its document down; the other pages
-                // still render in a new one.
-                if e == Error::WorkerGone
-                    && let Ok(fresh) = renderer.open(file)
-                {
-                    doc = fresh;
-                }
-                Outcome::Failed(e.to_string())
+        let (version, doc) = latest.take();
+        let open = || renderer.open(&latest.file());
+        let outcome = match doc.map_or_else(open, Ok) {
+            Err(e) => Outcome::Failed(e.to_string()),
+            Ok(mut doc) => {
+                let outcome = match renderer.render_tile(&doc, &job.request, &job.cancel) {
+                    Ok(Some(tile)) => job.cut(&tile),
+                    Ok(None) => Outcome::Cancelled,
+                    Err(e) => {
+                        // A page that makes hayro panic takes its document down; the other
+                        // pages still render in a new one.
+                        if e == Error::WorkerGone
+                            && let Ok(fresh) = open()
+                        {
+                            doc = fresh;
+                        }
+                        Outcome::Failed(e.to_string())
+                    }
+                };
+                latest.give_back(version, doc);
+                outcome
             }
         };
         if !outbox.send(Message::Rendered {
@@ -570,7 +649,7 @@ pub mod tests {
     use super::*;
     use crate::history::History;
 
-    const VIEW: ExpectedView = ExpectedView {
+    pub const VIEW: ExpectedView = ExpectedView {
         view: View {
             width: 400.0,
             height: 300.0,
@@ -586,10 +665,11 @@ pub mod tests {
         },
     };
 
-    struct TempFile(PathBuf);
+    /// A file that is removed again.
+    pub struct TempFile(pub PathBuf);
 
     impl TempFile {
-        fn new(name: &str, bytes: &[u8]) -> Self {
+        pub fn new(name: &str, bytes: &[u8]) -> Self {
             let path = std::env::temp_dir().join(format!("blatt-{}-{name}", std::process::id()));
             std::fs::write(&path, bytes).unwrap();
             Self(path)
@@ -604,9 +684,26 @@ pub mod tests {
 
     /// A file that waits for its password.
     pub fn locked(name: &str) -> Locked {
+        let (_, stamp) = blatt_save::read(&std::env::current_exe().unwrap()).unwrap();
         Locked {
             path: name.into(),
             file: PdfFile::new(testkit::FILES[0].1),
+            stamp,
+        }
+    }
+
+    /// Opens a file as number 7 and returns the document, with the channel for what follows.
+    pub fn opened(file: &TempFile, password: &str) -> (Box<Opened>, Outbox, Inbox) {
+        let (outbox, inbox) = channel(|| {});
+        open(file.0.clone(), 7, VIEW, Spots::none(), outbox.clone());
+        let mut news = inbox.wait(Duration::from_secs(20));
+        if let Some(Message::Locked { locked, .. }) = news {
+            unlock(locked, password, 7, VIEW, Spots::none(), outbox.clone());
+            news = inbox.wait(Duration::from_secs(20));
+        }
+        match news {
+            Some(Message::Opened(document)) => (document, outbox, inbox),
+            _ => panic!("the document should open"),
         }
     }
 
@@ -615,7 +712,7 @@ pub mod tests {
     }
 
     fn load_error(path: &Path) -> OpenError {
-        let loading = read(path).and_then(load);
+        let loading = read(path).and_then(|(file, _)| load(file));
         loading.err().expect("loading should fail")
     }
 

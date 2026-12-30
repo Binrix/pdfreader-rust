@@ -59,27 +59,37 @@ impl Outline {
     pub fn new(items: Vec<OutlineItem>, page_count: usize) -> Self {
         let mut entries = Vec::new();
         flatten(items, 0, None, page_count, &mut entries);
-        let mut headings: Vec<Heading> = entries
+        let mut out = Self {
+            entries,
+            rows: Vec::new(),
+            headings: Vec::new(),
+        };
+        out.place_headings(|place| place.at);
+        out.update_rows();
+        out
+    }
+
+    /// Brings the headings into the order in which the pages show them; `shown` returns where a
+    /// place is on its page.
+    ///
+    /// Whoever turns a page changes that. What [`entry`](Self::entry) returns stays the same.
+    pub fn place_headings(&mut self, shown: impl Fn(Place) -> Option<(f32, f32)>) {
+        self.headings = self
+            .entries
             .iter()
             .zip(0..)
             .filter_map(|(e, entry)| {
                 let place = e.place?;
                 Some(Heading {
                     page: place.page,
-                    y: place.at.map_or(0.0, |(_, y)| y),
+                    y: shown(place).map_or(0.0, |(_, y)| y),
                     entry,
                 })
             })
             .collect();
         // Entries that lead to the same place stay in their order.
-        headings.sort_by(|a, b| a.page.cmp(&b.page).then(a.y.total_cmp(&b.y)));
-        let mut out = Self {
-            entries,
-            rows: Vec::new(),
-            headings,
-        };
-        out.update_rows();
-        out
+        self.headings
+            .sort_by(|a, b| a.page.cmp(&b.page).then(a.y.total_cmp(&b.y)));
     }
 
     /// Returns the number of entries.

@@ -122,7 +122,7 @@ impl Expected {
     /// Draws a tile that `dst` places in the window.
     pub fn tile(&mut self, d: &Drawable, dst: Rect, clip: Rect) {
         let t = &d.tile;
-        let rgba = t.pixels.as_bytes();
+        let rgba = t.pixels.bytes();
         if d.sharp {
             return self.image(dst, clip, rgba, t.width as usize);
         }

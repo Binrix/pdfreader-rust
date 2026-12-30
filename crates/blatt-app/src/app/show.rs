@@ -10,6 +10,7 @@ use crate::Area;
 use crate::scroll::Bar;
 use crate::search::Search;
 use crate::strips::Scene;
+use crate::turns::Turn;
 use crate::zoom::{self, ZoomMode};
 
 /// Farthest the view may move from the origin of the tile positions, in
@@ -72,8 +73,10 @@ impl App {
         ui.set_share_y(y.size);
         if let Some(mouse) = &self.mouse
             && let Some(point) = mouse.point(layout, viewport, self.view.scale)
+            && let Some(slot) = layout.page(point.page)
         {
-            self.selector.move_to(point);
+            let turn = Turn::of(document.edits.pages(), slot);
+            self.selector.move_to(turn.place_in_file(point));
         }
         self.selector.follow(&document.page_texts);
         self.selection_changed = false;
@@ -88,6 +91,7 @@ impl App {
             viewport,
             scale: layout.scale(),
             origin,
+            turned: document.edits.pages(),
         };
         self.highlights
             .show_search(&ui, self.search.as_ref(), &scene);

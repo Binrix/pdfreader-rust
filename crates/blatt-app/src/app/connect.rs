@@ -11,6 +11,7 @@ use slint::{CloseRequestResponse, ComponentHandle, ModelRc, RenderingState, Time
 use super::arrange::show_arrangement;
 use super::links::Links;
 use super::recent::RecentFiles;
+use super::save::Next;
 use super::{APP, App, view, with_app};
 use crate::address;
 use crate::backlog::Backlog;
@@ -103,6 +104,9 @@ pub fn create(
         copier: Copier::new(copy::system_clipboard()),
         copying: None,
         links: Links::default(),
+        editing: Default::default(),
+        selected_pages: Default::default(),
+        saving: Default::default(),
         opener: address::system_opener(),
         notice: Timer::default(),
         news: false,
@@ -120,7 +124,7 @@ pub fn create(
         frames_announced,
         recent: RecentFiles::new(&ui, history),
         failed: None,
-        open_dialog: None,
+        file_dialog: None,
         #[cfg(windows)]
         printing: None,
         #[cfg(feature = "bench")]
@@ -134,15 +138,18 @@ pub fn create(
 }
 
 /// Returns whether nothing is going on that has to be done before the program ends.
+///
+/// If there is, the program ends by itself afterwards, unless the user changes their mind.
 fn may_quit() -> bool {
-    #[cfg(windows)]
-    {
-        let mut may_quit = true;
-        with_app(|app| may_quit = app.may_quit());
-        may_quit
-    }
-    #[cfg(not(windows))]
-    true
+    let mut may_quit = true;
+    with_app(|app| {
+        may_quit = app.may_leave(Next::Quit);
+        #[cfg(windows)]
+        {
+            may_quit = may_quit && app.may_quit();
+        }
+    });
+    may_quit
 }
 
 fn connect(ui: &MainWindow) {
@@ -170,6 +177,7 @@ fn connect(ui: &MainWindow) {
     ui.on_cancel_printing(|| with_app(App::cancel_printing));
     ui.on_try_password(|password| with_app(|app| app.try_password(&password)));
     ui.on_cancel_password(|| with_app(App::cancel_password));
+    ui.on_answer(|answer| with_app(|app| app.answer(answer)));
     ui.on_dismiss_error(|| with_app(|app| app.show_error("", "")));
     ui.on_remove_failed(|| with_app(App::remove_failed));
     ui.on_open_recent(|row| with_app(|app| app.open_recent(row as usize)));
@@ -205,7 +213,11 @@ fn connect(ui: &MainWindow) {
     ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
     ui.on_open_entry(|entry| with_app(|app| app.go_to_entry(entry as u32)));
     ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
-    ui.on_open_page(|page| with_app(|app| app.jump_to_page(page as u32)));
+    ui.on_open_page(|page, ctrl, shift| {
+        with_app(|app| app.click_thumb(page as u32, ctrl, shift));
+    });
+    ui.on_point_at_page(|page| with_app(|app| app.point_at_thumb(page as u32)));
+    ui.on_select_pages(|| with_app(App::select_all_pages));
     ui.on_list_key(|text| {
         let mut is_taken = false;
         if let Some(key) = ListKey::from_key(&text) {

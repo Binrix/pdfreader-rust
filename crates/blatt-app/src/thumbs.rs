@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use blatt_render::{CancelToken, Priority, Size, TileGrid, TileRequest};
-use blatt_view::{Job, Rect};
+use blatt_view::{Job, Rect, Revision};
 
 use crate::pixels::{GpuTile, Outcome};
 
@@ -35,11 +35,15 @@ pub struct Cell {
 struct Thumb {
     tile: Arc<GpuTile>,
     used: u64,
+    /// Whether the page looks different by now, so that this only stands in for a new one.
+    is_old: bool,
 }
 
 /// The thumbnails of one document.
 pub struct Thumbs {
     sizes: Vec<Size>,
+    /// How often each page has changed, for those that have.
+    revisions: HashMap<u32, u32>,
     scale: f64,
     width: f64,
     columns: usize,
@@ -65,6 +69,7 @@ impl Thumbs {
     fn with_budget(sizes: Vec<Size>, budget: usize) -> Self {
         Self {
             sizes,
+            revisions: HashMap::new(),
             scale: 1.0,
             width: 0.0,
             columns: 1,
@@ -93,6 +98,11 @@ impl Thumbs {
             self.cancel_all();
         }
         self.width = width;
+        self.place_rows();
+    }
+
+    fn place_rows(&mut self) {
+        let (width, scale) = (self.width, self.scale);
         self.columns = ((width / (BOX.0 + 2.0 * PADDING) / scale) as usize).max(1);
         let around = self.px(PADDING) * 2.0 + self.px(LABEL);
         self.tops.clear();
@@ -107,6 +117,42 @@ impl Thumbs {
             top += f64::from(tallest) + around;
             self.tops.push(top);
         }
+    }
+
+    /// Takes in that pages look different from now on. Those in view are turned along until they
+    /// have been rendered anew.
+    pub fn revise(&mut self, revised: &[Revision]) {
+        for revision in revised {
+            let page = revision.page;
+            let Some(size) = self.sizes.get_mut(page as usize) else {
+                continue;
+            };
+            *size = revision.size;
+            *self.revisions.entry(page).or_default() += 1;
+            self.failed.remove(&page);
+            if let Some(job) = self.issued.remove(&page) {
+                job.cancel.cancel();
+            }
+            let Some(mut thumb) = self.cache.remove(&page) else {
+                continue;
+            };
+            self.bytes -= thumb.tile.bytes();
+            if self.visible.contains(&page) {
+                let size = (thumb.tile.width, thumb.tile.height);
+                thumb.tile = Arc::new(thumb.tile.turned(revision.quarter_turns, size));
+                thumb.is_old = true;
+                self.bytes += thumb.tile.bytes();
+                self.cache.insert(page, thumb);
+            }
+        }
+        // Rows are as tall as their tallest page.
+        if self.width > 0.0 {
+            self.place_rows();
+        }
+    }
+
+    fn revision(&self, page: u32) -> u32 {
+        self.revisions.get(&page).copied().unwrap_or_default()
     }
 
     /// Returns the height of the whole list.
@@ -198,7 +244,8 @@ impl Thumbs {
 
         let mut jobs = Vec::new();
         for page in wanted {
-            if self.cache.contains_key(&page) || self.failed.contains(&page) {
+            let has_picture = self.cache.get(&page).is_some_and(|thumb| !thumb.is_old);
+            if has_picture || self.failed.contains(&page) {
                 continue;
             }
             if !self.issued.contains_key(&page) {
@@ -215,6 +262,7 @@ impl Thumbs {
                         row: 0,
                         priority: Priority::Thumbnail,
                     },
+                    revision: self.revision(page),
                     // In one piece.
                     gpu_edge: edge,
                     cancel: CancelToken::new(),
@@ -240,8 +288,11 @@ impl Thumbs {
         if self.issued.get(&page).is_some_and(|j| j.id == job.id) {
             self.issued.remove(&page);
         }
-        // Rendered for another monitor.
-        if self.sizes.len() <= page as usize || job.request.scale != self.page_scale(page) {
+        // Rendered for another monitor, or before the page was changed.
+        if self.sizes.len() <= page as usize
+            || job.request.scale != self.page_scale(page)
+            || job.revision != self.revision(page)
+        {
             return false;
         }
         match outcome {
@@ -253,6 +304,7 @@ impl Thumbs {
                 let thumb = Thumb {
                     tile,
                     used: self.clock,
+                    is_old: false,
                 };
                 if let Some(old) = self.cache.insert(page, thumb) {
                     self.bytes -= old.tile.bytes();
@@ -475,6 +527,43 @@ mod tests {
             t.finish(&job, render(&job));
         }
         assert!(plan(&mut t).is_empty());
+    }
+
+    #[test]
+    fn a_turned_page_keeps_its_picture_until_there_is_a_new_one() {
+        let mut t = thumbs(100, 150.0);
+        let before = t.plan(0.0, ROW + 1.0);
+        assert_eq!(pages(&before), [0, 1, 2]);
+        t.finish(&before[0], render(&before[0]));
+        t.finish(&before[2], render(&before[2]));
+        let old = t.picture(0).unwrap().id;
+        let turn = |page| Revision {
+            page,
+            size: WIDE,
+            quarter_turns: 1,
+        };
+        t.revise(&[turn(0), turn(1), turn(2), turn(500)]);
+        assert!(before[1].cancel.is_cancelled());
+
+        // The rows are lower now, and the picture has the shape of its place.
+        assert!(t.cell(1).unwrap().area.y < ROW);
+        let (picture, cell) = (t.picture(0).unwrap(), t.cell(0).unwrap());
+        assert_ne!(picture.id, old);
+        let shape = |width: f64, height: f64| (width / height * 20.0).round();
+        assert_eq!(
+            shape(picture.width.into(), picture.height.into()),
+            shape(cell.image.width, cell.image.height)
+        );
+        // What is out of view has to wait.
+        assert!(t.picture(2).is_none());
+
+        // The page still has to be rendered, and a result from before does not count.
+        let again = t.plan(0.0, ROW);
+        assert_eq!(pages(&again)[..2], [0, 1]);
+        assert!(!t.finish(&before[1], render(&before[1])));
+        assert!(t.finish(&again[0], render(&again[0])));
+        assert!(!pages(&t.plan(0.0, ROW)).contains(&0));
+        assert_eq!(t.bytes, t.cache.values().map(|c| c.tile.bytes()).sum());
     }
 
     #[test]

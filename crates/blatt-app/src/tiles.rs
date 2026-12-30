@@ -130,14 +130,14 @@ impl From<Rect> for Area {
 ///
 /// The core clips stand-ins to the gaps they fill. Pages are opaque and sharp
 /// tiles are drawn last, so whole stand-ins look the same, and their elements
-/// stay as they are while the gaps shrink. Within a zoom level tiles do not
-/// overlap; there, the order of the existing elements wins.
+/// stay as they are while the gaps shrink. Within a zoom level and a revision of
+/// the page tiles do not overlap; there, the order of the existing elements wins.
 fn place<'a>(frame: &'a Frame, rows: &HashMap<u64, usize>) -> Vec<Placed<'a>> {
-    let mut levels: Vec<(bool, f32)> = Vec::new();
+    let mut levels: Vec<(bool, f32, u32)> = Vec::new();
     let mut seen = HashSet::new();
     let mut out: Vec<(usize, usize, Placed)> = Vec::new();
     for d in &frame.tiles {
-        let level = (d.sharp, d.tile.scale);
+        let level = (d.sharp, d.tile.scale, d.tile.revision);
         let rank = levels.iter().position(|&l| l == level).unwrap_or_else(|| {
             levels.push(level);
             levels.len() - 1
@@ -221,6 +221,7 @@ mod tests {
         Arc::new(GpuTile {
             id,
             page: 0,
+            revision: 0,
             scale,
             x: 0,
             y: 0,

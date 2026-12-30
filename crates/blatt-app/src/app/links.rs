@@ -59,14 +59,17 @@ impl Links {
 }
 
 impl App {
-    /// Returns the place in the document at a position of the view in logical pixels, or `None`
-    /// outside of the view.
+    /// Returns the place in the opened file at a position of the view in logical pixels, or `None`
+    /// outside of the view. If the user has turned the page, it is where its text has been read.
     pub(super) fn page_point(&self, at: (f32, f32)) -> Option<PagePoint> {
-        let (layout, view) = self.document.as_ref()?.layout_and_viewport();
+        let document = self.document.as_ref()?;
+        let (layout, view) = document.layout_and_viewport();
         let pixels = |position: f32| f64::from(position * self.view.scale);
         let (x, y) = (pixels(at.0), pixels(at.1));
         let is_inside = (0.0..view.width).contains(&x) && (0.0..view.height).contains(&y);
-        is_inside.then(|| layout.to_page(Point::new(view.x + x, view.y + y)))?
+        let place = layout.to_page(Point::new(view.x + x, view.y + y));
+        let place = place.filter(|_| is_inside)?;
+        Some(document.turn(place.page).place_in_file(place))
     }
 
     /// Returns the links of a page if they have been read.
@@ -230,9 +233,12 @@ impl App {
             return;
         };
         let (layout, viewport) = document.layout_and_viewport();
-        let moved = self
-            .scroller
-            .go_to_place(layout, viewport, place.page, place.at);
+        let turn = document.turn(place.page);
+        let at = place.at.map(|(x, y)| {
+            let shown = turn.shown(blatt_text::Point { x, y });
+            (shown.x, shown.y)
+        });
+        let moved = self.scroller.go_to_place(layout, viewport, place.page, at);
         if let Some(here) = here.filter(|_| fitted || moved.is_some()) {
             self.links.trail.leave(here);
         }

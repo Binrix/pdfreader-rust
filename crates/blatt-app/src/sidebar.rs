@@ -15,6 +15,7 @@ use crate::labels::Labels;
 use crate::list::{Extent, ListScroll};
 use crate::match_list::{MatchList, View};
 use crate::outline::Outline;
+use crate::page_set::PageSet;
 use crate::rows::{self, Change};
 use crate::scroll::Bar;
 use crate::search::Search;
@@ -40,6 +41,8 @@ pub struct Contents<'a> {
     pub thumbs: &'a mut Thumbs,
     pub labels: &'a Labels,
     pub search: Option<&'a Search>,
+    /// The pages that the user has selected in the thumbnails.
+    pub selected: &'a PageSet,
     /// The current page.
     pub page: u32,
     /// The place on the current page that decides about the current section.
@@ -66,8 +69,8 @@ pub struct Sidebar {
     entries: Vec<u32>,
     row_model: Rc<VecModel<OutlineRow>>,
     pages: Vec<u32>,
-    /// Which of the thumbnails have their picture.
-    pictured: Vec<bool>,
+    /// The picture that each of the thumbnails has, by the id of its tile.
+    pictured: Vec<Option<u64>>,
     cell_model: Rc<VecModel<ThumbCell>>,
     image_model: Rc<VecModel<Image>>,
 }
@@ -122,7 +125,7 @@ impl Sidebar {
         }
         if now.4 != self.scale {
             // The pictures belong to another monitor.
-            self.pictured.fill(false);
+            self.pictured.fill(None);
         }
         (self.open, self.tab, self.width, self.height, self.scale) = now;
         true
@@ -196,6 +199,16 @@ impl Sidebar {
     pub fn pin(&mut self, entry: Option<u32>) {
         self.pinned = entry;
         self.cursor = entry.or(self.cursor);
+    }
+
+    /// Follows the thumbnails, whose rows have moved by `distance` because pages have changed.
+    pub fn follow_thumbs(&mut self, distance: f64) {
+        self.thumb_scroll.shift(distance);
+    }
+
+    /// Returns how far the thumbnails are scrolled, in device pixels.
+    pub fn thumb_offset(&self) -> f64 {
+        self.thumb_scroll.offset()
     }
 
     /// Opens or closes a branch of the outline.
@@ -388,6 +401,7 @@ impl Sidebar {
                 label: contents.labels.of(page).into(),
                 cell: cell.map(|c| area(c.area)).unwrap_or_default(),
                 image: cell.map(|c| area(c.image)).unwrap_or_default(),
+                selected: contents.selected.contains(page),
             }
         };
         rows::sync(&mut self.pages, &keys, |change| match change {
@@ -398,7 +412,7 @@ impl Sidebar {
             }
             Change::Insert(row, page) => {
                 let picture = thumbs.picture(page);
-                self.pictured.insert(row, picture.is_some());
+                self.pictured.insert(row, picture.map(|p| p.id));
                 // The cell first: an element reads it as soon as its image exists.
                 self.cell_model.insert(row, make(page));
                 self.image_model
@@ -407,10 +421,10 @@ impl Sidebar {
         });
         for (row, &page) in keys.iter().enumerate() {
             rows::update(&*self.cell_model, row, make(page));
-            if !self.pictured[row]
-                && let Some(picture) = thumbs.picture(page)
+            if let Some(picture) = thumbs.picture(page)
+                && self.pictured[row] != Some(picture.id)
             {
-                self.pictured[row] = true;
+                self.pictured[row] = Some(picture.id);
                 self.image_model.set_row_data(row, picture.pixels.image());
             }
         }
@@ -425,14 +439,8 @@ impl Sidebar {
         self.pages
             .iter()
             .zip(&self.pictured)
-            .filter(move |(_, pictured)| visible && **pictured)
+            .filter(move |(_, pictured)| visible && pictured.is_some())
             .map(|(&page, _)| page)
-    }
-
-    /// Returns how far the thumbnails are scrolled, in device pixels.
-    #[cfg(feature = "pixel-check")]
-    pub fn thumb_offset(&self) -> f64 {
-        self.thumb_scroll.offset()
     }
 
     fn row_height(&self) -> f64 {

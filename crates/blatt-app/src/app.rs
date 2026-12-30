@@ -5,6 +5,7 @@
 
 mod arrange;
 mod connect;
+mod edit;
 #[cfg(feature = "pixel-check")]
 mod expected;
 mod find;
@@ -16,6 +17,7 @@ mod password;
 #[cfg(windows)]
 mod print;
 mod recent;
+mod save;
 mod select;
 mod show;
 
@@ -32,9 +34,10 @@ use crate::address::Opener;
 use crate::backlog::{Backlog, PIXELS_PER_FRAME};
 use crate::copy::Copier;
 use crate::document::{self, ExpectedView, Inbox, Message, Opened, Outbox};
+use crate::file_dialog::{self, FileDialog};
 use crate::highlights::Highlights;
-use crate::open_dialog::{self, OpenDialog};
 use crate::openings::Openings;
+use crate::page_set::PageSet;
 use crate::page_turns::PageTurns;
 #[cfg(feature = "bench")]
 use crate::pixels::Viewer;
@@ -83,6 +86,9 @@ pub struct App {
     copier: Copier,
     copying: Option<select::Copying>,
     links: links::Links,
+    editing: edit::Editing,
+    selected_pages: PageSet,
+    saving: save::Saving,
     opener: Opener,
     /// Removes the notice.
     notice: Timer,
@@ -111,7 +117,7 @@ pub struct App {
     /// The file that the error in the window is about.
     failed: Option<PathBuf>,
     /// The dialog that has asked for a file last.
-    open_dialog: Option<OpenDialog>,
+    file_dialog: Option<FileDialog>,
     /// The document that is being printed.
     #[cfg(windows)]
     printing: Option<print::Printing>,
@@ -173,7 +179,15 @@ pub fn view(width: f64, height: f64, scale: f32) -> View {
 
 impl App {
     /// Starts opening a file; the current document stays until the new one is there.
+    ///
+    /// If it has changes that are not saved, the user is asked first.
     pub fn open(&mut self, path: PathBuf) {
+        if self.may_leave(save::Next::Open(path.clone())) {
+            self.open_now(path);
+        }
+    }
+
+    fn open_now(&mut self, path: PathBuf) {
         let number = self.openings.begin();
         self.close_password_dialog();
         // It may be the same file again.
@@ -197,18 +211,18 @@ impl App {
 
     fn choose_file(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.open_dialog.as_ref().is_some_and(OpenDialog::is_open) {
+        if self.file_dialog.as_ref().is_some_and(FileDialog::is_open) {
             return;
         }
-        match open_dialog::show(ui.window()) {
-            Ok(dialog) => self.open_dialog = Some(dialog),
+        match file_dialog::open(ui.window()) {
+            Ok(dialog) => self.file_dialog = Some(dialog),
             Err(e) => self.show_error("Cannot ask for a file", &e.to_string()),
         }
     }
 
     /// Opens the file that the user has chosen in the dialog.
     pub fn chosen(&mut self, path: PathBuf) {
-        self.open_dialog = None;
+        self.file_dialog = None;
         self.open(path);
     }
 
@@ -224,7 +238,9 @@ impl App {
         for message in messages {
             match message {
                 Message::Opened(document) if self.openings.is_latest(document.generation) => {
-                    self.opened(*document);
+                    if let Some(document) = self.may_show(*document) {
+                        self.opened(document);
+                    }
                 }
                 Message::Failed {
                     generation,
@@ -269,6 +285,7 @@ impl App {
                     if let Some(document) = self.document_of(generation) {
                         document.outline = Some(navigation.outline);
                         document.labels = navigation.labels;
+                        self.place_headings();
                         self.show_labels();
                         self.news = true;
                     }
@@ -310,6 +327,14 @@ impl App {
                     links,
                 } => self.text_arrived(generation, page, text, links),
                 Message::Copied { copy, result } => self.copied(copy, result),
+                Message::Editable { generation, result } => self.editable(generation, result),
+                Message::Revised {
+                    generation,
+                    number,
+                    pages,
+                    version,
+                } => self.revised(generation, number, pages, version),
+                Message::Saved { generation, saved } => self.saved(generation, saved),
                 #[cfg(windows)]
                 Message::Printing(news) => self.printing_goes_on(news),
                 Message::NotOpened { reason } => {
@@ -390,10 +415,13 @@ impl App {
         self.navigation_asked = false;
         self.forget_selection();
         self.forget_links(&ui);
+        self.stop_editing();
+        self.forget_saving();
         if let Some(old) = self.document.replace(document) {
             free(old);
         }
         self.show_labels();
+        self.show_edits();
         // The window may have changed since the document was asked for.
         self.resume();
         self.show();

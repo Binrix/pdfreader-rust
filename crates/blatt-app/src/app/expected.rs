@@ -45,8 +45,9 @@ impl App {
         }
         let hits = |page| self.search.as_ref().and_then(|s| s.matches(page));
         for page in &frame.pages {
+            let turn = crate::turns::Turn::of(document.edits.pages(), page);
             let area = |r: &blatt_text::Rect| {
-                let on_page = crate::strips::on_pixels(r, page);
+                let on_page = crate::strips::on_pixels(r, page, turn);
                 in_window(Rect {
                     x: page.rect.x + on_page.x,
                     y: page.rect.y + on_page.y,
@@ -111,18 +112,15 @@ impl App {
         for page in self.sidebar.pictured_pages() {
             if let (Some(cell), Some(picture)) =
                 (document.thumbs.cell(page), document.thumbs.picture(page))
+                // That of a page that has just been turned is stretched to its new place.
+                && f64::from(picture.width) == cell.image.width
             {
                 let area = Rect {
                     x: cell.image.x + list.x,
                     y: cell.image.y + list.y - offset,
                     ..cell.image
                 };
-                out.image(
-                    area,
-                    list,
-                    picture.pixels.as_bytes(),
-                    picture.width as usize,
-                );
+                out.image(area, list, picture.pixels.bytes(), picture.width as usize);
             }
         }
 

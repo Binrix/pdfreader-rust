@@ -547,3 +547,90 @@ export component PasswordDialog inherits Rectangle {
         }
     }
 }
+
+// How the user can answer a question of the window.
+export enum Answer { first, second, cancel }
+
+// Asks what to do before something goes on that cannot be taken back.
+export component QuestionDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    // The answers besides “Cancel”; the first one is proposed, the second can be missing.
+    in property <string> first;
+    in property <string> second;
+    callback answer(answer: Answer);
+
+    // Everything else is switched off by `Modal`, so Tab stays in here.
+    init => { first-button.focus(); }
+    // The next question can follow at once.
+    changed title => { first-button.focus(); }
+
+    background: #00000073;
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.answer(Answer.cancel); }
+            // Shortcuts of the window behind must not get through.
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
+
+        // Clicks beside the card do nothing: there is too much at stake.
+        TouchArea { }
+
+        Rectangle {
+            width: min(460px, parent.width - 32px);
+            height: content.preferred-height;
+            border-radius: 14px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line;
+            accessible-role: region;
+            accessible-label: root.title;
+            accessible-description: root.text;
+
+            content := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    color: Theme.ink;
+                    font-size: 20px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                Text {
+                    text: root.text;
+                    color: Theme.ink;
+                    font-size: Theme.text;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 4px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    TextButton {
+                        in-dialog: true;
+                        text: @tr("Cancel");
+                        label: self.text;
+                        clicked => { root.answer(Answer.cancel); }
+                    }
+                    if root.second != "": TextButton {
+                        in-dialog: true;
+                        text: root.second;
+                        label: self.text;
+                        clicked => { root.answer(Answer.second); }
+                    }
+                    first-button := TextButton {
+                        in-dialog: true;
+                        primary: true;
+                        text: root.first;
+                        label: self.text;
+                        clicked => { root.answer(Answer.first); }
+                    }
+                }
+            }
+        }
+    }
+}

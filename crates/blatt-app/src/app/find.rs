@@ -44,15 +44,17 @@ impl App {
             Some(slot) => Anchor {
                 page: slot.index,
                 y: ((viewport.y - slot.rect.y) / slot.scale_y) as f32,
+                turn: document.turn(slot.index),
             },
             // Nothing of these pages is left in view.
             None if viewport.y >= row.rect.bottom() => Anchor {
                 page: row.pages.end,
-                y: 0.0,
+                ..Anchor::default()
             },
             None => Anchor {
                 page: row.pages.start,
                 y: ((viewport.y - row.rect.y) / f64::from(layout.scale())) as f32,
+                turn: document.turn(row.pages.start),
             },
         }
     }
@@ -96,18 +98,20 @@ impl App {
         }
     }
 
-    /// Returns the page of the current match and its area there in points.
+    /// Returns the page of the current match and its area there in points, as it is shown.
     pub(super) fn current_match(&self) -> Option<(u32, Rect)> {
         let search = self.search.as_ref()?;
+        let page = search.current()?.page;
         let rects = search.current_rects().iter().copied();
-        let area = rects.reduce(blatt_text::Rect::union)?;
+        let turn = self.document.as_ref()?.turn(page);
+        let area = turn.area_shown(&rects.reduce(blatt_text::Rect::union)?);
         let area = Rect::new(
             f64::from(area.x0),
             f64::from(area.y0),
             f64::from(area.width()),
             f64::from(area.height()),
         );
-        Some((search.current()?.page, area))
+        Some((page, area))
     }
 
     /// Scrolls to an area of a page unless it is in view. Returns whether the view has moved.

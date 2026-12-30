@@ -21,12 +21,6 @@ impl Pixels {
     pub fn image(&self) -> Image {
         Image::from_rgba8_premultiplied(self.0.clone())
     }
-
-    /// Returns the bytes of all pixels, row by row without gaps.
-    #[cfg(any(test, feature = "pixel-check"))]
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
 }
 
 impl PixelBuffer for Pixels {
@@ -34,6 +28,10 @@ impl PixelBuffer for Pixels {
         // About twice as fast as `new` for tiles and strips; the compiler does not vectorize its loop.
         let zeros = vec![0u8; width as usize * height as usize * 4];
         Self(SharedPixelBuffer::clone_from_slice(&zeros, width, height))
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 
     fn bytes_mut(&mut self) -> &mut [u8] {
@@ -52,7 +50,7 @@ mod tests {
         let image = pixels.image();
         assert_eq!((image.size().width, image.size().height), (3, 2));
         let shown = image.to_rgba8_premultiplied().unwrap();
-        assert_eq!(shown.as_bytes().as_ptr(), pixels.as_bytes().as_ptr());
+        assert_eq!(shown.as_bytes().as_ptr(), pixels.bytes().as_ptr());
         assert_eq!(shown.as_bytes(), [7; 24]);
     }
 }
