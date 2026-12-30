@@ -182,19 +182,25 @@ mod tests {
     use blatt_testkit::{locked, pdf};
 
     use super::*;
+    use crate::document::tests::TempFile;
+    use crate::edits::tests::Desk;
     use crate::page_texts::tests::{locked_sources, protected_source, source};
 
     /// A printer without paper that can be cancelled or fail at a page.
     #[derive(Default)]
     struct TestPrinter {
         pages: usize,
+        /// Which of the pages are wider than high, and which should be.
+        wide: Vec<bool>,
+        expects_wide: Option<Vec<bool>>,
         cancels_at: Option<(usize, CancelToken)>,
         fails_at: Option<usize>,
     }
 
     impl Printer for TestPrinter {
-        fn begin_page(&mut self, _is_wide: bool) -> Result<Paper, Error> {
+        fn begin_page(&mut self, is_wide: bool) -> Result<Paper, Error> {
             self.pages += 1;
+            self.wide.push(is_wide);
             if let Some((page, cancel)) = &self.cancels_at
                 && *page == self.pages
             {
@@ -220,6 +226,9 @@ mod tests {
         }
 
         fn finish(self) -> Result<(), Error> {
+            if let Some(expected) = self.expects_wide {
+                assert_eq!(self.wide, expected);
+            }
             Ok(())
         }
     }
@@ -310,6 +319,37 @@ mod tests {
             let sent = result.unwrap();
             assert_eq!((sent.sides, sent.failed), (2, vec![]));
         }
+    }
+
+    #[test]
+    fn what_is_in_the_window_is_printed() {
+        let page = ("/MediaBox [0 0 595 842]", "0 g 99 99 99 99 re f");
+        let file = TempFile::new("print.pdf", &pdf::document([page, page]));
+        let mut desk = Desk::new(&file, "").unwrap();
+        // Not saved, and not even worked out for the window yet.
+        desk.turn(1);
+        let original = Original {
+            file: desk.snapshot().file().unwrap(),
+            ..original(2)
+        };
+        let order = Order {
+            printer: "Test".into(),
+            selection: Selection::All,
+            copies: Copies::ONE,
+            on_both_sides: false,
+        };
+        let printer = TestPrinter {
+            expects_wide: Some(vec![false, true]),
+            ..Default::default()
+        };
+        let sent = carry_out(
+            &original,
+            order,
+            || Ok(printer),
+            &CancelToken::new(),
+            &|_| {},
+        );
+        assert_eq!(sent.unwrap().sides, 2);
     }
 
     #[test]

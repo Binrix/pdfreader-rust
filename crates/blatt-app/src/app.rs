@@ -276,6 +276,10 @@ impl App {
                         } else {
                             self.backlog.push(job, outcome);
                         }
+                    } else if let Some(document) = self.saving.waiting(generation) {
+                        // Nobody sees it yet, so there is no frame to spare.
+                        document.viewer.finish(&job, outcome);
+                        document.queue.complete(&job);
                     }
                 }
                 Message::Navigation {

@@ -1,6 +1,6 @@
 //! The picture that the pixel check expects.
 
-use blatt_view::Rect;
+use blatt_view::{PixelBuffer, Rect};
 use slint::ComponentHandle;
 
 use super::App;

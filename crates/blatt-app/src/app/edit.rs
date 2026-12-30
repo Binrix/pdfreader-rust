@@ -183,28 +183,47 @@ impl App {
     }
 
     pub(super) fn undo(&mut self) {
-        self.edit(|edits| edits.undo());
+        let changed = self.edit(|edits| edits.undo());
+        self.go_to_change(&changed);
     }
 
     pub(super) fn redo(&mut self) {
-        self.edit(|edits| edits.redo());
+        let changed = self.edit(|edits| edits.redo());
+        self.go_to_change(&changed);
     }
 
-    /// Carries out an edit, which returns `false` if it has no effect, and shows what it does.
-    fn edit(&mut self, edit: impl FnOnce(&mut crate::edits::Edits) -> bool) {
-        let Some(document) = &mut self.document else {
-            return;
-        };
-        let before = document.edits.pages().clone();
-        if edit(&mut document.edits) {
-            self.show_changes(&before);
+    /// Goes to the first of the pages that have changed, unless one of them is in view: nobody
+    /// should take something back without noticing.
+    fn go_to_change(&mut self, changed: &[u32]) {
+        let is_seen = self.document.as_ref().is_some_and(|document| {
+            let (layout, viewport) = document.layout_and_viewport();
+            let mut in_view = layout.pages_in(viewport);
+            in_view.any(|page| changed.contains(&page.index))
+        });
+        if let Some(&first) = changed.first().filter(|_| !is_seen) {
+            self.jump_to_page(first);
         }
     }
 
-    /// Brings everything in line with the pages, which were like `before` until now.
-    fn show_changes(&mut self, before: &Pages) {
+    /// Carries out an edit, which returns `false` if it has no effect, and shows what it does.
+    /// Returns the pages that have changed.
+    fn edit(&mut self, edit: impl FnOnce(&mut crate::edits::Edits) -> bool) -> Vec<u32> {
         let Some(document) = &mut self.document else {
-            return;
+            return Vec::new();
+        };
+        let before = document.edits.pages().clone();
+        if edit(&mut document.edits) {
+            self.show_changes(&before)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Brings everything in line with the pages, which were like `before` until now. Returns
+    /// those that have changed.
+    fn show_changes(&mut self, before: &Pages) -> Vec<u32> {
+        let Some(document) = &mut self.document else {
+            return Vec::new();
         };
         let changed = changes(before, document.edits.pages(), document.viewer.sizes());
         let is_changed = |page: u32| changed.iter().any(|c| c.revision.page == page);
@@ -257,6 +276,7 @@ impl App {
         }
         self.show_edits();
         self.show();
+        revised.iter().map(|revision| revision.page).collect()
     }
 
     /// Brings the headings of the outline in line with how the pages are turned.

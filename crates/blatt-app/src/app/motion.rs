@@ -52,8 +52,8 @@ impl App {
             | Command::ListMatches
             | Command::Leave
             | Command::ToggleSidebar => {}
-            Command::Save => self.save(),
-            Command::SaveAs => self.save_as(),
+            Command::Save => self.save_only(),
+            Command::SaveAs => self.save_only_as(),
             Command::ToggleEditing => self.toggle_editing(),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),

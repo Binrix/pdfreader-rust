@@ -46,6 +46,16 @@ pub struct Saving {
     given_up: Option<(u64, u64)>,
 }
 
+impl Saving {
+    /// Returns the document opened as number `generation` if it waits for an answer to be shown.
+    pub fn waiting(&mut self, generation: u64) -> Option<&mut Opened> {
+        match &mut self.next {
+            Some(Next::Show(document)) if document.generation == generation => Some(document),
+            _ => None,
+        }
+    }
+}
+
 impl App {
     fn is_unsaved(&self) -> bool {
         let document = self.document.as_ref();
@@ -80,8 +90,27 @@ impl App {
         None
     }
 
+    /// Saves the document, because the user wants just that.
+    ///
+    /// Something can still be waiting for a save: whoever has closed the dialog for a copy has
+    /// changed their mind about that as well.
+    pub(super) fn save_only(&mut self) {
+        if !self.saving.is_writing {
+            self.saving.next = None;
+        }
+        self.save();
+    }
+
+    /// Does the same as [`save_only`](Self::save_only), but asks where to.
+    pub(super) fn save_only_as(&mut self) {
+        if !self.saving.is_writing {
+            self.saving.next = None;
+        }
+        self.save_as();
+    }
+
     /// Saves the document where it is.
-    pub(super) fn save(&mut self) {
+    fn save(&mut self) {
         let Some(document) = self.document.as_ref().filter(|_| !self.saving.is_writing) else {
             return;
         };
@@ -99,7 +128,7 @@ impl App {
     }
 
     /// Asks where to save the document.
-    pub(super) fn save_as(&mut self) {
+    fn save_as(&mut self) {
         let (Some(ui), Some(document)) = (self.ui.upgrade(), &self.document) else {
             return;
         };
@@ -219,6 +248,9 @@ impl App {
         ui.set_question_second(words.second.into());
         // There is room for one dialog, and this one needs an answer.
         ui.set_shows_about(false);
+        if ui.get_asks_password() {
+            self.cancel_password();
+        }
         ui.set_asks_question(true);
         self.saving.question = Some(question);
     }

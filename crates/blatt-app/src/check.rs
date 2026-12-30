@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use blatt_view::Rect;
+use blatt_view::{PixelBuffer, Rect};
 use glow::HasContext;
 use slint::GraphicsAPI;
 

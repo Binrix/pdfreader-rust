@@ -854,6 +854,42 @@ fn check_script() -> VecDeque<Act> {
         ]);
     }
     script.extend([Act::Arrange(SINGLE), Act::Find("")]);
+    // Pages turn, with highlights on them, while they are scrolled and zoomed.
+    script.extend([
+        Act::Find("the"),
+        Act::SelectAll,
+        Act::Press(Command::ToggleEditing),
+        Act::Wait(0.3),
+    ]);
+    for (zoom, by) in [
+        (100, Command::RotateRight),
+        (50, Command::RotateLeft),
+        (150, Command::RotateRight),
+        (67, Command::RotateRight),
+    ] {
+        script.extend([
+            Act::Zoom("with turned pages", zoom),
+            Act::Wait(0.1),
+            Act::Press(by),
+            Act::Wait(0.1),
+            Act::Press(by),
+            wheel(125.0, 0.04, 0.3),
+            Act::Press(Command::Undo),
+            Act::Zoom("while turning", zoom + 20),
+            wheel(-125.0, 0.04, 0.3),
+            Act::FindStep(4),
+            Act::Press(by),
+            Act::Wait(0.1),
+        ]);
+    }
+    script.push_back(Act::SelectPages);
+    for command in [Command::RotateRight, Command::RotateLeft, Command::Undo] {
+        script.extend([Act::Press(command), wheel(250.0, 0.04, 0.4)]);
+    }
+    script.extend([Act::Hold(Command::Undo, 1.0), Act::Hold(Command::Redo, 0.3)]);
+    script.extend([Act::Hold(Command::Undo, 0.5), Act::Wait(0.2)]);
+    script.extend([Act::Press(Command::ToggleEditing), Act::Find("")]);
+    script.extend([Act::Sidebar(None), Act::Wait(0.2)]);
     // The label with the target of a link comes and goes, and clicks on links jump.
     let hover = |from, to| Act::Hover {
         from,

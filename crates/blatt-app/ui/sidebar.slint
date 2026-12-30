@@ -273,8 +273,8 @@ component Thumbnail inherits Rectangle {
     in property <bool> current;
     in property <bool> focused;
     callback activated(ctrl: bool, shift: bool);
-    // The context menu is about to open here.
-    callback pointed-at;
+    // The right mouse button goes down at a position in the window.
+    callback menu-wanted(x: length, y: length);
 
     x: self.thumb.cell.x * 1phx;
     y: self.thumb.cell.y * 1phx;
@@ -296,7 +296,9 @@ component Thumbnail inherits Rectangle {
             if event.kind == PointerEventKind.down {
                 self.ctrl = event.modifiers.control;
                 self.shift = event.modifiers.shift;
-                if event.button == PointerEventButton.right { root.pointed-at(); }
+                if event.button == PointerEventButton.right {
+                    root.menu-wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
         }
         clicked => { root.activated(self.ctrl, self.shift); }
@@ -417,6 +419,14 @@ export component Sidebar inherits Panel {
     property <bool> narrow: root.width < 236px;
     property <bool> lists-matches: root.open && root.tab == SidebarTab.matches && root.match-count > 0;
 
+    // Opens the menu for a page at a position in the window, if the page can be changed.
+    function open-page-menu(page: int, x: length, y: length) {
+        if root.editing {
+            root.point-at-page(page);
+            page-menu.show({ x: x - page-menu.absolute-position.x, y: y - page-menu.absolute-position.y });
+        }
+    }
+
     // Moves the keyboard to the list of matches, if there is one.
     public function focus-matches() {
         root.matches-want-focus = root.match-count > 0;
@@ -530,8 +540,37 @@ export component Sidebar inherits Panel {
                 font-size: Theme.small;
                 wrap: word-wrap;
             }
-            if root.open && root.tab == SidebarTab.thumbnails && root.page-count > 0: ContextMenuArea {
-                enabled: root.editing && !Modal.open;
+            if root.open && root.tab == SidebarTab.thumbnails && root.page-count > 0: LongList {
+                label: @tr("Thumbnails");
+                count: root.page-count;
+                origin: root.list-origin;
+                position: root.list-position;
+                visible-share: root.list-share;
+                focused-row: root.page-cell;
+                wheel(dy) => { root.wheel(dy); }
+                scroll-to(position) => { root.scroll-to(position); }
+                key(text) => {
+                    if text == Key.Menu {
+                        root.open-page-menu(root.page, lists.absolute-position.x + 24px, lists.absolute-position.y + 24px);
+                        return true;
+                    }
+                    root.key(text)
+                }
+                for picture[i] in root.thumb-images: Thumbnail {
+                    thumb: root.thumb-cells[i];
+                    picture: picture;
+                    current: self.thumb.page == root.page;
+                    focused: parent.has-focus && self.current;
+                    activated(ctrl, shift) => { root.open-page(self.thumb.page, ctrl, shift); }
+                    menu-wanted(x, y) => { root.open-page-menu(self.thumb.page, x, y); }
+                }
+            }
+            // Without a size, so that it opens only when the page is known that it is about.
+            page-menu := ContextMenuArea {
+                x: 0px;
+                y: 0px;
+                width: 0px;
+                height: 0px;
                 Menu {
                     MenuItem {
                         title: @tr("Rotate right");
@@ -545,25 +584,6 @@ export component Sidebar inherits Panel {
                     MenuItem {
                         title: @tr("Select all pages");
                         activated => { root.select-pages(); }
-                    }
-                }
-                LongList {
-                    label: @tr("Thumbnails");
-                    count: root.page-count;
-                    origin: root.list-origin;
-                    position: root.list-position;
-                    visible-share: root.list-share;
-                    focused-row: root.page-cell;
-                    wheel(dy) => { root.wheel(dy); }
-                    scroll-to(position) => { root.scroll-to(position); }
-                    key(text) => { root.key(text) }
-                    for picture[i] in root.thumb-images: Thumbnail {
-                        thumb: root.thumb-cells[i];
-                        picture: picture;
-                        current: self.thumb.page == root.page;
-                        focused: parent.has-focus && self.current;
-                        activated(ctrl, shift) => { root.open-page(self.thumb.page, ctrl, shift); }
-                        pointed-at => { root.point-at-page(self.thumb.page); }
                     }
                 }
             }
