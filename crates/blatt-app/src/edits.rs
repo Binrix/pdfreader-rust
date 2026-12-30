@@ -412,13 +412,14 @@ fn version(
 
 #[cfg(test)]
 pub mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use blatt_doc::{RotatePages, Rotation};
     use blatt_testkit::{locked, pdf};
 
     use super::*;
-    use crate::document::tests::{TempFile, opened};
+    use crate::document::tests::{TempFile, opened, try_open};
     use crate::document::{self, Inbox, Opened};
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -433,7 +434,16 @@ pub mod tests {
     impl Desk {
         /// Opens a file and prepares it for changes, if that is possible.
         pub fn new(file: &TempFile, password: &str) -> Result<Self, Refusal> {
-            let (mut document, outbox, inbox) = opened(file, password);
+            Self::try_open(&file.0, password).expect("the document should open")
+        }
+
+        /// Does the same for a file that may not open.
+        pub fn try_open(file: &Path, password: &str) -> Option<Result<Self, Refusal>> {
+            Some(Self::prepared(try_open(file, password)?))
+        }
+
+        fn prepared(opened: (Box<Opened>, Outbox, Inbox)) -> Result<Self, Refusal> {
+            let (mut document, outbox, inbox) = opened;
             let source = Arc::clone(&document.source);
             document.edits.prepare(source, 7, outbox.clone());
             // Once more, which changes nothing.

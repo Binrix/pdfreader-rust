@@ -507,7 +507,7 @@ impl App {
 
     /// Returns the settings to save when the program ends.
     pub fn settings(&self) -> Settings {
-        self.settings
+        self.editing.without_tools(self.settings)
     }
 
     /// Returns the viewer core of the open document.

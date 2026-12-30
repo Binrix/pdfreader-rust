@@ -11,6 +11,7 @@ use super::{App, free};
 use crate::document;
 use crate::edits::{Prepared, Refusal};
 use crate::outline::Outline;
+use crate::settings::Settings;
 use crate::spot::Spot;
 use crate::turns::{Turn, turned};
 use crate::versions::Version;
@@ -26,6 +27,29 @@ pub struct Editing {
     is_wanted: bool,
     /// Whether the sidebar was open, and what it showed, before the thumbnails took its place.
     before: Option<(bool, SidebarTab)>,
+    /// The settings before the tools have made the document view smaller.
+    settings: Option<Settings>,
+}
+
+impl Editing {
+    /// Returns what to remember of `settings` for the next start, which begins without the tools.
+    ///
+    /// The first page is rendered for the view of the last run, so that has to be right.
+    pub fn without_tools(&self, settings: Settings) -> Settings {
+        let Some(before) = self.settings.filter(|_| self.is_on) else {
+            return settings;
+        };
+        let mut out = settings;
+        if self.before.is_some() {
+            out.sidebar_open = before.sidebar_open;
+            out.sidebar_tab = before.sidebar_tab;
+        }
+        let window = |s: &Settings| (s.window, s.maximized, s.device_scale);
+        if window(&before) == window(&settings) {
+            out.view = before.view;
+        }
+        out
+    }
 }
 
 /// A page as it was shown before an edit, and as it is now.
@@ -85,6 +109,7 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         self.editing.is_wanted = false;
         self.editing.is_on = true;
+        self.editing.settings = Some(self.settings);
         ui.set_editing(true);
         // That is where the pages are to be selected.
         let sidebar = (ui.get_sidebar_open(), ui.get_sidebar_tab());
@@ -411,6 +436,37 @@ mod tests {
     use blatt_render::Size;
 
     use super::*;
+
+    #[test]
+    fn the_next_start_begins_without_the_tools() {
+        let before = Settings {
+            view: (1000.0, 845.0),
+            sidebar_open: false,
+            ..Settings::default()
+        };
+        let now = Settings {
+            view: (760.0, 797.0),
+            sidebar_open: true,
+            zoom: crate::zoom::ZoomMode::FitPage,
+            ..before
+        };
+        let editing = |before_tab| Editing {
+            is_on: true,
+            before: before_tab,
+            settings: Some(before),
+            ..Editing::default()
+        };
+        let kept = editing(Some((false, SidebarTab::Outline))).without_tools(now);
+        assert_eq!((kept.view, kept.sidebar_open), (before.view, false));
+        assert_eq!(kept.zoom, now.zoom);
+        // The view depends on the size of the window.
+        let resized = Settings {
+            window: (700.0, 700.0),
+            ..now
+        };
+        assert_eq!(editing(None).without_tools(resized), resized);
+        assert_eq!(Editing::default().without_tools(now), now);
+    }
 
     const PORTRAIT: Size = Size {
         width: 600.0,

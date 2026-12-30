@@ -452,6 +452,7 @@ mod tests {
         let tile = GpuTile {
             id: 1,
             page: 0,
+            revision: 0,
             scale: 1.0,
             x: 0,
             y: 0,

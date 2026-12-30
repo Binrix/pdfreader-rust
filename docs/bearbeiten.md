@@ -1,10 +1,10 @@
 # Bearbeiten 0.2: Plan
 
-Stand: 29. Dezember 2026 · beschlossen, Schritt 21 ist gebaut ([pdf-schreiben.md](pdf-schreiben.md))
+Stand: 30. Dezember 2026 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)) und 22 ([drehen-speichern.md](drehen-speichern.md))
 
 Mit 0.2 lassen sich in Blatt Seiten drehen, löschen, verschieben und einfügen, Text markieren, Notizen und Freihandlinien setzen, Formulare ausfüllen und alles in derselben PDF speichern.
 
-Kurzfassung: Jede Änderung wird sofort zu ein paar Bytes, die hinten an die Datei angehängt werden. Aus genau diesen Bytes zeichnet Blatt die Seite neu. Was man sieht, ist also das, was gespeichert wird. Ein Versuch mit den 100 Testdateien zeigt, dass das ohne zweite PDF-Bibliothek geht. Gebaut wird in elf Schritten. Der zweite liefert schon etwas Benutzbares: Seite drehen, rückgängig machen, speichern.
+Kurzfassung: Jede Änderung wird sofort zu ein paar Bytes, die hinten an die Datei angehängt werden. Aus genau diesen Bytes zeichnet Blatt die Seite neu. Was man sieht, ist also das, was gespeichert wird. Ein Versuch mit den 100 Testdateien zeigt, dass das ohne zweite PDF-Bibliothek geht. Gebaut wird in elf Schritten. Der zweite hat schon etwas Benutzbares geliefert: Seite drehen, rückgängig machen, speichern.
 
 ## Entscheidungen
 
@@ -50,7 +50,7 @@ Liste der Änderungen┘                              └─→ Strg+S ─→ Da
 
 - **Zustand:** `blatt-doc` hält die Änderungen seit dem Öffnen: Reihenfolge und Drehung der Seiten, Anmerkungen, Feldwerte. Jede Änderung ist ein `Command`, wie heute schon beim Drehen, Löschen und Verschieben von Seiten. Rückgängig gibt es dadurch für alles, auch über das Speichern hinweg.
 - **Anhang:** `blatt-pdf` berechnet daraus jedes Mal den ganzen Anhang neu. Er wächst also nicht mit jedem Klick und nicht mit jedem Strg+S.
-- **Anzeige:** hayro öffnet die neuen Bytes. Neu gezeichnet werden nur die betroffenen Seiten. Bis das neue Bild da ist, bleibt das alte stehen, damit nichts flackert. Während man zieht oder zeichnet, malt die Oberfläche selbst.
+- **Anzeige:** hayro öffnet die neuen Bytes. Neu gezeichnet werden nur die betroffenen Seiten. Bis das neue Bild da ist, bleibt das alte stehen, damit nichts flackert; auf einer gedrehten Seite dreht es sich mit. Während man zieht oder zeichnet, malt die Oberfläche selbst.
 - **Speichern:** in eine zweite Datei daneben, dann austauschen. Bricht etwas ab, bleibt das Original heil. Vorher öffnet Blatt das Ergebnis noch einmal und vergleicht die Seitenzahl. Stimmt sie nicht, wird nicht gespeichert.
 
 Zwei Schreibwege reichen für alles:
@@ -92,7 +92,7 @@ Ein Wegwerf-Programm mit gut 220 Zeilen hat beide Wege an den 100 Testdateien au
 
 **Zwei Fehler des Versuchs** hat Schritt 21 gefunden: Seine Markierung verdeckte den Text, statt ihn durchscheinen zu lassen, und sieben der 94 neu geschriebenen Dateien waren verschlüsselt und danach nicht mehr. Die Zahlen oben gelten für den Versuch, die heutigen stehen in [pdf-schreiben.md](pdf-schreiben.md#geprüft).
 
-**Nicht geprüft:** Formularfelder, Notizen und Freihand, Anhängen an verschlüsselte Dateien, Acrobat und andere Leser, das Speichern auf die Platte und der Austausch in der App.
+**Nicht geprüft:** Formularfelder, Notizen und Freihand, Anhängen an verschlüsselte Dateien, Acrobat und andere Leser. Das Speichern auf die Platte und den Austausch in der App hat Schritt 22 geprüft.
 
 ## Schritte
 
@@ -101,7 +101,7 @@ Wie bisher bekommt jeder Schritt eine eigene Sitzung und einen eigenen Branch.
 | # | Schritt | Umfang | wartet auf |
 | --- | --- | --- | --- |
 | 21 | PDFs schreiben, erledigt | groß | – |
-| 22 | Drehen, rückgängig, speichern | groß | 21 |
+| 22 | Drehen, rückgängig, speichern, erledigt | groß | 21 |
 | 23 | Seiten löschen und verschieben | mittel | 22 |
 | 24 | Text markieren | mittel | 22 |
 | 25 | Notizen | mittel | 24 |
@@ -121,6 +121,8 @@ Schritt 28 kann neben den anderen laufen, weil er fast nur `blatt-pdf` und die P
 Fertig, wenn der Versuch von oben als Test im Repository steht und dieselben Ergebnisse bringt, neu geschriebene Dateien höchstens 10 % größer werden und der Schreibcode zufällig verfälschte Dateien ohne Absturz übersteht. Eine Testdatei gibt weniger Objekte an, als sie enthält; neue Nummern dürfen sich darauf nicht verlassen.
 
 ### 22 Drehen, rückgängig, speichern
+
+**Erledigt**, siehe [drehen-speichern.md](drehen-speichern.md). Eine gedrehte Textseite steht nach 4 ms da und ist nach 9 bis 21 ms neu gezeichnet, Strg+S dauert bei 18 MB 18 ms, Start und Bildrate sind unverändert.
 
 Der erste Durchstich vom Klick bis zur Datei, mit der einfachsten Änderung. Dazu gehören Strg+Z, Strg+S, „Speichern unter“, die Frage beim Schließen und der Austausch des Dokuments ohne Flackern. Hier entsteht auch das meiste an Gerüst: `blatt-view` behält die Bilder unveränderter Seiten, und `blatt-dialog` lernt den Speichern-Dialog. Das Original für `blatt-pdf` öffnet die App im Hintergrund und nicht beim Start, denn das kann bis zu 70 ms dauern.
 
@@ -196,8 +198,8 @@ Code-Bewertung wie nach Schritt 7, alle Messungen noch einmal, „Bereinigt spei
 
 ## Risiken
 
-- **Speicher:** Solange es Änderungen gibt, liegt die Datei zweimal im Speicher. Bei 500 MB ist das spürbar und in Schritt 22 zu messen.
-- **Große Scans:** Das Zeichnen einer Seite mit großen Bildern dauert länger als 50 ms. Das alte Bild bleibt so lange stehen; ob das reicht, zeigt Schritt 24.
+- **Speicher:** Solange es Änderungen gibt, liegt die Datei zweimal im Speicher. Gemessen bei 500 MB: 1,1 GB statt 0,6, und für rund 0,1 s nach jeder Änderung 1,6 GB. Zu überlegen ist, ob Blatt vor sehr großen Dateien warnt.
+- **Große Scans:** Das Zeichnen einer Seite mit großen Bildern dauert länger als 50 ms, bei der Zeitschrift 135 ms. Beim Drehen fällt das nicht auf, weil sich das alte Bild mitdreht. Ob es auch beim Markieren reicht, zeigt Schritt 24.
 - **US-Steuerformulare in Acrobat:** Sie tragen eine Freischaltung von Adobe, die durch jede Änderung ungültig wird. Acrobat könnte warnen. Vermutlich muss Blatt sie entfernen, das ist in Schritt 27 zu prüfen.
 - **Schriften in Formularen:** Geplant sind die Standardschriften mit westeuropäischen Zeichen. Für Kyrillisch oder Chinesisch müsste Blatt eine Schrift einbetten. Das kommt mit den Systemschriften (Schritt 8).
 

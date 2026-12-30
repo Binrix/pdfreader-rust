@@ -149,4 +149,41 @@ mod tests {
         desk.save(None).unwrap();
         assert!(std::fs::read(&file.0).unwrap().starts_with(&page()));
     }
+
+    /// Turns the first page of every file in the folder `BLATT_CORPUS` to the right and saves
+    /// the result to the folder `BLATT_SAVED`, for `tools/check-saved-with-windows.ps1`.
+    #[test]
+    #[ignore = "needs the test corpus and a folder for the results"]
+    fn the_first_page_of_every_file_can_be_turned_and_saved() {
+        let folder = |name| PathBuf::from(std::env::var_os(name).expect(name));
+        let (corpus, results) = (folder("BLATT_CORPUS"), folder("BLATT_SAVED"));
+        let mut outcomes = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for entry in std::fs::read_dir(corpus).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".pdf") {
+                continue;
+            }
+            // Only ever a copy.
+            let result = results.join(&name);
+            std::fs::copy(&path, &result).unwrap();
+            let outcome = match Desk::try_open(&result, "asdfasdf") {
+                None => "does not open".into(),
+                Some(Err(refusal)) => refusal.to_string(),
+                Some(Ok(mut desk)) => {
+                    let caution = desk.document.edits.caution();
+                    desk.turn(0);
+                    let saved = desk.save(Some(desk.document.edits.stamp));
+                    saved.map_or_else(|e| e.to_string(), |_| format!("saved, {caution:?}"))
+                }
+            };
+            if !outcome.starts_with("saved") {
+                std::fs::remove_file(&result).unwrap();
+            }
+            outcomes.entry(outcome).or_default().push(name);
+        }
+        for (outcome, names) in outcomes {
+            println!("{} {outcome}: {}", names.len(), names.join(", "));
+        }
+    }
 }

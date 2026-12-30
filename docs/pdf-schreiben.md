@@ -2,7 +2,7 @@
 
 Stand: 30. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md)
 
-`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. In der App ist davon noch nichts zu sehen, das kommt mit Schritt 22.
+`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. Die App benutzt davon seit Schritt 22 das Drehen, siehe [drehen-speichern.md](drehen-speichern.md).
 
 Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
 
@@ -28,6 +28,7 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 | `rewrite` | schreibt neu und prüft |
 | `check` | öffnet ein Ergebnis und vergleicht die Seitenzahl. Vor dem Speichern eines Anhangs Pflicht |
 | `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite weggefallen oder das Original beschädigt ist |
+| `is_damaged`, `is_signed` | sagen, was der Nutzer vor dem Speichern wissen sollte. Ein leeres Feld für eine Unterschrift zählt nicht als Signatur |
 
 | Fehler | Bedeutung |
 | --- | --- |
@@ -54,6 +55,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 | `missing` | Nummern finden, die die Datei benutzt, ohne das Objekt zu haben |
 | `write` | einzelne Werte und Objekte schreiben |
 | `id` | die Kennung der Datei (`/ID`) |
+| `signed` | ob jemand die Datei signiert hat |
 
 ### Anhängen
 
@@ -180,7 +182,7 @@ Alle anderen Tests laufen ohne Korpus mit `cargo test -p blatt-pdf`.
 **Nicht geprüft**
 
 - Acrobat, Edge, Firefox und Vorschau auf dem Mac. Das ist für Schritt 31 geplant.
-- Digital signierte Dateien. Neu schreiben macht jede Signatur ungültig, Anhängen kann es auch. Blatt sagt dazu noch nichts.
+- Digital signierte Dateien. Neu schreiben macht jede Signatur ungültig, Anhängen kann es auch. Die App warnt davor; was andere Programme danach zur Signatur sagen, ist nicht geprüft.
 - PDF/A und andere Normen für Archive. Nach dem Neuschreiben kann eine Datei sie verletzen, weil PDF/A-1 keine gepackten Objekte erlaubt.
 - Pixelvergleiche gibt es je Datei nur für bis zu drei Seiten. Die übrigen Seiten sind nur gezählt.
 - Dateien über 20 MB und der Speicherbedarf.

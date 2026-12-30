@@ -694,16 +694,21 @@ pub mod tests {
 
     /// Opens a file as number 7 and returns the document, with the channel for what follows.
     pub fn opened(file: &TempFile, password: &str) -> (Box<Opened>, Outbox, Inbox) {
+        try_open(&file.0, password).expect("the document should open")
+    }
+
+    /// Does the same as [`opened`] for a file that may not open.
+    pub fn try_open(file: &Path, password: &str) -> Option<(Box<Opened>, Outbox, Inbox)> {
         let (outbox, inbox) = channel(|| {});
-        open(file.0.clone(), 7, VIEW, Spots::none(), outbox.clone());
+        open(file.into(), 7, VIEW, Spots::none(), outbox.clone());
         let mut news = inbox.wait(Duration::from_secs(20));
         if let Some(Message::Locked { locked, .. }) = news {
             unlock(locked, password, 7, VIEW, Spots::none(), outbox.clone());
             news = inbox.wait(Duration::from_secs(20));
         }
         match news {
-            Some(Message::Opened(document)) => (document, outbox, inbox),
-            _ => panic!("the document should open"),
+            Some(Message::Opened(document)) => Some((document, outbox, inbox)),
+            _ => None,
         }
     }
 
