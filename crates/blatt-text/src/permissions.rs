@@ -4,7 +4,7 @@
 //! that leads there. So the trailer is read here once more. It is never encrypted, and neither
 //! is anything in the dictionary for the encryption.
 
-use hayro_interpret::hayro_syntax::object::dict::keys::{ENCRYPT, FILTER, ID, P, TYPE};
+use hayro_interpret::hayro_syntax::object::dict::keys::{ENCRYPT, FILTER, ID, P, R, TYPE};
 use hayro_interpret::hayro_syntax::object::{
     Array, Dict, FromBytes, MaybeRef, Name, Number, ObjectIdentifier, String as PdfString,
 };
@@ -21,6 +21,8 @@ pub struct Permissions {
     pub print: bool,
     /// Whether text may leave the document. Searching and selecting it is not meant.
     pub copy: bool,
+    /// Whether pages may be rotated, moved, inserted and deleted.
+    pub arrange: bool,
 }
 
 impl Permissions {
@@ -28,17 +30,21 @@ impl Permissions {
     pub const ALL: Self = Self {
         print: true,
         copy: true,
+        arrange: true,
     };
 
     /// Reads the flags of `/P`, of which the PDF standard counts the lowest as bit 1.
     ///
     /// Two more bits change nothing here. Without bit 12 a document may still be printed as a
     /// picture, which is all that Blatt does, and bit 10 is about programs that read it aloud.
-    fn from_flags(flags: u32) -> Self {
+    ///
+    /// `revision` is the one of the encryption. Before the third one, bit 11 had no meaning.
+    fn from_flags(flags: u32, revision: u8) -> Self {
         let is_set = |bit: u32| flags & 1 << (bit - 1) != 0;
         Self {
             print: is_set(3),
             copy: is_set(5),
+            arrange: is_set(4) || revision >= 3 && is_set(11),
         }
     }
 }
@@ -52,6 +58,8 @@ pub struct Encryption<'a> {
     dict: Dict<'a>,
     /// `/P`: 32 bits, which some programs write with a sign and some without.
     flags: u32,
+    /// `/R`, which decides what the flags mean.
+    revision: u8,
     /// The first half of the `/ID` of the file, which is a part of the older encryptions.
     id: Vec<u8>,
 }
@@ -85,16 +93,18 @@ impl<'a> Encryption<'a> {
         // hayro opens no file with another one, which could mean anything by `/P`.
         let is_standard = dict.get::<Name<'_>>(FILTER).as_deref() == Some(b"Standard");
         let flags = dict.get::<i64>(P)? as u32;
+        let revision = dict.get::<u8>(R).unwrap_or_default();
         is_standard.then_some(Self {
             dict,
             flags,
+            revision,
             id: Vec::new(),
         })
     }
 
     /// Returns what the file allows to those who have opened it with the password for users.
     pub fn permissions(&self) -> Permissions {
-        Permissions::from_flags(self.flags)
+        Permissions::from_flags(self.flags, self.revision)
     }
 
     /// Returns whether `password` is the one of the owner, who may do everything.
@@ -168,4 +178,18 @@ fn skip_space(mut data: &[u8]) -> &[u8] {
 
 fn is_space(byte: u8) -> bool {
     matches!(byte, 0 | b'\t' | b'\n' | 12 | b'\r' | b' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_encryption_has_no_permission_of_its_own_for_pages() {
+        // Everything but bit 4 for changes; bit 11 is set because the standard reserves it.
+        let flags = !8;
+        assert!(!Permissions::from_flags(flags, 2).arrange);
+        assert!(Permissions::from_flags(flags, 3).arrange);
+        assert!(Permissions::from_flags(8, 2).arrange);
+    }
 }

@@ -1,13 +1,13 @@
 //! Document state of Blatt.
 //!
 //! Every edit is a [`Command`], so built-in features and extensions share the
-//! same undo/redo and change tracking. [`History`] knows the net changes since
-//! the last save; [`ChangeLog`] is the opt-in history that travels with the file.
+//! same undo/redo and change tracking. [`History`] holds the state and knows the net
+//! changes since the last save; [`ChangeLog`] is the opt-in history that travels with the file.
 
 mod changelog;
 mod history;
 mod pages;
 
 pub use changelog::{ChangeLog, Entry, Recording};
-pub use history::{Change, Command, History};
-pub use pages::{DeletePage, MovePage, PageRef, Pages, RotatePage, Rotation};
+pub use history::{Change, Command, History, Moment};
+pub use pages::{DeletePage, MovePage, PageRef, Pages, RotatePages, Rotation};

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hayro_syntax::{LoadPdfError, Pdf};
 
 use crate::xref::Newest;
-use crate::{Changes, append, find, pages, rewrite};
+use crate::{Changes, append, find, pages, rewrite, signed};
 
 /// Error returned when a file cannot be changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,12 +129,27 @@ impl Original {
         self.pdf.pages().len()
     }
 
+    /// Returns whether nothing can be appended because the file is damaged.
+    ///
+    /// [`rewrite`](Self::rewrite) repairs it, if there is enough left of it.
+    pub fn is_damaged(&self) -> bool {
+        self.newest.is_none()
+    }
+
+    /// Returns whether somebody has signed the file.
+    ///
+    /// Whoever checks the signature later can take every change for a forgery, and after
+    /// [`rewrite`](Self::rewrite) there is nothing left to check.
+    pub fn is_signed(&self) -> bool {
+        catch(|| Ok(signed::is_signed(&self.pdf))).unwrap_or(false)
+    }
+
     /// Returns whether these changes have to be saved with [`rewrite`](Self::rewrite).
     ///
     /// That is so if a page has been left out, because it would stay in the file otherwise, and
     /// if nothing can be appended to the file.
     pub fn needs_rewrite(&self, changes: &Changes) -> bool {
-        self.newest.is_none() || changes.pages.len() < self.page_count()
+        self.is_damaged() || changes.pages.len() < self.page_count()
     }
 
     /// Appends what is different to the original, in the form that it already uses.

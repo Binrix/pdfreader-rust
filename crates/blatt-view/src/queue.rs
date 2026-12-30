@@ -176,6 +176,7 @@ mod tests {
                 row: 0,
                 priority: Priority::Visible,
             },
+            revision: 0,
             gpu_edge: 16,
             cancel: CancelToken::new(),
         }

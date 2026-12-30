@@ -51,69 +51,83 @@ struct Done<S> {
     cmd: Box<dyn Command<S>>,
 }
 
-/// Undo/redo stack that tracks the saved state.
+/// The state of a [`History`] at one moment, to tell later that it has been saved.
+#[derive(Debug, Clone)]
+pub struct Moment {
+    /// The commands that could be undone.
+    applied: Vec<(u64, Change)>,
+    /// No command from later on has a number up to this one.
+    last: u64,
+}
+
+/// A state together with everything that has led to it, for undo and redo.
 ///
-/// It reports *net* changes since the last save: an edit that was undone and
-/// redone does not appear, and undoing an already saved edit appears as a
-/// reverted change.
+/// The state only changes through commands, so nothing gets past the history. It knows the
+/// *net* changes since the last save: an edit that was undone and redone does not appear, and
+/// undoing an already saved edit appears as a reverted change.
 ///
 /// # Examples
 ///
 /// ```
-/// use blatt_doc::{History, Pages, RotatePage};
+/// use blatt_doc::{History, Pages, RotatePages, Rotation};
 ///
-/// let mut pages = Pages::from_count(3);
-/// let mut history = History::new();
-/// history.execute(Box::new(RotatePage::new(0)), &mut pages);
+/// let mut history = History::new(Pages::from_count(3));
+/// history.execute(Box::new(RotatePages::new([0, 2], Rotation::R90)));
+/// assert_eq!(history.state().get(2).unwrap().rotation, Rotation::R90);
 /// assert!(history.is_dirty());
 ///
 /// history.mark_saved();
-/// history.undo(&mut pages);
+/// history.undo();
 /// assert!(history.pending_changes()[0].reverted);
 /// ```
 pub struct History<S> {
+    state: S,
     undo: VecDeque<Done<S>>,
     redo: Vec<Done<S>>,
     saved: Vec<(u64, Change)>,
     // Commands executed since the last save that no longer fit into `undo`.
     // They can't be undone any more but still belong into the next log entry.
-    evicted: Vec<Change>,
+    evicted: Vec<(u64, Change)>,
+    /// The highest number of a command that no longer fits, saved or not; 0 if all still do.
+    last_evicted: u64,
     next_id: u64,
     limit: usize,
-}
-
-impl<S> Default for History<S> {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl<S> History<S> {
     /// Number of undo steps kept by [`History::new`].
     pub const DEFAULT_LIMIT: usize = 1000;
 
-    /// Creates an empty history with [`DEFAULT_LIMIT`](Self::DEFAULT_LIMIT) undo steps.
-    pub fn new() -> Self {
-        Self::with_limit(Self::DEFAULT_LIMIT)
+    /// Starts with `state`, which counts as saved, and [`DEFAULT_LIMIT`](Self::DEFAULT_LIMIT)
+    /// undo steps.
+    pub fn new(state: S) -> Self {
+        Self::with_limit(state, Self::DEFAULT_LIMIT)
     }
 
-    /// Creates an empty history that keeps at most `limit` undo steps (at least one).
-    pub fn with_limit(limit: usize) -> Self {
+    /// Starts with `state` and keeps at most `limit` undo steps (at least one).
+    pub fn with_limit(state: S, limit: usize) -> Self {
         Self {
+            state,
             undo: VecDeque::new(),
             redo: Vec::new(),
             saved: Vec::new(),
             evicted: Vec::new(),
+            last_evicted: 0,
             next_id: 1,
             limit: limit.max(1),
         }
     }
 
-    /// Applies `cmd` to `state` and pushes it onto the undo stack, clearing redo.
+    /// Returns the current state.
+    pub fn state(&self) -> &S {
+        &self.state
+    }
+
+    /// Applies `cmd` and pushes it onto the undo stack, clearing redo.
     ///
     /// Returns `false` and drops the command if it had no effect.
-    pub fn execute(&mut self, mut cmd: Box<dyn Command<S>>, state: &mut S) -> bool {
-        if !cmd.apply(state) {
+    pub fn execute(&mut self, mut cmd: Box<dyn Command<S>>) -> bool {
+        if !cmd.apply(&mut self.state) {
             return false;
         }
         self.redo.clear();
@@ -125,33 +139,45 @@ impl<S> History<S> {
         if self.undo.len() > self.limit
             && let Some(old) = self.undo.pop_front()
         {
+            self.last_evicted = old.id;
             // The evicted edit stays applied. If it was part of the saved
             // state it is unchanged; otherwise the next save must still log it.
             if self.saved.first().is_some_and(|(id, _)| *id == old.id) {
                 self.saved.remove(0);
             } else {
-                self.evicted.push(old.cmd.record());
+                self.evicted.push((old.id, old.cmd.record()));
             }
         }
         true
     }
 
     /// Reverts the most recent command. Returns `false` if there is nothing to undo.
-    pub fn undo(&mut self, state: &mut S) -> bool {
+    pub fn undo(&mut self) -> bool {
         let Some(mut done) = self.undo.pop_back() else {
             return false;
         };
-        done.cmd.revert(state);
+        done.cmd.revert(&mut self.state);
         self.redo.push(done);
         true
     }
 
+    /// Reverts the most recent command for good, because it has turned out to be impossible.
+    ///
+    /// Unlike after [`undo`](Self::undo), it cannot be redone. Returns `false` if there is none.
+    pub fn withdraw(&mut self) -> bool {
+        let Some(mut done) = self.undo.pop_back() else {
+            return false;
+        };
+        done.cmd.revert(&mut self.state);
+        true
+    }
+
     /// Re-applies the most recently undone command. Returns `false` if there is nothing to redo.
-    pub fn redo(&mut self, state: &mut S) -> bool {
+    pub fn redo(&mut self) -> bool {
         let Some(mut done) = self.redo.pop() else {
             return false;
         };
-        done.cmd.apply(state);
+        done.cmd.apply(&mut self.state);
         self.undo.push_back(done);
         true
     }
@@ -198,15 +224,33 @@ impl<S> History<S> {
             .rev()
             .map(|(_, c)| c.inverted())
             .collect();
-        out.extend(self.evicted.iter().cloned());
+        out.extend(self.evicted.iter().map(|(_, change)| change.clone()));
         out.extend(self.undo.iter().skip(p).map(|d| d.cmd.record()));
         out
     }
 
     /// Marks the current state as saved.
     pub fn mark_saved(&mut self) {
-        self.saved = self.undo.iter().map(|d| (d.id, d.cmd.record())).collect();
-        self.evicted.clear();
+        self.mark_saved_at(self.moment());
+    }
+
+    /// Remembers the current state for [`mark_saved_at`](Self::mark_saved_at).
+    pub fn moment(&self) -> Moment {
+        Moment {
+            applied: self.undo.iter().map(|d| (d.id, d.cmd.record())).collect(),
+            last: self.next_id - 1,
+        }
+    }
+
+    /// Marks the state at an earlier moment as saved, because saving takes its time and the user
+    /// can go on meanwhile.
+    pub fn mark_saved_at(&mut self, moment: Moment) {
+        // What was applied at that moment and cannot be undone any more is part of the saved
+        // state, whether it was still in `undo` then or not.
+        let mut saved = moment.applied;
+        saved.retain(|(id, _)| *id > self.last_evicted);
+        self.evicted.retain(|(id, _)| *id > moment.last);
+        self.saved = saved;
     }
 }
 
@@ -241,75 +285,75 @@ mod tests {
 
     #[test]
     fn undo_and_redo() {
-        let (mut h, mut s) = (History::new(), 0);
-        h.execute(Box::new(Add(2)), &mut s);
-        h.execute(Box::new(Add(3)), &mut s);
-        assert_eq!(s, 5);
-        assert!(h.undo(&mut s));
-        assert_eq!(s, 2);
-        assert!(h.redo(&mut s));
-        assert_eq!(s, 5);
+        let mut h = History::new(0);
+        h.execute(Box::new(Add(2)));
+        h.execute(Box::new(Add(3)));
+        assert_eq!(*h.state(), 5);
+        assert!(h.undo());
+        assert_eq!(*h.state(), 2);
+        assert!(h.redo());
+        assert_eq!(*h.state(), 5);
         assert_eq!(h.undo_label(), Some("Add"));
-        assert!(!h.redo(&mut s));
+        assert!(!h.redo());
     }
 
     #[test]
     fn new_command_clears_redo() {
-        let (mut h, mut s) = (History::new(), 0);
-        h.execute(Box::new(Add(1)), &mut s);
-        h.undo(&mut s);
-        h.execute(Box::new(Add(10)), &mut s);
+        let mut h = History::new(0);
+        h.execute(Box::new(Add(1)));
+        h.undo();
+        h.execute(Box::new(Add(10)));
         assert!(!h.can_redo());
-        assert_eq!(s, 10);
+        assert_eq!(*h.state(), 10);
     }
 
     #[test]
     fn dirty_follows_saved_state() {
-        let (mut h, mut s) = (History::new(), 0);
+        let mut h = History::new(0);
         assert!(!h.is_dirty());
-        h.execute(Box::new(Add(1)), &mut s);
+        h.execute(Box::new(Add(1)));
         assert!(h.is_dirty());
         h.mark_saved();
         assert!(!h.is_dirty());
-        h.undo(&mut s);
+        h.undo();
         assert!(h.is_dirty());
-        h.redo(&mut s);
+        h.redo();
         assert!(!h.is_dirty(), "back at the saved state");
     }
 
     #[test]
     fn pending_lists_net_changes_only() {
-        let (mut h, mut s) = (History::new(), 0);
-        h.execute(Box::new(Add(1)), &mut s);
-        h.execute(Box::new(Add(2)), &mut s);
-        h.undo(&mut s);
-        h.redo(&mut s);
-        h.execute(Box::new(Add(3)), &mut s);
-        h.undo(&mut s);
+        let mut h = History::new(0);
+        h.execute(Box::new(Add(1)));
+        h.execute(Box::new(Add(2)));
+        h.undo();
+        h.redo();
+        h.execute(Box::new(Add(3)));
+        h.undo();
         assert_eq!(labels(&h), ["+1", "+2"]);
     }
 
     #[test]
     fn undoing_saved_work_is_reported_as_reverted() {
-        let (mut h, mut s) = (History::new(), 0);
-        h.execute(Box::new(Add(1)), &mut s);
-        h.execute(Box::new(Add(2)), &mut s);
+        let mut h = History::new(0);
+        h.execute(Box::new(Add(1)));
+        h.execute(Box::new(Add(2)));
         h.mark_saved();
-        h.undo(&mut s);
-        h.undo(&mut s);
-        h.execute(Box::new(Add(5)), &mut s);
+        h.undo();
+        h.undo();
+        h.execute(Box::new(Add(5)));
         assert_eq!(labels(&h), ["-+2", "-+1", "+5"]);
     }
 
     #[test]
     fn evicted_steps_are_not_forgotten() {
-        let (mut h, mut s) = (History::with_limit(2), 0);
+        let mut h = History::with_limit(0, 2);
         for n in [1, 2, 3] {
-            h.execute(Box::new(Add(n)), &mut s);
+            h.execute(Box::new(Add(n)));
         }
         assert_eq!(labels(&h), ["+1", "+2", "+3"]);
-        while h.undo(&mut s) {}
-        assert_eq!(s, 1, "the first step can no longer be undone");
+        while h.undo() {}
+        assert_eq!(*h.state(), 1, "the first step can no longer be undone");
         assert_eq!(labels(&h), ["+1"]);
         h.mark_saved();
         assert!(!h.is_dirty());
@@ -317,19 +361,74 @@ mod tests {
 
     #[test]
     fn no_op_commands_are_dropped() {
-        let (mut h, mut s) = (History::new(), 0);
-        assert!(!h.execute(Box::new(Add(0)), &mut s));
+        let mut h = History::new(0);
+        assert!(!h.execute(Box::new(Add(0))));
         assert!(!h.can_undo());
         assert!(!h.is_dirty());
     }
 
     #[test]
     fn eviction_of_saved_steps_keeps_clean_state() {
-        let (mut h, mut s) = (History::with_limit(2), 0);
-        h.execute(Box::new(Add(1)), &mut s);
-        h.execute(Box::new(Add(2)), &mut s);
+        let mut h = History::with_limit(0, 2);
+        h.execute(Box::new(Add(1)));
+        h.execute(Box::new(Add(2)));
         h.mark_saved();
-        h.execute(Box::new(Add(3)), &mut s);
+        h.execute(Box::new(Add(3)));
         assert_eq!(labels(&h), ["+3"]);
+    }
+
+    #[test]
+    fn a_save_counts_for_the_moment_it_began() {
+        let mut h = History::new(0);
+        h.execute(Box::new(Add(1)));
+        let moment = h.moment();
+        // The user goes on while the file is being written.
+        h.execute(Box::new(Add(2)));
+        h.mark_saved_at(moment.clone());
+        assert_eq!(labels(&h), ["+2"]);
+        h.undo();
+        assert!(!h.is_dirty());
+        h.undo();
+        assert_eq!(labels(&h), ["-+1"]);
+
+        // The same with another history after that moment.
+        h.execute(Box::new(Add(5)));
+        h.mark_saved_at(moment);
+        assert_eq!(labels(&h), ["-+1", "+5"]);
+    }
+
+    #[test]
+    fn steps_evicted_during_a_save_are_part_of_it() {
+        let mut h = History::with_limit(0, 2);
+        for n in [1, 2, 3] {
+            h.execute(Box::new(Add(n)));
+        }
+        let moment = h.moment();
+        h.execute(Box::new(Add(4)));
+        assert_eq!(labels(&h), ["+1", "+2", "+3", "+4"]);
+        h.mark_saved_at(moment);
+        assert_eq!(labels(&h), ["+4"]);
+        h.undo();
+        assert!(!h.is_dirty());
+
+        // Again, with steps that have been saved before.
+        h.mark_saved();
+        let moment = h.moment();
+        for n in [5, 6] {
+            h.execute(Box::new(Add(n)));
+        }
+        h.mark_saved_at(moment);
+        assert_eq!(labels(&h), ["+5", "+6"]);
+    }
+
+    #[test]
+    fn withdrawn_steps_are_gone() {
+        let mut h = History::new(0);
+        h.execute(Box::new(Add(1)));
+        h.execute(Box::new(Add(2)));
+        assert!(h.withdraw());
+        assert_eq!((*h.state(), h.can_redo()), (1, false));
+        assert!(h.withdraw() && !h.withdraw());
+        assert!(!h.is_dirty());
     }
 }

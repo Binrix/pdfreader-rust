@@ -784,3 +784,36 @@ fn changes_have_to_fit_the_file() {
         }
     }
 }
+
+#[test]
+fn signatures_are_told_from_fields_for_one() {
+    let is_signed = |fields: &str, catalog: &str| {
+        let form = format!("/AcroForm << /Fields [{fields}] /SigFlags 1 >> {catalog}");
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {form} >>");
+        let objects = [
+            (1, 0, catalog.as_str()),
+            (2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+            (4, 0, "<< /FT /Sig /T (empty) >>"),
+            (5, 0, "<< /FT /Sig /T (signed) /V 6 0 R >>"),
+            (
+                6,
+                0,
+                "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <00> >>",
+            ),
+            (7, 0, "<< /T (below) /FT /Sig /Kids [4 0 R 8 0 R 7 0 R] >>"),
+            (8, 0, "<< /T (kid) /V 6 0 R >>"),
+            (9, 0, "<< /FT /Tx /T (text) /V (Sig) >>"),
+        ];
+        let file = file(&objects, "/Size 10 /Root 1 0 R");
+        Original::open(file).unwrap().is_signed()
+    };
+    assert!(!is_signed("", "") && !is_signed("4 0 R 9 0 R", ""));
+    assert!(is_signed("9 0 R 4 0 R 5 0 R", ""));
+    // The kid has its kind from the field above, which also names itself.
+    assert!(is_signed("7 0 R", ""));
+    assert!(is_signed("", "/Perms << /DocMDP 6 0 R >>"));
+    // That is by a program, not by a person.
+    assert!(!is_signed("", "/Perms << /UR3 6 0 R >>"));
+    assert!(!Original::open(pages(1)).unwrap().is_signed());
+}
