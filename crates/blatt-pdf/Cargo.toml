@@ -1,11 +1,21 @@
 [package]
 name = "blatt-pdf"
-description = "PDF core: lazy parser, object model, writer. No UI dependencies."
+description = "PDF core: writes changes into PDF files. No UI dependencies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+hayro-syntax.workspace = true
+# Packs what is written; hayro-syntax already uses the same version to unpack.
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+
+[dev-dependencies]
+blatt-render.workspace = true
+blatt-render-hayro.workspace = true
+blatt-testkit.workspace = true
 
 [lints]
 workspace = true

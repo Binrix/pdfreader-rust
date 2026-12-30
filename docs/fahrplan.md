@@ -27,6 +27,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 18 | Druck- und Kopierverbote | Verbietet eine PDF das Drucken oder Kopieren, tut Blatt es nicht und sagt, warum. Lesen, Suchen und Auswählen bleiben erlaubt. Geprüft wird erst beim Drucken oder Kopieren, meist in Mikrosekunden. [textauswahl.md](textauswahl.md#kopierverbot) |
 | 19 | Passwortabfrage | Geschützte PDFs öffnen mit ihrem Passwort, auf jedem Weg und auch beim Start. Das Passwort des Eigentümers hebt Druck- und Kopierverbote auf. Gespeichert wird es nirgends. Start unverändert. [passwort.md](passwort.md) |
 | 20 | Pipeline | GitHub baut Blatt nach jedem Push für Windows, Linux und macOS, startet es zur Probe, lässt die Tests laufen und legt die Programme zum Herunterladen bereit. Für den Mac ist es eine App für beide Prozessoren. [pipeline.md](pipeline.md) |
+| 21 | PDFs schreiben | `blatt-pdf` hängt Änderungen an oder schreibt die Datei neu, noch ohne Oberfläche: Seiten drehen, umsortieren, weglassen, Text markieren. Anhängen dauert mit erneutem Öffnen im Median 0,03 ms, bei 1.298 Seiten 11 ms. Von 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, pixelgleich und zusammen etwas kleiner als vorher. Verschlüsselte lehnt Blatt bis Schritt 28 ab. [pdf-schreiben.md](pdf-schreiben.md) |
 
 ### Code-Bewertung
 
@@ -60,11 +61,20 @@ Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [K
 
 ## Bearbeiten 0.2
 
-Dieser Abschnitt wird erst nach dem Viewer im Detail geplant.
+Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Schritt 21 ist erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
 
-- Objektmodell und Writer in `blatt-pdf`, zum Start mit lopdf. Gespeichert wird inkrementell.
-- Die Seitenbefehle aus `blatt-doc` werden ans Speichern angebunden. Der Verlauf kommt auf Wunsch ins PDF, „Bereinigt speichern“ hinterlässt nur eine Markierung.
-- Anmerkungen und Formulare.
+| # | Schritt | wartet auf |
+|---|---|---|
+| 22 | Seite drehen, rückgängig machen, speichern | – |
+| 23 | Seiten löschen und verschieben | 22 |
+| 24 | Text markieren | 22 |
+| 25 | Notizen | 24 |
+| 26 | Freihand | 24 |
+| 27 | Formulare ausfüllen | 22 |
+| 28 | Verschlüsselte Dateien speichern | – |
+| 29 | Seiten aus einer anderen PDF einfügen | 23 |
+| 30 | Nach einem Absturz wiederherstellen | 22 |
+| 31 | Abschluss mit Code-Bewertung und „Bereinigt speichern“ | alle |
 
 ## Später und nebenbei
 
