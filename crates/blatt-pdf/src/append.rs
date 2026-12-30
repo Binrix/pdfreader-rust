@@ -11,7 +11,7 @@ use hayro_syntax::object::dict::keys::{
 use crate::annotation::Objects;
 use crate::pages::{self, Heritage, Position};
 use crate::write::{self, Reference, Unchanged};
-use crate::xref::{self, HIGHEST_NUMBER, Newest, Place};
+use crate::xref::{self, Form, HIGHEST_NUMBER, Newest, Place};
 use crate::{Changes, EditError, Original, id};
 
 pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
@@ -106,21 +106,18 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         content.write(&tail.out);
         id::write(&mut entries, Some(&first), content);
     }
+    let stream = match newest.form {
+        Form::Table => None,
+        Form::Stream => Some(tail.new_reference()?),
+    };
     let Tail {
         mut out,
         places,
         highest,
         ..
     } = tail;
-    xref::write(
-        &mut out,
-        data.len(),
-        newest.form,
-        places,
-        highest + 1,
-        &entries,
-    )
-    .ok_or(EditError::TooLarge)?;
+    xref::write(&mut out, data.len(), stream, places, highest + 1, &entries)
+        .ok_or(EditError::TooLarge)?;
     if data.len() + out.len() > crate::MAX_LEN {
         return Err(EditError::TooLarge);
     }
@@ -128,33 +125,33 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
 }
 
 /// What comes after the original.
-struct Tail {
+struct Tail<'a> {
+    original: &'a Original,
+    newest: &'a Newest,
     out: Vec<u8>,
-    /// Length of the original.
-    before: usize,
     places: BTreeMap<u32, Place>,
     /// The highest number of an object so far.
     highest: u32,
 }
 
-impl Tail {
-    fn new(original: &Original, newest: &Newest) -> Self {
+impl<'a> Tail<'a> {
+    fn new(original: &'a Original, newest: &'a Newest) -> Self {
         let is_ended = original.data.ends_with(b"\n") || original.data.ends_with(b"\r");
         Self {
+            original,
+            newest,
             out: if is_ended { Vec::new() } else { b"\n".to_vec() },
-            before: original.data.len(),
             places: BTreeMap::new(),
             highest: newest.highest,
         }
     }
 
-    /// Returns a reference that no object of the original has.
+    /// Returns a reference that no object of the original has, and that nothing in it uses.
     fn new_reference(&mut self) -> Result<Reference, EditError> {
+        let mut free = self.highest + 1..=HIGHEST_NUMBER;
+        let next = free.find(|number| !self.newest.missing.contains(number));
         // Rewritten, the file starts to count anew.
-        if self.highest >= HIGHEST_NUMBER {
-            return Err(EditError::Damaged);
-        }
-        self.highest += 1;
+        self.highest = next.ok_or(EditError::Damaged)?;
         Ok(Reference::first(self.highest))
     }
 
@@ -164,7 +161,7 @@ impl Tail {
         reference: Reference,
         body: impl FnOnce(&mut Vec<u8>),
     ) -> Result<(), EditError> {
-        let position = u32::try_from(self.before + self.out.len());
+        let position = u32::try_from(self.original.data.len() + self.out.len());
         let place = Place::At {
             position: position.map_err(|_| EditError::TooLarge)?,
             generation: reference.generation,

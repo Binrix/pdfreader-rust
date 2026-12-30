@@ -1,6 +1,6 @@
 # PDFs schreiben
 
-Stand: 29. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md)
+Stand: 30. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md)
 
 `blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. In der App ist davon noch nichts zu sehen, das kommt mit Schritt 22.
 
@@ -17,7 +17,7 @@ let shown = original.append(&changes)?;   // nach jeder Änderung, zum Anzeigen
 let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 ```
 
-- **`Original`** ist die Datei, wie sie geöffnet wurde. Sie wird einmal gelesen und ändert sich nie.
+- **`Original`** ist die Datei, wie sie geöffnet wurde. Sie wird einmal gelesen und ändert sich nie. Das Öffnen gehört in den Hintergrund, weil es bei großen Dateien bis zu 70 ms dauert, siehe [Zeit](#zeit).
 - **`Changes`** ist die vollständige Liste der Änderungen seit dem Öffnen. Sie nennt alle Seiten der neuen Datei in ihrer Reihenfolge, jede mit Drehung und neuen Anmerkungen. Wer fehlt, fällt weg.
 - **Heraus kommen** die Bytes der ganzen Datei oder ein `EditError`. Dieselben Änderungen ergeben immer dieselben Bytes.
 - **Positionen** gelten wie in `blatt-text` und `blatt-render`: in Punkten ab der linken oberen Ecke der Seite, so wie das Original sie zeigt.
@@ -51,6 +51,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 | `pages` | Seiten und Seitenbaum |
 | `annotation` | Markierungen |
 | `xref` | Querverweise lesen und schreiben |
+| `missing` | Nummern finden, die die Datei benutzt, ohne das Objekt zu haben |
 | `write` | einzelne Werte und Objekte schreiben |
 | `id` | die Kennung der Datei (`/ID`) |
 
@@ -59,6 +60,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 - **Angehängt werden** nur geänderte und neue Objekte, dazu neue Querverweise in der Form, die die Datei schon benutzt (Tabelle oder Stream). Ohne Änderung kommt das Original zurück.
 - **Querverweise liest Blatt noch einmal selbst.** hayro sagt weder, welche Form sie haben, noch ob es sie reparieren musste. Diese zweite Prüfung ist mit Absicht strenger: Jeder Eintrag muss auf sein Objekt zeigen. Im Zweifel gilt die Datei als beschädigt und wird nicht ergänzt.
 - **Neue Nummern** beginnen über der höchsten, die in irgendeinem Teil der Datei vorkommt. `/Size` allein reicht nicht, `pdfjs-mmtype1` gibt dort weniger an, als es enthält.
+- **Verweise ins Leere** sind in PDFs erlaubt und bedeuten „nichts“. Ihre Nummern vergibt Blatt nicht. Sonst zeigte so ein Verweis plötzlich auf das neue Objekt, und eine Markierung stünde auch auf einer fremden Seite.
 - **Umsortiert** bekommt die Datei einen flachen Seitenbaum. Was eine Seite vom alten Baum geerbt hat (Größe, Ausschnitt, Drehung, Schriften und Bilder), steht danach bei ihr selbst.
 
 ### Neu schreiben
@@ -124,7 +126,7 @@ Der Versuch aus [bearbeiten.md](bearbeiten.md) kam auf 82 und 94 Dateien. Die Un
 
 Ein eigener Test verfälscht fünf kleine PDFs je 4.000-mal an ein bis acht Stellen: andere Bytes und Zahlen, fehlende, doppelte und abgeschnittene Teile, Schlüsselwörter an falscher Stelle. Die Fehler hängen nur von einem Startwert ab und sind in jedem Lauf dieselben. Dazu kommen 20.000 verfälschte Fassungen der Korpusdateien.
 
-Nichts stürzt ab, nichts hängt, und was neu geschrieben wurde, ist danach heil. Am längsten dauerte eine Datei mit 0,4 s. In einem Fall bekam der Anhang eine falsche Seitenzahl, und `check` hielt ihn auf: Der verfälschte Seitenbaum zeigte auf ein Objekt, das es nicht gab, und dessen Nummer ging an die Markierung.
+Nichts stürzt ab, nichts hängt, und was neu geschrieben wurde, ist danach heil. Am längsten dauerte eine Datei mit 0,4 s. Auch jeder Anhang hat die richtige Seitenzahl.
 
 ### Größe
 
@@ -145,7 +147,7 @@ Core i9-12900KF, Release-Build mit LTO, 83 Dateien, Median aus 11 Läufen, beim 
 
 - **79 der 83 Dateien** bleiben mit Zeichnen unter 50 ms.
 - **Beim Neuschreiben** kostet das Packen die meiste Zeit. Es fällt nur beim Speichern an.
-- **Das Original zu lesen,** kostet einmal beim Öffnen höchstens 7,7 ms.
+- **Das Original zu lesen** kostet einmal beim Öffnen im Median 0,03 ms, bei 1.298 Seiten 19 ms und bei zwei Steuerformularen mit über 70.000 Objekten bis zu 70 ms. Blatt sieht dabei jedes Objekt durch, um Verweise ins Leere zu finden.
 
 ### Selbst nachmessen
 

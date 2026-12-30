@@ -122,7 +122,7 @@ Fertig, wenn der Versuch von oben als Test im Repository steht und dieselben Erg
 
 ### 22 Drehen, rückgängig, speichern
 
-Der erste Durchstich vom Klick bis zur Datei, mit der einfachsten Änderung. Dazu gehören Strg+Z, Strg+S, „Speichern unter“, die Frage beim Schließen und der Austausch des Dokuments ohne Flackern. Hier entsteht auch das meiste an Gerüst: `blatt-view` behält die Bilder unveränderter Seiten, und `blatt-dialog` lernt den Speichern-Dialog.
+Der erste Durchstich vom Klick bis zur Datei, mit der einfachsten Änderung. Dazu gehören Strg+Z, Strg+S, „Speichern unter“, die Frage beim Schließen und der Austausch des Dokuments ohne Flackern. Hier entsteht auch das meiste an Gerüst: `blatt-view` behält die Bilder unveränderter Seiten, und `blatt-dialog` lernt den Speichern-Dialog. Das Original für `blatt-pdf` öffnet die App im Hintergrund und nicht beim Start, denn das kann bis zu 70 ms dauern.
 
 Fertig, wenn eine gedrehte Seite eines Textdokuments nach höchstens 50 ms zu sehen ist, Strg+S bei 18 MB höchstens 0,2 s braucht, Start und Bildrate gleich bleiben und ein Abbruch mitten im Speichern das Original nicht beschädigt.
 

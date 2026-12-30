@@ -12,7 +12,7 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use crate::annotation::Objects;
 use crate::pages::{self, Heritage, Position};
 use crate::write::{self, Reference, References};
-use crate::xref::{self, Form, PACKING, Place};
+use crate::xref::{self, PACKING, Place};
 use crate::{Changes, EditError, MAX_LEN, Original, Version, id, parse_header};
 
 /// How many objects are packed together. A reader has to unpack all of them to get at one.
@@ -136,10 +136,11 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
 
     let first = trailer.as_ref().and_then(id::first);
     id::write(&mut entries, first.as_deref(), file.content);
+    let stream = numbers.next();
     let size = numbers.count + 1;
     file.places.insert(0, Place::Free);
     let mut out = file.out;
-    xref::write(&mut out, 0, Form::Stream, file.places, size, &entries)
+    xref::write(&mut out, 0, Some(stream), file.places, size, &entries)
         .filter(|()| out.len() <= MAX_LEN)
         .ok_or(EditError::TooLarge)?;
     Ok(out)

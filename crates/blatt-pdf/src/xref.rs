@@ -12,7 +12,7 @@ use hayro_syntax::object::{Array, Dict, FromBytes, Object, ObjectIdentifier, Str
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use crate::write::{self, Reference};
-use crate::{is_pdf_whitespace, parse_startxref};
+use crate::{is_pdf_whitespace, missing, parse_startxref};
 
 /// The highest number of an object that Acrobat takes. In a file, it is a sign of damage.
 pub const HIGHEST_NUMBER: u32 = 8_388_607;
@@ -47,6 +47,8 @@ pub struct Newest {
     trailer: usize,
     /// The highest number of an object. `/Size` alone does not tell, some files have it too small.
     pub highest: u32,
+    /// Higher numbers that the file uses for objects that it does not have.
+    pub missing: HashSet<u32>,
     /// Whether any of them say that the file is encrypted, not only the newest ones.
     pub is_encrypted: bool,
     /// Whether they lead to all older ones, and not in a circle.
@@ -59,7 +61,8 @@ impl Newest {
     pub fn read(data: &[u8], pdf: &Pdf) -> Option<Self> {
         let mut newest = Self::read_all(data)?;
         // hayro may have found another way into the file.
-        let root = newest.trailer(data)?.get_ref(ROOT)?;
+        let trailer = newest.trailer(data)?;
+        let root = trailer.get_ref(ROOT)?;
         if ObjectIdentifier::from(root) != pdf.xref().root_id() {
             return None;
         }
@@ -74,7 +77,11 @@ impl Newest {
                 .map(|id| id.obj_number)
                 .fold(newest.highest, u32::max);
         }
-        (newest.highest < HIGHEST_NUMBER).then_some(newest)
+        if newest.highest >= HIGHEST_NUMBER {
+            return None;
+        }
+        newest.missing = missing::above(newest.highest, pdf, &trailer);
+        Some(newest)
     }
 
     fn read_all(data: &[u8]) -> Option<Self> {
@@ -86,6 +93,7 @@ impl Newest {
             position,
             trailer: first.trailer_position,
             highest: 0,
+            missing: HashSet::new(),
             is_encrypted: false,
             is_complete: true,
         };
@@ -280,32 +288,31 @@ pub enum Place {
 
 /// Writes cross-references as the last part of a file, `out.len() + before` bytes into it.
 ///
-/// `trailer` are the entries of the trailer besides those about the cross-references themselves,
-/// and `size` is the highest number of an object plus one.
+/// They become the stream with the reference `stream`, or a table if there is none. `trailer` are
+/// the entries of the trailer besides those about the cross-references themselves, and `size` is
+/// the highest number of an object plus one, with that of the stream.
 pub fn write(
     out: &mut Vec<u8>,
     before: usize,
-    form: Form,
+    stream: Option<Reference>,
     mut places: BTreeMap<u32, Place>,
-    mut size: u32,
+    size: u32,
     trailer: &[u8],
 ) -> Option<()> {
     let position = u32::try_from(before + out.len()).ok()?;
-    if form == Form::Stream {
-        let generation = 0;
+    if let Some(Reference { number, generation }) = stream {
         let this = Place::At {
             position,
             generation,
         };
-        places.insert(size, this);
-        size = size.checked_add(1)?;
+        places.insert(number, this);
     }
     let runs = runs(&places);
     let mut entries = trailer.to_vec();
     entries.extend(b"/Size");
     write::integer(&mut entries, size);
-    match form {
-        Form::Table => {
+    match stream {
+        None => {
             out.extend(b"xref\n");
             for run in runs {
                 out.extend(format!("{} {}\n", run[0].0, run.len()).as_bytes());
@@ -324,7 +331,7 @@ pub fn write(
             out.extend(entries);
             out.extend(b">>\n");
         }
-        Form::Stream => {
+        Some(this) => {
             entries.extend(b"/Type/XRef/W[");
             for width in PACKED_ENTRY {
                 write::integer(&mut entries, width);
@@ -342,7 +349,6 @@ pub fn write(
                 let filter = format!("/Filter/FlateDecode/DecodeParms<<{columns}>>");
                 entries.extend(filter.as_bytes());
             }
-            let this = Reference::first(size - 1);
             write::indirect(out, this, |out| write::stream(out, &entries, &data));
         }
     }
