@@ -851,35 +851,30 @@ mod tests {
 
     #[test]
     fn cancelling_while_a_tile_renders_drops_it() {
-        let lines: String = (0..40_000)
-            .map(|i| format!("{} 0 m {} 842 l S\n", i % 595, i * 7 % 595))
-            .collect();
-        let r = HayroRenderer::new();
-        let doc = r.open(&PdfFile::new(a4("", &lines))).unwrap();
-        let req = request(0, 0);
-        let start = Instant::now();
-        assert!(
-            r.render_tile(&doc, &req, &CancelToken::new())
-                .unwrap()
-                .is_some()
-        );
-        let took = start.elapsed();
+        let text = "BT /F 12 Tf 100 700 Td (text) Tj ET";
+        // The second one is recorded.
+        for file in [a4("", text), with_photo("", text)] {
+            let pdf = Pdf::new(Arc::new(file)).unwrap();
+            let recordings = Recordings::default();
+            let mut painter = Painter::new(&pdf, HayroRenderer::new(), &recordings);
+            let cancel = CancelToken::new();
+            // hayro asks for the font while it draws the page.
+            let fonts = Arc::clone(&painter.interpreter.font_resolver);
+            painter.interpreter.font_resolver = {
+                let cancel = cancel.clone();
+                Arc::new(move |query| {
+                    cancel.cancel();
+                    fonts(query)
+                })
+            };
 
-        let cancel = CancelToken::new();
-        let tile = thread::scope(|scope| {
-            scope.spawn(|| {
-                thread::sleep(took / 4);
-                cancel.cancel();
-            });
-            r.render_tile(&doc, &req, &cancel)
-        });
-        assert!(tile.unwrap().is_none());
-        assert!(
-            r.render_tile(&doc, &req, &CancelToken::new())
-                .unwrap()
-                .is_some(),
-            "the document still renders"
-        );
+            let req = request(0, 0);
+            assert!(!cancel.is_cancelled());
+            assert!(painter.render(&req, &cancel).unwrap().is_none());
+            assert!(cancel.is_cancelled());
+            let again = painter.render(&req, &CancelToken::new()).unwrap();
+            assert!(again.is_some(), "the document still renders");
+        }
     }
 
     #[test]
