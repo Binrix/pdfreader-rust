@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDF-Reader Konzept</title>
-<meta name="claude:search" content="Bewertung und Konzept für einen schnellen PDF-Reader in Rust mit nacktem Kern, WebAssembly-Plugins und optionalem Änderungsverlauf, ergänzt um Messergebnisse aus Renderer-Spike (PDFium gegen hayro) und GUI-Spike (iced gegen Slint). Mit klickbarem Prototyp der Oberfläche: lesen, suchen, zoomen, markieren, Notizen, Seiten drehen, speichern, Befehlspalette, Erweiterungen. Schlichtes Design in Aluminiumgrau mit orangem Akzent, ähnlich einem Architektur-Dokument mit Mock-up.">
+<meta name="description" content="Bewertung und Konzept für einen schnellen PDF-Reader in Rust mit nacktem Kern, WebAssembly-Plugins und optionalem Änderungsverlauf, ergänzt um Messergebnisse aus Renderer-Spike (PDFium gegen hayro) und GUI-Spike (iced gegen Slint). Mit klickbarem Prototyp der Oberfläche: lesen, suchen, zoomen, markieren, Notizen, Seiten drehen, speichern, Befehlspalette, Erweiterungen. Schlichtes Design in Aluminiumgrau mit orangem Akzent, ähnlich einem Architektur-Dokument mit Mock-up.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -808,16 +808,14 @@ document.addEventListener('keydown',e=>{
 
 const ro=new ResizeObserver(()=>{app.classList.toggle('narrow',app.clientWidth<720);if(ui.zoom==='fit')applyZoom();renderStatus()});
 
-const start=d=>{
- if(d&&d.doc){doc=d.doc;saved=d.saved;Object.assign(ui,d.ui);undo=d.undo||[];redo=d.redo||[]}else ui.side=app.clientWidth>=720;
+const start=()=>{
+ ui.side=app.clientWidth>=720;
  document.querySelectorAll('[data-ic]').forEach(e=>e.insertAdjacentHTML('afterbegin',ic(e.dataset.ic)));
  app.classList.toggle('narrow',app.clientWidth<720);
  renderAll();ro.observe(app);
  if(ui.cur)requestAnimationFrame(()=>view.scrollTo({top:stk.children[ui.cur]?.offsetTop-16||0,behavior:'instant'}));
 };
-window.claude?.hot?.snapshot?.(()=>({doc,saved,ui,undo,redo}));
-window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
-addEventListener('claude:export',e=>e.detail?.setRows?.('#stk',doc.pages.map((p,i)=>({Seite:String(i+1),Inhalt:PG[p.id].b.filter(b=>typeof b[1]==='string').map(b=>b[1]).join(' '),Notizen:doc.ann.filter(a=>a.p===p.id&&a.t==='nt').map(a=>a.text).join(' | ')}))));
+start();
 }
 </script>
 </body>
