@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
+use blatt_crypt::Encryption;
 use blatt_file::PdfFile;
 use hayro_interpret::hayro_syntax::Pdf;
 use hayro_interpret::hayro_syntax::object::ObjRef;
@@ -18,7 +19,7 @@ use crate::Error;
 use crate::extract::Collector;
 use crate::layout::PageText;
 use crate::nav::{Destination, Link, NamedDests, Nav, OutlineItem, page_transform};
-use crate::permissions::{Encryption, Permissions};
+use crate::permissions::Permissions;
 use crate::search::{SearchMatch, SearchQuery};
 
 /// A PDF opened for reading text, outline, labels, links and permissions.
@@ -156,7 +157,7 @@ impl TextDocument {
         let Some(encryption) = catch(find).flatten() else {
             return Permissions::ALL;
         };
-        let permissions = encryption.permissions();
+        let permissions = Permissions::of(&encryption);
         if permissions == Permissions::ALL {
             return permissions;
         }

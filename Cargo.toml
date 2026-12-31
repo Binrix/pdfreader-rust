@@ -18,6 +18,7 @@ blatt-render = { path = "crates/blatt-render" }
 blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
 blatt-render-hayro = { path = "crates/blatt-render-hayro" }
 blatt-api = { path = "crates/blatt-api" }
+blatt-crypt = { path = "crates/blatt-crypt" }
 blatt-doc = { path = "crates/blatt-doc" }
 blatt-dialog = { path = "crates/blatt-dialog" }
 blatt-file = { path = "crates/blatt-file" }

@@ -1,8 +1,8 @@
 //! Encrypted PDF files that need a password.
 //!
-//! `tools/make-locked-pdfs.ps1` has written them, with hashes and ciphers of its own. All of them
-//! have two pages with text, an outline, page labels and links, and they forbid printing and
-//! copying.
+//! `tools/make-locked-pdfs.ps1` has written them, with the hashes and ciphers of .NET and Windows.
+//! They forbid printing and copying, and all but [`ATTACHMENT`] and [`MIXED`] have two pages with
+//! text, an outline, page labels and links.
 
 /// The password for users of all files, which leaves the bans in place.
 pub const USER: &str = "Schlüssel";
@@ -29,3 +29,22 @@ pub const SAME: [(&str, &[u8]); 2] = [
     ("RC4, 128 bits", include_bytes!("locked/rc4-128-same.pdf")),
     ("AES, 256 bits", include_bytes!("locked/aes-256-same.pdf")),
 ];
+
+/// Files that open without a password, but have one for the owner, [`OWNER`]. They forbid changes as
+/// well. The first one has no `/ID`, which is a part of its key.
+pub const OPEN: [(&str, &[u8]); 2] = [
+    ("RC4, 128 bits", include_bytes!("locked/rc4-128-open.pdf")),
+    ("AES, 256 bits", include_bytes!("locked/aes-256-open.pdf")),
+];
+
+/// A file with AES whose key has only 40 bits, which are filled up in a way that no standard says.
+pub const SHORT_KEY: &[u8] = include_bytes!("locked/aes-128-short-key.pdf");
+
+/// A file of which only the attachment is encrypted, a stream that says [`ATTACHED`].
+pub const ATTACHMENT: &[u8] = include_bytes!("locked/attachment.pdf");
+pub const ATTACHED: &str = "What is attached";
+
+/// A file with AES for streams and RC4 for strings. Everybody can read the metadata of the document
+/// and of its page, the signature, and the stream `/Open` of the catalog. The stream `/Old` there
+/// is encrypted with RC4.
+pub const MIXED: &[u8] = include_bytes!("locked/mixed.pdf");

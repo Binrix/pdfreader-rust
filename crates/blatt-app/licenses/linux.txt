@@ -12,6 +12,7 @@ accesskit_consumer 0.39.3 – Apache-2.0 – https://github.com/AccessKit/access
 accesskit_unix 0.24.2 – Apache-2.0 – https://github.com/AccessKit/accesskit
 accesskit_winit 0.34.3 – Apache-2.0 – https://github.com/AccessKit/accesskit
 adler2 2.0.1 – Apache-2.0 – https://github.com/oyvindln/adler2
+aes 0.9.4 – Apache-2.0 – https://github.com/RustCrypto/block-ciphers
 ahash 0.8.17 – Apache-2.0 – https://github.com/tkaitchuck/ahash
 alloc-no-stdlib 2.0.4 – BSD-3-Clause – https://github.com/dropbox/rust-alloc-no-stdlib
 alloc-stdlib 0.2.4 – BSD-3-Clause – https://github.com/dropbox/rust-alloc-no-stdlib
@@ -34,6 +35,8 @@ atspi-common 0.13.0 – Apache-2.0 – https://github.com/odilia-app/atspi
 atspi-proxies 0.13.0 – Apache-2.0 – https://github.com/odilia-app/atspi
 base64 0.23.1 – Apache-2.0 – https://github.com/marshallpierce/rust-base64
 bitflags 2.13.2 – Apache-2.0 – https://github.com/bitflags/bitflags
+block-buffer 0.12.3 – Apache-2.0 – https://github.com/RustCrypto/utils
+block-padding 0.4.2 – Apache-2.0 – https://github.com/RustCrypto/utils
 blocking 1.7.0 – Apache-2.0 – https://github.com/smol-rs/blocking
 brotli 8.0.4 – BSD-3-Clause and MIT – https://github.com/dropbox/rust-brotli
 brotli-decompressor 5.0.3 – BSD-3-Clause – https://github.com/dropbox/rust-brotli-decompressor
@@ -43,23 +46,29 @@ calloop 0.13.0 – MIT – https://github.com/Smithay/calloop
 calloop 0.14.5 – MIT – https://github.com/Smithay/calloop
 calloop-wayland-source 0.3.0 – MIT – https://github.com/smithay/calloop-wayland-source
 calloop-wayland-source 0.4.2 – MIT – https://github.com/smithay/calloop-wayland-source
+cbc 0.2.1 – Apache-2.0 – https://github.com/RustCrypto/block-modes
 cfg-if 1.0.5 – Apache-2.0 – https://github.com/rust-lang/cfg-if
 chrono 0.4.46 – Apache-2.0 – https://github.com/chronotope/chrono
+cipher 0.5.3 – Apache-2.0 – https://github.com/RustCrypto/traits
 clru 0.6.3 – MIT – https://github.com/marmeladema/clru-rs
 color 0.3.3 – Apache-2.0 – https://github.com/linebender/color
 color_quant 1.1.0 – MIT – https://github.com/image-rs/color_quant.git
 concurrent-queue 2.5.0 – Apache-2.0 – https://github.com/smol-rs/concurrent-queue
 const-field-offset 0.2.1 – Apache-2.0 – https://github.com/slint-ui/slint
+cpubits 0.1.1 – Apache-2.0 – https://github.com/RustCrypto/utils
+cpufeatures 0.3.2 – Apache-2.0 – https://github.com/RustCrypto/utils
 crc32fast 1.5.6 – Apache-2.0 – https://github.com/srijs/rust-crc32fast
 critical-section 1.2.0 – Apache-2.0 – https://github.com/rust-embedded/critical-section
 crossbeam-channel 0.5.17 – Apache-2.0 – https://github.com/crossbeam-rs/crossbeam
 crossbeam-deque 0.8.8 – Apache-2.0 – https://github.com/crossbeam-rs/crossbeam
 crossbeam-epoch 0.9.21 – Apache-2.0 – https://github.com/crossbeam-rs/crossbeam
 crossbeam-utils 0.8.23 – Apache-2.0 – https://github.com/crossbeam-rs/crossbeam
+crypto-common 0.2.2 – Apache-2.0 – https://github.com/RustCrypto/traits
 ctor 0.10.1 – Apache-2.0 – https://github.com/mmastrac/rust-ctor
 cursor-icon 1.2.0 – Apache-2.0 – https://github.com/rust-windowing/cursor-icon
 data-url 0.3.2 – Apache-2.0 – https://github.com/servo/rust-url
 derive_more 2.1.1 – MIT – https://github.com/JelteF/derive_more
+digest 0.11.3 – Apache-2.0 – https://github.com/RustCrypto/traits
 dlib 0.5.3 – MIT – https://github.com/elinorbgr/dlib
 downcast-rs 1.2.1 – Apache-2.0 – https://github.com/marcianx/downcast-rs
 dpi 0.1.2 – Apache-2.0 and MIT – https://github.com/rust-windowing/winit
@@ -117,6 +126,7 @@ hayro-postscript 0.2.0 – Apache-2.0 – https://github.com/LaurenzV/hayro
 hayro-syntax 0.10.0 – Apache-2.0 – https://github.com/LaurenzV/hayro
 hex 0.4.3 – Apache-2.0 – https://github.com/KokaKiwi/rust-hex
 htmlparser 0.2.1 – Apache-2.0 – https://github.com/jdrouet/htmlparser.git
+hybrid-array 0.4.16 – Apache-2.0 – https://github.com/RustCrypto/hybrid-array
 i-slint-backend-selector 1.19.1 – LicenseRef-Slint-Royalty-free-2.0 – https://github.com/slint-ui/slint
 i-slint-backend-winit 1.19.1 – LicenseRef-Slint-Royalty-free-2.0 – https://github.com/slint-ui/slint
 i-slint-common 1.19.1 – LicenseRef-Slint-Royalty-free-2.0 – https://github.com/slint-ui/slint
@@ -143,6 +153,7 @@ image 0.25.10 – Apache-2.0 – https://github.com/image-rs/image
 image-webp 0.2.5 – Apache-2.0 – https://github.com/image-rs/image-webp
 imagesize 0.15.0 – MIT – https://github.com/Roughsketch/imagesize
 imgref 1.12.3 – Apache-2.0 – https://github.com/kornelski/imgref
+inout 0.2.6 – Apache-2.0 – https://github.com/RustCrypto/utils
 is-docker 0.2.0 – MIT – https://github.com/TheLarkInn/is-docker
 is-wsl 0.4.0 – MIT – https://github.com/TheLarkInn/is-wsl
 itertools 0.15.0 – Apache-2.0 – https://github.com/rust-itertools/itertools
@@ -160,6 +171,7 @@ lyon_algorithms 1.0.22 – Apache-2.0 – https://github.com/nical/lyon
 lyon_extra 1.1.0 – Apache-2.0 – https://github.com/nical/lyon
 lyon_geom 1.0.20 – Apache-2.0 – https://github.com/nical/lyon
 lyon_path 1.0.19 – Apache-2.0 – https://github.com/nical/lyon
+md-5 0.11.0 – Apache-2.0 – https://github.com/RustCrypto/hashes
 memchr 2.8.4 – MIT – https://github.com/BurntSushi/memchr
 memmap2 0.9.12 – Apache-2.0 – https://github.com/RazrFalcon/memmap2-rs
 memoffset 0.9.1 – MIT – https://github.com/Gilnaa/memoffset
@@ -206,6 +218,7 @@ quote 1.0.47 – Apache-2.0 – https://github.com/dtolnay/quote
 raw-window-handle 0.6.2 – Apache-2.0 – https://github.com/rust-windowing/raw-window-handle
 rayon 1.12.0 – Apache-2.0 – https://github.com/rayon-rs/rayon
 rayon-core 1.13.0 – Apache-2.0 – https://github.com/rayon-rs/rayon
+rc4 0.2.0 – Apache-2.0 – https://github.com/RustCrypto/stream-ciphers
 read-fonts 0.41.0 – Apache-2.0 – https://github.com/googlefonts/fontations
 read-fonts 0.47.0 – Apache-2.0 – https://github.com/googlefonts/fontations
 resvg 0.49.0 – Apache-2.0 – https://github.com/linebender/resvg
@@ -221,6 +234,7 @@ scopeguard 1.2.0 – Apache-2.0 – https://github.com/bluss/scopeguard
 sctk-adwaita 0.10.1 – MIT – https://github.com/PolyMeilex/sctk-adwaita
 serde 1.0.230 – Apache-2.0 – https://github.com/serde-rs/serde
 serde_core 1.0.230 – Apache-2.0 – https://github.com/serde-rs/serde
+sha2 0.11.3 – Apache-2.0 – https://github.com/RustCrypto/hashes
 signal-hook-registry 1.4.9 – Apache-2.0 – https://github.com/vorner/signal-hook
 simd-adler32 0.3.10 – MIT – https://github.com/mcountryman/simd-adler32
 simplecss 0.2.2 – Apache-2.0 – https://github.com/linebender/simplecss
@@ -258,6 +272,7 @@ tinyvec 1.13.3 – Apache-2.0 – https://github.com/Lokathor/tinyvec
 tracing 0.1.45 – MIT – https://github.com/tokio-rs/tracing
 tracing-core 0.1.37 – MIT – https://github.com/tokio-rs/tracing
 ttf-parser 0.25.1 – Apache-2.0 – https://github.com/harfbuzz/ttf-parser
+typenum 1.20.1 – Apache-2.0 – https://github.com/paholg/typenum
 unicase 2.10.0 – Apache-2.0 – https://github.com/seanmonstar/unicase
 unicode-bidi 0.3.18 – Apache-2.0 – https://github.com/servo/unicode-bidi
 unicode-ident 1.0.27 – Apache-2.0 and Unicode-3.0 – https://github.com/dtolnay/unicode-ident
@@ -1127,7 +1142,7 @@ limitations under the License.
 
 ────────────────────────────────────────
 
-For ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_unix 0.24.2, accesskit_winit 0.34.3, adler2 2.0.1, ahash 0.8.17, allocator-api2 0.2.22, arboard 3.7.0, arrayvec 0.7.9, as-raw-xcb-connection 1.0.1, async-broadcast 0.7.2, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, atspi 0.29.0, atspi-common 0.13.0, atspi-proxies 0.13.0, base64 0.23.1, bitflags 2.13.2, blocking 1.7.0, bytemuck 1.25.2, cfg-if 1.0.5, chrono 0.4.46, color 0.3.3, concurrent-queue 2.5.0, const-field-offset 0.2.1, crc32fast 1.5.6, critical-section 1.2.0, crossbeam-channel 0.5.17, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, ctor 0.10.1, cursor-icon 1.2.0, data-url 0.3.2, downcast-rs 1.2.1, dpi 0.1.2, either 1.19.0, enumflags2 0.7.12, equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fdeflate 0.3.7, fearless_simd 1.4.0, femtovg 0.28.0, field-offset 0.3.7, flate2 1.1.11, fnv 1.0.7, font-types 0.12.7, fontique 0.12.0, form_urlencoded 1.2.3, futures 0.3.34, futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-lite 2.7.0, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34, gethostname 1.1.0, getrandom 0.4.4, gif 0.14.2, glow 0.18.0, glutin 0.32.3, glutin_egl_sys 0.7.1, glutin_glx_sys 0.6.1, guillotiere 0.7.0, hashbrown 0.16.1, hashbrown 0.17.2, hayro 0.10.0, hayro-ccitt 0.6.0, hayro-cmap 0.1.2, hayro-font 0.6.0, hayro-interpret 0.10.0, hayro-jbig2 0.5.0, hayro-jpeg2000 0.6.0, hayro-postscript 0.2.0, hayro-syntax 0.10.0, hex 0.4.3, htmlparser 0.2.1, iana-time-zone 0.1.65, idna 1.1.0, idna_adapter 1.2.2, image 0.25.10, image-webp 0.2.5, imgref 1.12.3, itertools 0.15.0, kurbo 0.13.2, libc 0.2.192, linebender_resource_handle 0.1.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, lyon_algorithms 1.0.22, lyon_extra 1.1.0, lyon_geom 1.0.20, lyon_path 1.0.19, memmap2 0.9.12, miniz_oxide 0.8.9, miniz_oxide 0.9.1, moxcms 0.8.2, num-traits 0.2.19, once_cell 1.21.4, ordered-channel 1.2.0, ordered-stream 0.2.1, owned_ttf_parser 0.25.3, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, parlance 0.1.1, parley 0.12.0, parley_data 0.12.0, parley_engine 0.12.0, peniko 0.6.1, percent-encoding 2.3.2, pic-scale 0.7.17, pin-project 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, png 0.18.1, polling 3.12.0, pollster 1.0.3, polycool 0.4.0, portable-atomic 1.15.0, proc-macro2 1.0.107, pxfm 0.2.2, quick-error 2.0.1, quote 1.0.47, raw-window-handle 0.6.2, rayon 1.12.0, rayon-core 1.13.0, read-fonts 0.41.0, read-fonts 0.47.0, resvg 0.49.0, roxmltree 0.21.3, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.7, scoped-tls 1.0.1, scoped-tls-hkt 0.1.5, scopeguard 1.2.0, serde 1.0.230, serde_core 1.0.230, signal-hook-registry 1.4.9, simplecss 0.2.2, siphasher 1.0.5, skrifa 0.44.0, skrifa 0.50.0, smallvec 1.16.7, smol_str 0.2.2, softbuffer 0.4.8, stable_deref_trait 1.2.1, static_assertions 1.1.0, svgtypes 0.16.2, swash 0.2.11, syn 3.0.10, sys-locale 0.3.2, thiserror 1.0.69, thiserror 2.0.21, thread_local 1.1.10, tiny-xlib 0.2.5, tinyvec 1.13.3, ttf-parser 0.25.1, unicase 2.10.0, unicode-bidi 0.3.18, unicode-ident 1.0.27, unicode-linebreak 0.1.5, unicode-script 0.5.9, unicode-segmentation 1.14.0, unicode-vo 0.1.0, url 2.5.9, usvg 0.49.0, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.29.3, vello_common 0.4.0, vello_cpu 0.4.0, vtable 0.5.1, webbrowser 1.2.8, weezl 0.1.12, winit 0.30.13, x11rb 0.13.2, x11rb-protocol 0.13.2, xkeysym 0.2.1, yazi 0.2.2, zeno 0.3.3, zerocopy 0.8.66, zune-core 0.5.5, zune-jpeg 0.5.17, Rust standard library:
+For ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_unix 0.24.2, accesskit_winit 0.34.3, adler2 2.0.1, aes 0.9.4, ahash 0.8.17, allocator-api2 0.2.22, arboard 3.7.0, arrayvec 0.7.9, as-raw-xcb-connection 1.0.1, async-broadcast 0.7.2, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, atspi 0.29.0, atspi-common 0.13.0, atspi-proxies 0.13.0, base64 0.23.1, bitflags 2.13.2, block-buffer 0.12.3, block-padding 0.4.2, blocking 1.7.0, bytemuck 1.25.2, cbc 0.2.1, cfg-if 1.0.5, chrono 0.4.46, cipher 0.5.3, color 0.3.3, concurrent-queue 2.5.0, const-field-offset 0.2.1, cpubits 0.1.1, cpufeatures 0.3.2, crc32fast 1.5.6, critical-section 1.2.0, crossbeam-channel 0.5.17, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, crypto-common 0.2.2, ctor 0.10.1, cursor-icon 1.2.0, data-url 0.3.2, digest 0.11.3, downcast-rs 1.2.1, dpi 0.1.2, either 1.19.0, enumflags2 0.7.12, equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fdeflate 0.3.7, fearless_simd 1.4.0, femtovg 0.28.0, field-offset 0.3.7, flate2 1.1.11, fnv 1.0.7, font-types 0.12.7, fontique 0.12.0, form_urlencoded 1.2.3, futures 0.3.34, futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-lite 2.7.0, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34, gethostname 1.1.0, getrandom 0.4.4, gif 0.14.2, glow 0.18.0, glutin 0.32.3, glutin_egl_sys 0.7.1, glutin_glx_sys 0.6.1, guillotiere 0.7.0, hashbrown 0.16.1, hashbrown 0.17.2, hayro 0.10.0, hayro-ccitt 0.6.0, hayro-cmap 0.1.2, hayro-font 0.6.0, hayro-interpret 0.10.0, hayro-jbig2 0.5.0, hayro-jpeg2000 0.6.0, hayro-postscript 0.2.0, hayro-syntax 0.10.0, hex 0.4.3, htmlparser 0.2.1, hybrid-array 0.4.16, iana-time-zone 0.1.65, idna 1.1.0, idna_adapter 1.2.2, image 0.25.10, image-webp 0.2.5, imgref 1.12.3, inout 0.2.6, itertools 0.15.0, kurbo 0.13.2, libc 0.2.192, linebender_resource_handle 0.1.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, lyon_algorithms 1.0.22, lyon_extra 1.1.0, lyon_geom 1.0.20, lyon_path 1.0.19, md-5 0.11.0, memmap2 0.9.12, miniz_oxide 0.8.9, miniz_oxide 0.9.1, moxcms 0.8.2, num-traits 0.2.19, once_cell 1.21.4, ordered-channel 1.2.0, ordered-stream 0.2.1, owned_ttf_parser 0.25.3, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, parlance 0.1.1, parley 0.12.0, parley_data 0.12.0, parley_engine 0.12.0, peniko 0.6.1, percent-encoding 2.3.2, pic-scale 0.7.17, pin-project 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, png 0.18.1, polling 3.12.0, pollster 1.0.3, polycool 0.4.0, portable-atomic 1.15.0, proc-macro2 1.0.107, pxfm 0.2.2, quick-error 2.0.1, quote 1.0.47, raw-window-handle 0.6.2, rayon 1.12.0, rayon-core 1.13.0, rc4 0.2.0, read-fonts 0.41.0, read-fonts 0.47.0, resvg 0.49.0, roxmltree 0.21.3, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.7, scoped-tls 1.0.1, scoped-tls-hkt 0.1.5, scopeguard 1.2.0, serde 1.0.230, serde_core 1.0.230, sha2 0.11.3, signal-hook-registry 1.4.9, simplecss 0.2.2, siphasher 1.0.5, skrifa 0.44.0, skrifa 0.50.0, smallvec 1.16.7, smol_str 0.2.2, softbuffer 0.4.8, stable_deref_trait 1.2.1, static_assertions 1.1.0, svgtypes 0.16.2, swash 0.2.11, syn 3.0.10, sys-locale 0.3.2, thiserror 1.0.69, thiserror 2.0.21, thread_local 1.1.10, tiny-xlib 0.2.5, tinyvec 1.13.3, ttf-parser 0.25.1, typenum 1.20.1, unicase 2.10.0, unicode-bidi 0.3.18, unicode-ident 1.0.27, unicode-linebreak 0.1.5, unicode-script 0.5.9, unicode-segmentation 1.14.0, unicode-vo 0.1.0, url 2.5.9, usvg 0.49.0, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.29.3, vello_common 0.4.0, vello_cpu 0.4.0, vtable 0.5.1, webbrowser 1.2.8, weezl 0.1.12, winit 0.30.13, x11rb 0.13.2, x11rb-protocol 0.13.2, xkeysym 0.2.1, yazi 0.2.2, zeno 0.3.3, zerocopy 0.8.66, zune-core 0.5.5, zune-jpeg 0.5.17, Rust standard library:
 
                                  Apache License
                            Version 2.0, January 2004
