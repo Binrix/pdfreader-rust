@@ -7,11 +7,15 @@
 # Usage, for one file or for two folders with files of the same names:
 #   tools\check-saved-with-windows.ps1 -Saved C:\temp\saved.pdf -Original C:\temp\original.pdf
 #   tools\check-saved-with-windows.ps1 -Saved C:\temp\saved -Original corpus
+#
+# With -Moved, the first page has been deleted and the second one moved to the end. Then this tells
+# whether the first, the middle and the last page are the right ones.
 
 param(
     [Parameter(Mandatory)][string]$Saved,
     [Parameter(Mandatory)][string]$Original,
     [int]$Processes = 8,
+    [switch]$Moved,
     # Only for the processes that this script starts itself.
     [int]$Part = -1
 )
@@ -23,7 +27,9 @@ $isFolder = Test-Path -LiteralPath $Saved -PathType Container
 
 if ($isFolder -and $Part -lt 0) {
     $jobs = 0..($Processes - 1) | ForEach-Object {
-        Start-Job -FilePath $PSCommandPath -ArgumentList $Saved, $Original, $Processes, $_
+        Start-Job -ArgumentList $PSCommandPath, $Saved, $Original, $Processes, $Moved, $_ -ScriptBlock {
+            & $args[0] -Saved $args[1] -Original $args[2] -Processes $args[3] -Moved:$args[4] -Part $args[5]
+        }
     }
     $rows = @($jobs | Receive-Job -Wait -AutoRemoveJob | Sort-Object File)
     '| File | Pages | First page | Last page |'
@@ -31,6 +37,7 @@ if ($isFolder -and $Part -lt 0) {
     foreach ($row in $rows) { "| $($row.File) | $($row.Pages) | $($row.First) | $($row.Last) |" }
     ''
     $rows | Group-Object First | Sort-Object Count -Descending | ForEach-Object { "First page: $($_.Count) $($_.Name)" }
+    if ($Moved) { $rows | Group-Object Middle | Sort-Object Count -Descending | ForEach-Object { "Middle page: $($_.Count) $($_.Name)" } }
     $rows | Group-Object Last | Sort-Object Count -Descending | ForEach-Object { "Last page: $($_.Count) $($_.Name)" }
     return
 }
@@ -133,8 +140,27 @@ function Get-Turn($old, $new, [int]$number) {
     "$(90 * $best) degrees"
 }
 
+# Tells whether a page is the one that it should be, and not one of those beside that.
+function Get-Origin($old, $new, [int]$number, [int]$expected) {
+    $scale = 600 / $old.GetPage($expected).Size.Width
+    $b = Get-Picture $new $number $scale
+    $far = [double]::MaxValue
+    foreach ($page in $expected, ($expected - 1), ($expected + 1)) {
+        if ($page -lt 0 -or $page -ge $old.PageCount) { continue }
+        $a = Get-Picture $old $page $scale
+        $d = [Turned]::Differences($a.Bytes, $a.Width, $a.Height, $b.Bytes, $b.Width, $b.Height)[0]
+        if ($page -eq $expected) {
+            if ($a.Width -ne $b.Width -or $a.Height -ne $b.Height) { return 'WRONG SIZE' }
+            $own = $d
+        } else { $far = [Math]::Min($far, $d) }
+    }
+    if ($own -gt 0.5) { return 'ANOTHER ONE' }
+    if ($far - $own -lt 0.2) { return 'right, but so would be the one beside it' }
+    'right'
+}
+
 function Test-File([string]$savedFile, [string]$originalFile) {
-    $row = [ordered]@{ File = [IO.Path]::GetFileName($savedFile); Pages = ''; First = ''; Last = '' }
+    $row = [ordered]@{ File = [IO.Path]::GetFileName($savedFile); Pages = ''; First = ''; Middle = ''; Last = '' }
     try { $new = Open-Pdf $savedFile } catch { $new = $null }
     try { $old = Open-Pdf $originalFile } catch { $old = $null }
     if ($new) { $row.Pages = $new.PageCount }
@@ -142,8 +168,14 @@ function Test-File([string]$savedFile, [string]$originalFile) {
         $row.First = if ($old) { 'DOES NOT OPEN' } else { 'neither opens' }
     } elseif (-not $old) {
         $row.First = 'only the saved one opens'
-    } elseif ($new.PageCount -ne $old.PageCount) {
+    } elseif ($new.PageCount -ne $old.PageCount - [int][bool]$Moved) {
         $row.First = "WRONG COUNT, $($old.PageCount) before"
+    } elseif ($Moved) {
+        $last = $new.PageCount - 1
+        $middle = [Math]::Floor($last / 2)
+        $row.First = Get-Origin $old $new 0 $(if ($last -eq 0) { 1 } else { 2 })
+        $row.Middle = if ($last -gt 1) { Get-Origin $old $new $middle ($middle + 2) } else { 'none' }
+        $row.Last = if ($last -gt 0) { Get-Origin $old $new $last 1 } else { 'the only one' }
     } else {
         $row.First = Get-Turn $old $new 0
         $row.Last = if ($old.PageCount -gt 1) { Get-Turn $old $new ($old.PageCount - 1) } else { 'the only one' }
