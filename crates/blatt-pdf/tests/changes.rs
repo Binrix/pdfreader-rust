@@ -14,6 +14,10 @@ const WHITE: [u8; 4] = [255; 4];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const YELLOW: [u8; 3] = [255, 230, 51];
 
+fn open(file: impl Into<Arc<[u8]>>) -> Result<Original, EditError> {
+    Original::open(&PdfFile::new(file))
+}
+
 /// Writes a file of objects with these numbers and generations and a table that lists them.
 fn file(objects: &[(u32, u16, &str)], trailer: &str) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
@@ -90,7 +94,7 @@ fn highlighted(areas: &[[f32; 4]]) -> Changes {
 
 /// Changes a file in both ways, and checks the results.
 fn both(file: impl Into<Arc<[u8]>>, changes: &Changes) -> [Arc<[u8]>; 2] {
-    let original = Original::open(file).unwrap();
+    let original = open(file).unwrap();
     let appended = original.append(changes).unwrap();
     original.check(changes, &appended).unwrap();
     [appended, original.rewrite(changes).unwrap()]
@@ -137,7 +141,7 @@ fn everything(file: &Arc<[u8]>) -> String {
 #[test]
 fn the_original_stays_byte_for_byte() {
     let file = a4_with_black_corner();
-    let original = Original::open(Arc::clone(&file)).unwrap();
+    let original = open(Arc::clone(&file)).unwrap();
     let unchanged = original.append(&Changes::none(1)).unwrap();
     assert!(Arc::ptr_eq(&unchanged, &file));
 
@@ -158,11 +162,11 @@ fn the_original_stays_byte_for_byte() {
 
 #[test]
 fn rewriting_always_gives_the_same_bytes() {
-    let original = Original::open(pages(3)).unwrap();
+    let original = open(pages(3)).unwrap();
     let changes = order(&[2, 0]);
     let written = original.rewrite(&changes).unwrap();
     assert_eq!(written, original.rewrite(&changes).unwrap());
-    let again = Original::open(pages(3)).unwrap();
+    let again = open(pages(3)).unwrap();
     assert_eq!(written, again.rewrite(&changes).unwrap());
 }
 
@@ -375,7 +379,7 @@ fn a_removed_page_leaves_the_file_when_it_is_rewritten() {
     let extra = format!("/OpenAction [{removed} 0 R /Fit]");
     let file = b.finish(tree, &[first, removed, last], &extra);
 
-    let original = Original::open(file).unwrap();
+    let original = open(file).unwrap();
     let changes = order(&[0, 2]);
     assert!(original.needs_rewrite(&changes));
     assert!(!original.needs_rewrite(&order(&[2, 1, 0])));
@@ -393,7 +397,7 @@ fn a_removed_page_leaves_the_file_when_it_is_rewritten() {
 
 #[test]
 fn appending_keeps_the_form_of_the_cross_references() {
-    let table = Original::open(pages(2)).unwrap();
+    let table = open(pages(2)).unwrap();
     // The newest cross-references are found with the last number of the file.
     let newest = |file: &[u8]| {
         let text = String::from_utf8_lossy(file).into_owned();
@@ -404,17 +408,14 @@ fn appending_keeps_the_form_of_the_cross_references() {
     assert!(newest(&appended).starts_with(b"xref\n"));
 
     let packed = table.rewrite(&Changes::none(2)).unwrap();
-    let packed = Original::open(packed).unwrap();
+    let packed = open(packed).unwrap();
     let appended = packed.append(&order(&[1, 0])).unwrap();
     let section = String::from_utf8_lossy(&newest(&appended)).into_owned();
     assert!(section.contains("/Type/XRef"), "{section}");
     assert_eq!(sizes(&appended), [(100, 110), (100, 100)]);
 
     // What was appended can be appended to.
-    let twice = Original::open(appended)
-        .unwrap()
-        .append(&order(&[1, 0]))
-        .unwrap();
+    let twice = open(appended).unwrap().append(&order(&[1, 0])).unwrap();
     assert_eq!(sizes(&twice), [(100, 100), (100, 110)]);
 }
 
@@ -552,7 +553,7 @@ fn all_parts_of_a_file_count() {
         }
     }
     let nowhere = in_two_parts(|_, this| table("/Prev 5", this));
-    let original = Original::open(nowhere).unwrap();
+    let original = open(nowhere).unwrap();
     assert_eq!(original.append(&turned(1)), Err(EditError::Damaged));
 }
 
@@ -570,7 +571,7 @@ fn an_older_part_may_be_the_one_that_says_it_is_encrypted() {
         assert!(older < this);
         format!("{first}xref\n0 0\n{second}\nstartxref\n{position}\n%%EOF\n")
     });
-    let refused = Original::open(source).unwrap_err();
+    let refused = open(source).unwrap_err();
     assert!(matches!(refused, EditError::Encrypted), "{refused:?}");
 }
 
@@ -579,7 +580,7 @@ fn absurd_numbers_are_damage() {
     for size in ["8388608", "4294967295"] {
         let source = String::from_utf8(nested()).unwrap();
         let source = source.replace("/Size 12", &format!("/Size {size}"));
-        let original = Original::open(source.into_bytes()).unwrap();
+        let original = open(source.into_bytes()).unwrap();
         assert!(original.needs_rewrite(&Changes::none(3)), "{size}");
         assert_eq!(
             sizes(&original.rewrite(&Changes::none(3)).unwrap()).len(),
@@ -664,7 +665,7 @@ fn a_file_keeps_its_description_and_the_first_part_of_its_id() {
     let damaged = String::from_utf8(source)
         .unwrap()
         .replace("startxref\n", "startxref\n9");
-    let original = Original::open(damaged.into_bytes()).unwrap();
+    let original = open(damaged.into_bytes()).unwrap();
     check(&original.rewrite(&turned(1)).unwrap());
 }
 
@@ -679,45 +680,39 @@ fn damaged_files_are_only_rewritten() {
         // Only a single entry is wrong.
         good.replacen("0000000009 00000 n", "0000000019 00000 n", 1),
     ] {
-        let original = Original::open(damaged.into_bytes()).unwrap();
+        let original = open(damaged.into_bytes()).unwrap();
         let changes = order(&[2, 1]);
         assert_eq!(original.append(&changes), Err(EditError::Damaged));
         assert!(original.needs_rewrite(&Changes::none(3)));
         let file = original.rewrite(&changes).unwrap();
         assert_eq!(sizes(&file), [(300, 100), (200, 100)]);
         // And then they are as good as any other.
-        let repaired = Original::open(file).unwrap();
+        let repaired = open(file).unwrap();
         repaired.append(&order(&[1, 0])).unwrap();
     }
 }
 
 #[test]
-fn encrypted_files_are_refused_in_any_state() {
+fn locked_files_are_refused_without_their_password_in_any_state() {
     let locked = locked::FILES.iter().chain(&locked::SAME);
-    let mut files: Vec<Vec<u8>> = locked.map(|(_, file)| file.to_vec()).collect();
-    // This one opens without a password.
-    files.push(pdf::protected(-1, [("/MediaBox [0 0 100 100]", "0 0 9 9 re f")]).to_vec());
-    for file in files {
-        assert_eq!(
-            Original::open(file.clone()).unwrap_err(),
-            EditError::Encrypted
-        );
+    for (_, file) in locked {
+        assert_eq!(open(*file).unwrap_err(), EditError::WrongKey);
         // Without the way to its trailer, hayro has to look for it.
         let end = file
             .windows(9)
             .rposition(|text| text == b"startxref")
             .unwrap();
-        let refused = Original::open(file[..end].to_vec()).unwrap_err();
+        let refused = open(file[..end].to_vec()).unwrap_err();
         assert!(matches!(
             refused,
-            EditError::Encrypted | EditError::Unreadable
+            EditError::WrongKey | EditError::Unreadable
         ));
     }
 }
 
 #[test]
 fn a_file_with_a_wrong_number_of_pages_is_not_saved() {
-    let original = Original::open(pages(3)).unwrap();
+    let original = open(pages(3)).unwrap();
     let two = original.append(&order(&[0, 1])).unwrap();
     let wrong = EditError::WrongPageCount {
         expected: 3,
@@ -742,7 +737,7 @@ fn guessed_pages_are_not_saved() {
         ],
         "/Size 6 /Root 1 0 R",
     );
-    let original = Original::open(source.clone()).unwrap();
+    let original = open(source.clone()).unwrap();
     assert_eq!(original.page_count(), 2);
     assert_eq!(
         original.rewrite(&Changes::none(2)),
@@ -754,7 +749,7 @@ fn guessed_pages_are_not_saved() {
     let source = String::from_utf8(source)
         .unwrap()
         .replace("/Contents (Note)", "/Notes    (Note)");
-    let original = Original::open(source.into_bytes()).unwrap();
+    let original = open(source.into_bytes()).unwrap();
     assert_eq!(original.page_count(), 1);
     assert_eq!(
         sizes(&original.rewrite(&Changes::none(1)).unwrap()),
@@ -764,7 +759,7 @@ fn guessed_pages_are_not_saved() {
 
 #[test]
 fn changes_have_to_fit_the_file() {
-    let original = Original::open(pages(2)).unwrap();
+    let original = open(pages(2)).unwrap();
     let bad = [
         order(&[]),
         order(&[0, 2]),
@@ -806,7 +801,7 @@ fn signatures_are_told_from_fields_for_one() {
             (9, 0, "<< /FT /Tx /T (text) /V (Sig) >>"),
         ];
         let file = file(&objects, "/Size 10 /Root 1 0 R");
-        Original::open(file).unwrap().is_signed()
+        open(file).unwrap().is_signed()
     };
     assert!(!is_signed("", "") && !is_signed("4 0 R 9 0 R", ""));
     assert!(is_signed("9 0 R 4 0 R 5 0 R", ""));
@@ -815,5 +810,5 @@ fn signatures_are_told_from_fields_for_one() {
     assert!(is_signed("", "/Perms << /DocMDP 6 0 R >>"));
     // That is by a program, not by a person.
     assert!(!is_signed("", "/Perms << /UR3 6 0 R >>"));
-    assert!(!Original::open(pages(1)).unwrap().is_signed());
+    assert!(!open(pages(1)).unwrap().is_signed());
 }

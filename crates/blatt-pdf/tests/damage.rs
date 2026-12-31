@@ -5,16 +5,20 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, Rect};
+use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, PdfFile, Rect};
 use blatt_testkit::damage::Damage;
-use blatt_testkit::pdf;
+use blatt_testkit::{locked, pdf};
 
 /// Damaged versions of each file. The corpus tool tries many more, on real files.
 const ROUNDS: u64 = 4000;
 /// More than any of these small files can take, even on a slow computer.
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// Files of each form: with a table, with packed objects, and with both ways of appending.
+fn open(file: impl Into<Arc<[u8]>>) -> Result<Original, EditError> {
+    Original::open(&PdfFile::new(file))
+}
+
+/// Files of each form: with a table, with packed objects, with both ways of appending, and encrypted.
 fn files() -> Vec<Arc<[u8]>> {
     let pages = |count: usize| {
         let page = |i| {
@@ -26,13 +30,15 @@ fn files() -> Vec<Arc<[u8]>> {
         pdf::document((0..count).map(|i| (page(i), "BT /F 12 Tf (Text) Tj ET")))
     };
     let table = pages(4);
-    let original = Original::open(Arc::clone(&table)).unwrap();
+    let original = open(Arc::clone(&table)).unwrap();
     let packed = original.rewrite(&Changes::none(4)).unwrap();
     let on_table = original.append(&changes(4)).unwrap();
-    let original = Original::open(Arc::clone(&packed)).unwrap();
+    let original = open(Arc::clone(&packed)).unwrap();
     let on_packed = original.append(&changes(4)).unwrap();
     let image = pdf::a4_with_image("", pdf::FULL_PAGE, (8, 8), "/I Do");
-    vec![table, packed, on_table, on_packed, image, full()]
+    // Rewritten, all of it would be in a single stream, of which any damage leaves nothing.
+    let locked = locked::OPEN[0].1.into();
+    vec![table, packed, on_table, on_packed, image, full(), locked]
 }
 
 /// A small file that tells about its pages in all the places where that is possible.
@@ -107,7 +113,7 @@ fn changes(page_count: usize) -> Changes {
 
 /// Writes a file in both ways and returns how many of them have worked.
 fn write(data: Vec<u8>) -> usize {
-    let Ok(original) = Original::open(data) else {
+    let Ok(original) = open(data) else {
         return 0;
     };
     // hayro opens some files in which it finds no pages.
@@ -121,7 +127,7 @@ fn write(data: Vec<u8>) -> usize {
     let is_good = appended.is_ok_and(|file| original.check(&changes, &file).is_ok());
     let rewritten = original.rewrite(&changes);
     if let Ok(file) = &rewritten {
-        let again = Original::open(Arc::clone(file)).expect("it is whole again");
+        let again = open(Arc::clone(file)).expect("it is whole again");
         assert_eq!(again.page_count(), changes.pages.len());
         again
             .append(&changes)
@@ -132,7 +138,7 @@ fn write(data: Vec<u8>) -> usize {
     if !fewer.pages.is_empty()
         && let Ok(file) = original.rewrite(&fewer)
     {
-        let again = Original::open(file).expect("it is whole again");
+        let again = open(file).expect("it is whole again");
         assert_eq!(again.page_count(), fewer.pages.len());
     }
     usize::from(is_good) + usize::from(rewritten.is_ok())

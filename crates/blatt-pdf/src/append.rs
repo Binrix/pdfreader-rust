@@ -37,6 +37,9 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
             .zip(&ids)
             .any(|(page, id)| page.is_changed() && id.is_none());
 
+    let mut unchanged = Unchanged {
+        is_encrypted: original.protection.is_some(),
+    };
     let mut tail = Tail::new(original, newest);
     let tree = match needs_tree {
         true => {
@@ -72,7 +75,7 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
             tail.add(annotation, |out| {
                 objects.write_annotation(out, id, appearance)
             })?;
-            tail.add(appearance, |out| objects.write_appearance(out))?;
+            tail.add_stream(appearance, &objects.appearance, &objects.content)?;
             annotations.push(annotation);
         }
         let position = position.as_ref();
@@ -85,7 +88,7 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
                 &annotations,
                 position,
                 entries,
-                &mut Unchanged,
+                &mut unchanged,
             );
         })?;
     }
@@ -99,13 +102,13 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         let catalog = pdf.xref().get::<Dict<'_>>(id);
         let (catalog, id) = catalog.zip(Reference::to(id)).ok_or(EditError::Damaged)?;
         let catalog = Value::with(&catalog, entries);
-        tail.add(id, |out| catalog.write(out, &mut Unchanged))?;
+        tail.add(id, |out| catalog.write(out, &mut unchanged))?;
     }
     if tail.places.is_empty() {
         return Ok(Arc::clone(data));
     }
 
-    // Everything else in the trailer goes on, as the standard asks for.
+    // Everything else in the trailer goes on, as the standard asks for. None of it is encrypted.
     let about_itself = [
         SIZE,
         PREV,
@@ -119,7 +122,12 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         ID,
     ];
     let mut entries = Vec::new();
-    write::entries(&mut entries, &trailer, &about_itself, &mut Unchanged);
+    write::entries(
+        &mut entries,
+        &trailer,
+        &about_itself,
+        &mut Unchanged::default(),
+    );
     entries.extend(b"/Prev");
     write::integer(&mut entries, newest.position as i64);
     if let Some(first) = id::first(&trailer) {
@@ -176,8 +184,38 @@ impl<'a> Tail<'a> {
         Ok(Reference::first(self.highest))
     }
 
-    /// Adds an object, which replaces an older one with the same reference.
+    /// Adds an object that is no stream, which replaces an older one with the same reference.
     fn add(
+        &mut self,
+        reference: Reference,
+        body: impl FnOnce(&mut Vec<u8>),
+    ) -> Result<(), EditError> {
+        let Some(protection) = &self.original.protection else {
+            return self.add_written(reference, body);
+        };
+        let mut open = Vec::new();
+        body(&mut open);
+        let body = protection.strings(reference, &open)?;
+        self.add_written(reference, |out| out.extend(body))
+    }
+
+    /// Adds a stream with `entries` in its dictionary, which go without the length.
+    fn add_stream(
+        &mut self,
+        reference: Reference,
+        entries: &[u8],
+        data: &[u8],
+    ) -> Result<(), EditError> {
+        let Some(protection) = &self.original.protection else {
+            return self.add_written(reference, |out| write::stream(out, entries, data));
+        };
+        let entries = protection.strings(reference, entries)?;
+        let data = protection.data(protection.key.streams(), reference, data)?;
+        self.add_written(reference, |out| write::stream(out, &entries, &data))
+    }
+
+    /// Adds an object that is encrypted if it has to be.
+    fn add_written(
         &mut self,
         reference: Reference,
         body: impl FnOnce(&mut Vec<u8>),

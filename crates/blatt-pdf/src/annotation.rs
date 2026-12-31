@@ -94,11 +94,6 @@ impl Objects {
         write::reference(out, appearance);
         out.extend(b">>>>");
     }
-
-    /// Writes the stream that draws the annotation.
-    pub fn write_appearance(&self, out: &mut Vec<u8>) {
-        write::stream(out, &self.appearance, &self.content);
-    }
 }
 
 fn numbers(out: &mut Vec<u8>, numbers: &[f64]) {

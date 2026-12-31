@@ -5,7 +5,12 @@
 
 use std::io::Write as _;
 
-use hayro_syntax::object::{Dict, MaybeRef, Number, Object, ObjectIdentifier};
+use hayro_syntax::object::String as PdfString;
+use hayro_syntax::object::dict::keys::CONTENTS;
+use hayro_syntax::object::{Dict, FromBytes, MaybeRef, Number, Object, ObjectIdentifier};
+
+/// The entry that tells which bytes of the file a signature is for.
+const BYTE_RANGE: &[u8] = b"ByteRange";
 
 /// Number and generation of an object in the new file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,14 +41,24 @@ impl Reference {
 pub trait References {
     /// Returns the new place of `id`, or `None` if the new file goes without that object.
     fn find(&mut self, id: ObjectIdentifier) -> Option<Reference>;
+
+    /// Returns whether the strings of the object are encrypted afterwards.
+    fn is_encrypted(&self) -> bool;
 }
 
 /// For objects that keep their numbers.
-pub struct Unchanged;
+#[derive(Default)]
+pub struct Unchanged {
+    pub is_encrypted: bool,
+}
 
 impl References for Unchanged {
     fn find(&mut self, id: ObjectIdentifier) -> Option<Reference> {
         Reference::to(id)
+    }
+
+    fn is_encrypted(&self) -> bool {
+        self.is_encrypted
     }
 }
 
@@ -84,6 +99,35 @@ pub fn string(out: &mut Vec<u8>, text: &[u8]) {
         }
     }
     out.push(b')');
+}
+
+/// Reads what [`string`] has written at the start of `text`, and returns it with the rest.
+pub fn read_string(text: &[u8]) -> (Vec<u8>, &[u8]) {
+    let mut string = Vec::new();
+    let mut bytes = text.iter();
+    bytes.next();
+    let mut next = || *bytes.next().expect("every string has an end");
+    loop {
+        string.push(match next() {
+            b')' => break,
+            b'\\' => match next() {
+                b'r' => b'\r',
+                b'n' => b'\n',
+                byte => byte,
+            },
+            byte => byte,
+        });
+    }
+    (string, bytes.as_slice())
+}
+
+/// Writes a string that is never encrypted.
+fn open_string(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'<');
+    for byte in text {
+        write!(out, "{byte:02X}").expect("memory takes everything");
+    }
+    out.push(b'>');
 }
 
 pub fn integer(out: &mut Vec<u8>, number: impl Into<i64>) {
@@ -156,11 +200,28 @@ pub fn entries(
     references: &mut impl References,
 ) {
     for (key, value) in dict.entries() {
-        if !except.contains(&key.as_ref()) {
-            name(out, key.as_ref());
+        if except.contains(&key.as_ref()) {
+            continue;
+        }
+        name(out, key.as_ref());
+        if *key == *CONTENTS
+            && references.is_encrypted()
+            && let Some(signature) = signature(dict)
+        {
+            open_string(out, &signature);
+        } else {
             self::value(out, &value, references);
         }
     }
+}
+
+/// Returns the signature in `dict` as it is in the file, if there is one.
+///
+/// It is the only string of an object that is not encrypted, because it is calculated from the
+/// encrypted file. hayro decrypts it all the same.
+fn signature<'a>(dict: &Dict<'a>) -> Option<PdfString<'a>> {
+    dict.contains_key(BYTE_RANGE).then_some(())?;
+    Dict::from_bytes(dict.data())?.get(CONTENTS)
 }
 
 /// Writes a stream with `entries` in its dictionary, which go without the length.
@@ -192,7 +253,7 @@ mod tests {
     fn again(source: &str) -> String {
         let mut out = Vec::new();
         let read = Object::from_bytes(source.as_bytes()).unwrap();
-        object(&mut out, &read, &mut Unchanged);
+        object(&mut out, &read, &mut Unchanged::default());
         String::from_utf8(out).unwrap()
     }
 
@@ -230,6 +291,8 @@ mod tests {
             panic!("no string");
         };
         assert_eq!(read.as_bytes(), all);
+        out.extend(b"/Next(one)");
+        assert_eq!(read_string(&out), (all.clone(), &b"/Next(one)"[..]));
 
         let mut out = Vec::new();
         name(&mut out, &all);
@@ -254,6 +317,10 @@ mod tests {
         impl References for Nothing {
             fn find(&mut self, _: ObjectIdentifier) -> Option<Reference> {
                 None
+            }
+
+            fn is_encrypted(&self) -> bool {
+                false
             }
         }
         let read = Object::from_bytes(b"[1 0 R 2]").unwrap();

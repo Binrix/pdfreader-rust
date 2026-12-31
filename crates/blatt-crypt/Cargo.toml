@@ -1,0 +1,25 @@
+[package]
+name = "blatt-crypt"
+description = "The encryption of PDF files: passwords, the key of a file and what is encrypted with it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hayro-syntax.workspace = true
+# All ciphers and hashes, which are never written here.
+aes = "0.9.4"
+cbc = "0.2.1"
+md-5 = { version = "0.11.0", default-features = false }
+rc4 = "0.2.0"
+sha2 = { version = "0.11.3", default-features = false }
+# Random numbers of the system.
+getrandom = "0.4.4"
+
+[dev-dependencies]
+blatt-testkit.workspace = true
+
+[lints]
+workspace = true

@@ -4,7 +4,7 @@ Stand: 30. Dezember 2026 · Schritt 22 aus dem [Fahrplan](fahrplan.md), geplant 
 
 Blatt dreht Seiten, einzeln oder mehrere auf einmal, macht das rückgängig und speichert es in dieselbe oder eine andere Datei. Es ist der erste Schritt, in dem Blatt eine PDF verändert. Auf seinem Gerüst bauen die nächsten auf.
 
-Kurzfassung: Eine gedrehte Seite steht im nächsten Bild, im Median nach 2 bis 4 ms. In Textdokumenten ist sie nach 9 bis 21 ms neu gezeichnet, gefordert waren 50 ms. Speichern dauert bei 18 MB 18 ms statt der erlaubten 200. Start und Bildrate sind so wie vorher. Bricht das Speichern ab, bleibt das Original heil. Der PDF-Leser von Windows zeigt die gespeicherten Dateien richtig gedreht. Verschlüsselte Dateien lassen sich noch nicht ändern. Unter Linux und macOS ist nichts davon ausprobiert.
+Kurzfassung: Eine gedrehte Seite steht im nächsten Bild, im Median nach 2 bis 4 ms. In Textdokumenten ist sie nach 9 bis 21 ms neu gezeichnet, gefordert waren 50 ms. Speichern dauert bei 18 MB 18 ms statt der erlaubten 200. Start und Bildrate sind so wie vorher. Bricht das Speichern ab, bleibt das Original heil. Der PDF-Leser von Windows zeigt die gespeicherten Dateien richtig gedreht. Verschlüsselte Dateien ließen sich damals nicht ändern, das geht seit [Schritt 28](verschluesselt-speichern.md). Unter Linux und macOS ist nichts davon ausprobiert.
 
 ## Bedienung
 
@@ -31,14 +31,12 @@ Kurzfassung: Eine gedrehte Seite steht im nächsten Bild, im Median nach 2 bis 4
 | Datei | Was Blatt tut |
 | --- | --- |
 | verbietet das Ändern der Seiten | Bearbeiten bleibt aus: „The author of this document does not allow changing its pages“. Mit dem Passwort des Eigentümers gilt das Verbot nicht |
-| verschlüsselt | Bearbeiten bleibt aus: „This document is encrypted, and Blatt cannot change such files yet“. Das kommt mit Schritt 28. Eine Kopie mit „Save as…“ geht, sie ist Byte für Byte gleich |
+| verschlüsselt | geht wie jede andere und bleibt geschützt, siehe [verschluesselt-speichern.md](verschluesselt-speichern.md). Nur wenn Blatt die Verschlüsselung nicht sicher kennt, bleibt Bearbeiten aus. Eine Kopie mit „Save as…“ geht auch dann, sie ist Byte für Byte gleich |
 | zu stark beschädigt | Bearbeiten bleibt aus. Betrifft im Testkorpus eine Datei |
 | beschädigt | Vor dem ersten Speichern sagt Blatt, dass es die Datei ganz neu schreibt und dabei repariert, und bietet eine Kopie an |
 | digital signiert | Vor dem ersten Speichern warnt Blatt, dass die Signatur danach als ungültig gelten kann, und schlägt eine Kopie vor |
 | schreibgeschützt, ohne Rechte im Ordner, Platte voll, in einem anderen Programm geöffnet | Blatt nennt den Grund und bietet „Save as…“ an. Die Änderungen bleiben |
 | inzwischen von einem anderen Programm geändert | Blatt überschreibt nicht, sondern fragt: Kopie, ersetzen oder abbrechen |
-
-Weil nur verschlüsselte Dateien etwas verbieten können und Blatt die noch gar nicht ändert, unterscheiden sich die ersten beiden Zeilen heute nur in der Meldung.
 
 ## So funktioniert es
 

@@ -1,15 +1,16 @@
 # PDFs schreiben
 
-Stand: 31. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in Schritt 23
+Stand: 31. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in Schritt 23. Verschlüsselte Dateien kamen mit [Schritt 28](verschluesselt-speichern.md) dazu
 
 `blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. Die App benutzt davon seit Schritt 22 das Drehen ([drehen-speichern.md](drehen-speichern.md)) und seit Schritt 23 das Umsortieren und Weglassen ([seiten-loeschen.md](seiten-loeschen.md)).
 
-Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
+Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 90 ergänzen und 94 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
 
 ## Benutzen
 
 ```rust
-let original = Original::open(bytes)?;
+let file = PdfFile::new(bytes).with_password(password);
+let original = Original::open(&file)?;
 let mut changes = Changes::none(original.page_count());
 changes.pages[0].quarter_turns = 1;
 
@@ -19,7 +20,7 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 
 - **`Original`** ist die Datei, wie sie geöffnet wurde. Sie wird einmal gelesen und ändert sich nie. Das Öffnen gehört in den Hintergrund, weil es bei großen Dateien bis zu 70 ms dauert, siehe [Zeit](#zeit).
 - **`Changes`** ist die vollständige Liste der Änderungen seit dem Öffnen. Sie nennt alle Seiten der neuen Datei in ihrer Reihenfolge, jede mit Drehung und neuen Anmerkungen. Wer fehlt, fällt weg.
-- **Heraus kommen** die Bytes der ganzen Datei oder ein `EditError`. Dieselben Änderungen ergeben immer dieselben Bytes.
+- **Heraus kommen** die Bytes der ganzen Datei oder ein `EditError`. Dieselben Änderungen ergeben immer dieselben Bytes, außer bei verschlüsselten Dateien: Dort stecken Zufallswerte darin.
 - **Positionen** gelten wie in `blatt-text` und `blatt-render`: in Punkten ab der linken oberen Ecke der Seite, so wie das Original sie zeigt.
 
 | Funktion | Aufgabe |
@@ -32,7 +33,9 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 
 | Fehler | Bedeutung |
 | --- | --- |
-| `Encrypted` | Die Datei ist verschlüsselt. Geht erst mit Schritt 28 |
+| `Encrypted` | Die Datei ist auf eine Art verschlüsselt, die Blatt nicht sicher kennt |
+| `WrongKey` | Das Passwort führt zu keinem Schlüssel, der zum Prüfwert in der Datei passt |
+| `NoRandomNumbers` | Das System liefert keine Zufallswerte, ohne die sich nichts verschlüsseln lässt |
 | `Damaged` | Die Querverweise sind beschädigt, Anhängen geht nicht. Neu schreiben meist schon |
 | `NoPageTree` | Der Seitenbaum ist zerstört, und hayro hat etwas für eine Seite gehalten, das keine ist |
 | `WrongPageCount` | Das Ergebnis hat eine andere Seitenzahl als verlangt |
@@ -58,6 +61,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 | `write` | einzelne Werte und Objekte schreiben |
 | `id` | die Kennung der Datei (`/ID`) |
 | `signed` | ob jemand die Datei signiert hat |
+| `protection` | verschlüsselt, was in eine geschützte Datei kommt |
 
 ### Anhängen
 
@@ -81,11 +85,13 @@ Sie multipliziert ihre Farbe mit der Seite, damit der Text durchscheint. Das Ers
 
 ### Verschlüsselte Dateien
 
-Blatt lehnt sie ab, auch wenn sie sich ohne Passwort öffnen. Drei Prüfungen greifen ineinander: `/Encrypt` in allen Teilen der Querverweise, bei beschädigten Dateien an beliebiger Stelle, und beim Neuschreiben bricht der erste Datenblock ab, den hayro entschlüsselt hat.
+Was hinzukommt, verschlüsselt Blatt wie den Rest der Datei, siehe [verschluesselt-speichern.md](verschluesselt-speichern.md). Wer hier etwas ergänzt, muss nur eines beachten: Objekte gehen durch `Tail::add` und `Tail::add_stream` beim Anhängen, durch `File::add` und `File::add_stream` beim Neuschreiben. Dort werden sie verschlüsselt, vorher ist alles lesbar.
 
-Schritt 28 braucht dafür zwei Stellen: Alle Texte gehen durch `write::string`, alle Datenblöcke durch `write::stream`.
+Ob eine Datei verschlüsselt ist, zeigt `/Encrypt` in allen Teilen der Querverweise, bei beschädigten Dateien an beliebiger Stelle. Beim Neuschreiben kommt eine Gegenprobe dazu: Hat hayro einen Datenblock entschlüsselt, obwohl die Datei als unverschlüsselt gilt, oder umgekehrt, bricht Blatt ab.
 
 ## Geprüft
+
+Die Zahlen in diesem Abschnitt sind die von Schritt 21, ohne verschlüsselte Dateien. Schritt 28 hat nachgeprüft, dass alle unverschlüsselten Dateien Byte für Byte dasselbe ergeben.
 
 ### Mit hayro
 
@@ -196,5 +202,4 @@ Alle anderen Tests laufen ohne Korpus mit `cargo test -p blatt-pdf`.
 **Fehlt**
 
 - Das Änderungsdatum der Datei bleibt das alte. `blatt-pdf` kennt keine Uhr, weil dieselben Änderungen dieselben Bytes ergeben sollen; das Datum müsste mit den Änderungen hereinkommen.
-- Verschlüsselte Dateien (Schritt 28)
 - Bei Dateien, deren Querverweise im Kreis führen (`qpdf-append-xref-loop`), hängt Blatt an, ohne sie zu reparieren. Jeder Leser muss sie weiter selbst durchsuchen.

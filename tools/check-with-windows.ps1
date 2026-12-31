@@ -7,10 +7,16 @@
 # Usage:
 #   cargo run --release -p blatt-pdf --example corpus -- check --out C:\temp\changed corpus
 #   tools\check-with-windows.ps1 -Changed C:\temp\changed [-Corpus corpus]
+#
+# Files that need a password are opened with one of $Passwords. Windows does not know the latest
+# encryption, revision 6.
 
 param(
     [Parameter(Mandatory)][string]$Changed,
     [string]$Corpus = (Join-Path (Split-Path -Parent $PSScriptRoot) 'corpus'),
+    # For the corpus, and for the files in crates\blatt-testkit\src\locked. This file is plain
+    # ASCII, because Windows PowerShell reads others by the settings of the system.
+    [string[]]$Passwords = @('view', "Schl$([char]0xFC)ssel"),
     [int]$Processes = 8,
     # Only for the processes that this script starts itself.
     [int]$Part = -1
@@ -25,7 +31,7 @@ $checks = 'Highlight', 'Turn', 'Order', 'Rewrite', 'RewriteHighlight', 'RewriteO
 # Every file is opened seven times, so the work is shared among several processes.
 if ($Part -lt 0) {
     $jobs = 0..($Processes - 1) | ForEach-Object {
-        Start-Job -FilePath $PSCommandPath -ArgumentList $Changed, $Corpus, $Processes, $_
+        Start-Job -FilePath $PSCommandPath -ArgumentList $Changed, $Corpus, $Passwords, $Processes, $_
     }
     $rows = $jobs | Receive-Job -Wait -AutoRemoveJob | Sort-Object File
     '| File | Pages | ' + ($checks -join ' | ') + ' |'
@@ -101,10 +107,23 @@ function Open-Pdf([string]$path) {
     $file = $waitForResult.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke(
         $null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)))
     Wait-Task $file
-    $pdf = $waitForResult.MakeGenericMethod([Windows.Data.Pdf.PdfDocument]).Invoke(
-        $null, @([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file.Result)))
-    Wait-Task $pdf
-    $pdf.Result
+    $wait = $waitForResult.MakeGenericMethod([Windows.Data.Pdf.PdfDocument])
+    $pdf = $wait.Invoke($null, @([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file.Result)))
+    try {
+        Wait-Task $pdf
+        return $pdf.Result
+    } catch {
+        $reason = $_
+    }
+    foreach ($password in $Passwords) {
+        $pdf = $wait.Invoke($null, @(
+            [Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file.Result, $password)))
+        try {
+            Wait-Task $pdf
+            return $pdf.Result
+        } catch { }
+    }
+    throw $reason
 }
 
 # Draws a page 400 pixels wide and returns its size and the bytes of all pixels.

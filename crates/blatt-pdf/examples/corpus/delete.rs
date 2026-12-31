@@ -20,7 +20,7 @@ use hayro_syntax::Pdf;
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, ObjRef, Object, Stream};
 
 use crate::check::Pictures;
-use crate::{Result, in_parallel, name};
+use crate::{Result, in_parallel, name, read};
 
 /// This many words in a row are enough to recognize a text.
 const PHRASE: usize = 4;
@@ -74,13 +74,13 @@ pub fn run(files: &[PathBuf], is_broken: bool, out: Option<&Path>) -> Result<()>
 }
 
 fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
-    let data: Arc<[u8]> = fs::read(path)?.into();
+    let source = read(path)?;
     let mut row = Row {
         name: name(path),
         results: Vec::new(),
         refused: None,
     };
-    let original = match Original::open(Arc::clone(&data)) {
+    let original = match Original::open(&source) {
         Ok(original) => original,
         Err(e) => {
             row.refused = Some(e);
@@ -91,10 +91,10 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
     if count < 2 {
         return Ok(row);
     }
-    let texts = texts_of(&data);
-    let streams = streams_of(&data);
-    let labels = labels_of(&data);
-    let pictures = Pictures::new(&data);
+    let texts = texts_of(&source);
+    let streams = streams_of(&source);
+    let labels = labels_of(&source);
+    let pictures = Pictures::new(&source);
     let half: Vec<usize> = (0..count).step_by(2).collect();
     let all_but_one: Vec<usize> = (0..count).filter(|page| *page != count / 2).collect();
     for (which, deleted) in [
@@ -114,7 +114,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
             pages: sources.into_iter().map(Page::new).collect(),
         };
         let file = match original.rewrite(&changes) {
-            Ok(file) => file,
+            Ok(file) => source.with_data(file),
             Err(e) => {
                 row.refused = Some(e);
                 return Ok(row);
@@ -122,11 +122,11 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
         };
         if let Some(out) = out {
             let kind = which.replace(' ', "-");
-            fs::write(out.join(format!("{kind}-{}", row.name)), &file)?;
+            fs::write(out.join(format!("{kind}-{}", row.name)), file.data())?;
         }
         let mut problems = left_over(&file, &texts, &labels, &streams, &deleted, &kept);
         problems.extend(pictures.differences(&kept, &file));
-        problems.extend(lost_ways(&data, &file, &kept));
+        problems.extend(lost_ways(&source, &file, &kept));
         row.results.push((which.into(), problems));
     }
     // The other way round, as it is saved then.
@@ -144,7 +144,9 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
         kept
     };
     let problems = match file {
-        Ok(file) => lost_ways(&data, &file, &sources).into_iter().collect(),
+        Ok(file) => lost_ways(&source, &source.with_data(file), &sources)
+            .into_iter()
+            .collect(),
         Err(e) => vec![format!("{e:?}")],
     };
     row.results.push(("order".into(), problems));
@@ -152,8 +154,8 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
 }
 
 /// Returns what each page says.
-fn texts_of(data: &Arc<[u8]>) -> Vec<HashSet<u64>> {
-    let Ok(doc) = TextDocument::open(&PdfFile::new(Arc::clone(data))) else {
+fn texts_of(file: &PdfFile) -> Vec<HashSet<u64>> {
+    let Ok(doc) = TextDocument::open(file) else {
         return Vec::new();
     };
     let mut pages = Vec::new();
@@ -186,7 +188,7 @@ fn recognized(words: &[String]) -> Option<u64> {
 /// Returns what the opened file says in other places about each page: the titles of bookmarks that
 /// lead there, its annotations, and what the structure tells about pieces of it. If pages have
 /// been kept, all of this is right to stay.
-fn labels_of(data: &Arc<[u8]>) -> Vec<HashSet<String>> {
+fn labels_of(file: &PdfFile) -> Vec<HashSet<String>> {
     fn titles(items: &[OutlineItem], out: &mut Vec<HashSet<String>>) {
         for item in items {
             if let Some(Target::Dest(dest)) = &item.target
@@ -197,11 +199,7 @@ fn labels_of(data: &Arc<[u8]>) -> Vec<HashSet<String>> {
             titles(&item.children, out);
         }
     }
-    let file = PdfFile::new(Arc::clone(data));
-    let (Ok(pdf), Ok(doc)) = (
-        Pdf::new(Arc::new(Arc::clone(data))),
-        TextDocument::open(&file),
-    ) else {
+    let (Some(pdf), Ok(doc)) = (parse(file), TextDocument::open(file)) else {
         return Vec::new();
     };
     let mut out = vec![HashSet::new(); doc.page_count()];
@@ -243,9 +241,14 @@ fn labels_of(data: &Arc<[u8]>) -> Vec<HashSet<String>> {
     out
 }
 
+fn parse(file: &PdfFile) -> Option<Pdf> {
+    let data = Arc::new(Arc::clone(file.data()));
+    Pdf::new_with_password(data, file.password()).ok()
+}
+
 /// Returns the streams of each page.
-fn streams_of(data: &Arc<[u8]>) -> Vec<Streams> {
-    let Ok(pdf) = Pdf::new(Arc::new(Arc::clone(data))) else {
+fn streams_of(file: &PdfFile) -> Vec<Streams> {
+    let Some(pdf) = parse(file) else {
         return Vec::new();
     };
     let mut pages = Vec::new();
@@ -278,8 +281,8 @@ fn streams_of(data: &Arc<[u8]>) -> Vec<Streams> {
 
 /// Compares where links, bookmarks and names lead with the opened file, of which the new one has
 /// the pages `kept`. The names and the words of these pages have to be the same as well.
-fn lost_ways(before: &Arc<[u8]>, after: &Arc<[u8]>, kept: &[usize]) -> Vec<String> {
-    let open = |file: &Arc<[u8]>| TextDocument::open(&PdfFile::new(Arc::clone(file))).ok();
+fn lost_ways(before: &PdfFile, after: &PdfFile, kept: &[usize]) -> Vec<String> {
+    let open = |file: &PdfFile| TextDocument::open(file).ok();
     let (Some(before), Some(after)) = (open(before), open(after)) else {
         return vec!["no text".into()];
     };
@@ -373,7 +376,7 @@ fn hash(data: &[u8]) -> u64 {
 
 /// Returns what is still in `file` of the `deleted` pages and not on those that have been `kept`.
 fn left_over(
-    file: &Arc<[u8]>,
+    file: &PdfFile,
     texts: &[HashSet<u64>],
     labels: &[HashSet<String>],
     streams: &[Streams],
@@ -403,7 +406,7 @@ fn left_over(
     };
     let (gone_forms, kept_forms) = (forms(deleted), forms(kept));
 
-    let Ok(pdf) = Pdf::new(Arc::new(Arc::clone(file))) else {
+    let Some(pdf) = parse(file) else {
         return vec!["does not open".into()];
     };
     let xref = pdf.xref();

@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use blatt_pdf::{Changes, Original, Page};
+use blatt_pdf::{Changes, Original, Page, PdfFile};
 use blatt_testkit::pdf::PdfBuilder;
-use blatt_text::{Fit, OutlineItem, PdfFile, Target, TextDocument};
+use blatt_text::{Fit, OutlineItem, Target, TextDocument};
 use hayro_syntax::Pdf;
 use hayro_syntax::object::{Array, Dict, MaybeRef, ObjRef, Object};
 
@@ -77,8 +77,12 @@ fn order(sources: &[usize]) -> Changes {
     }
 }
 
+fn open(file: impl Into<Arc<[u8]>>) -> Original {
+    Original::open(&PdfFile::new(file)).unwrap()
+}
+
 fn rewritten(file: &Arc<[u8]>, sources: &[usize]) -> Arc<[u8]> {
-    let original = Original::open(Arc::clone(file)).unwrap();
+    let original = open(Arc::clone(file));
     let changes = order(sources);
     let new = original.rewrite(&changes).unwrap();
     // Every reference leads to something, and nobody has to know what `null` means there.
@@ -260,16 +264,16 @@ fn links_that_count_the_pages_are_corrected() {
     );
     book.catalog = format!("/Outlines {root} 0 R /Dests << /end [2 /Fit] >>");
     let file = book.finish(&[&[link, jump]]);
-    let original = Original::open(Arc::clone(&file)).unwrap();
+    let original = open(Arc::clone(&file));
     // Appended, they would lead to the wrong pages.
     assert!(original.needs_rewrite(&order(&[2, 0, 1])));
     assert!(!original.needs_rewrite(&Changes::none(3)));
     // The same if only a name does, which is in the catalog itself.
     let mut named = Book::new(2);
     named.catalog = "/Dests << /end [1 /Fit] >>".into();
-    let named = Original::open(named.finish(&[])).unwrap();
+    let named = open(named.finish(&[]));
     assert!(named.needs_rewrite(&order(&[1, 0])));
-    let moved = Original::open(linked()).unwrap();
+    let moved = open(linked());
     assert!(!moved.needs_rewrite(&order(&[3, 2, 1, 0])));
 
     let new = rewritten(&file, &[2, 0, 1]);
@@ -808,7 +812,7 @@ fn labels(ranges: &str, count: usize, sources: &[usize]) -> Option<Vec<String>> 
     book.catalog = format!("/PageLabels << /Nums [{ranges}] >>");
     let file = book.finish(&[]);
     let new = text(&rewritten(&file, sources)).page_labels();
-    let original = Original::open(file).unwrap();
+    let original = open(file);
     let appended = original.append(&order(sources)).unwrap();
     assert_eq!(text(&appended).page_labels(), new);
     new

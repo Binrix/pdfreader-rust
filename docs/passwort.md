@@ -1,6 +1,6 @@
 # Passwortabfrage
 
-Stand: 29. Dezember 2026 · nach Schritt 18 aus dem [Fahrplan](fahrplan.md)
+Stand: 31. Dezember 2026 · Schritt 19 aus dem [Fahrplan](fahrplan.md), die Prüfung des Eigentümers neu mit [Schritt 28](verschluesselt-speichern.md)
 
 Braucht eine PDF ein Passwort, fragt Blatt danach und öffnet sie. Bisher gab es nur eine Meldung.
 
@@ -44,12 +44,10 @@ hayro probiert beide Passwörter und sagt nicht, welches gepasst hat. Blatt prü
 
 | Verschlüsselung | Prüfung |
 | --- | --- |
-| RC4 mit 40 bis 128 Bit, AES-128 (Revision 2 bis 4) | Das Eigentümerpasswort entschlüsselt das Benutzerpasswort, und das muss zur Datei passen (Algorithmus 7 in ISO 32000-2). Dafür stehen MD5 und RC4 in `crypto.rs`, zusammen rund 60 Zeilen |
-| AES-256 (Revision 5 und 6) | hayro selbst: Es bekommt eine leere Datei mit denselben Passwörtern, aber ohne den Schlüssel für Benutzer (`/UE`). Die kann nur der Eigentümer öffnen |
+| RC4 mit 40 bis 128 Bit, AES-128 (Revision 2 bis 4) | Das Eigentümerpasswort entschlüsselt das Benutzerpasswort, und das muss zur Datei passen (Algorithmus 7 in ISO 32000-2) |
+| AES-256 (Revision 5 und 6) | Der Hash des Passworts muss zum Eintrag des Eigentümers passen (Algorithmus 2.A) |
 
-Der zweite Weg spart rund 200 Zeilen für SHA-256, SHA-384, SHA-512 und AES, die hayro alle hat, aber nicht herausgibt. Er hängt davon ab, dass hayro zuerst den Eigentümer prüft und ohne `/UE` keinen Benutzer hereinlässt. Beides prüfen Tests, sie schlagen also an, wenn eine neue Version es anders macht.
-
-Eine neue Abhängigkeit gibt es nicht.
+Die Regeln stehen in `blatt-crypt`, dieselben braucht Blatt zum Speichern. MD5, RC4, SHA-2 und AES kommen seit Schritt 28 aus Bibliotheken, siehe [verschluesselt-speichern.md](verschluesselt-speichern.md#pakete). Vorher standen MD5 und RC4 selbst geschrieben in `blatt-text`, und für AES-256 half ein Umweg über hayro.
 
 **Wann:** erst beim Drucken oder Kopieren, auf deren Threads, und nur wenn das Dokument etwas verbietet.
 
@@ -70,7 +68,7 @@ Eine neue Abhängigkeit gibt es nicht.
 | `openings` | Nummer der letzten Öffnung und die Datei, die auf ihr Passwort wartet | nein |
 | `app/password` | verbindet das mit dem Fenster | ja |
 | `PasswordDialog` in `ui/panels.slint` | der Dialog | – |
-| `blatt-text`: `owner`, `crypto` | ist es das Passwort des Eigentümers? | nein |
+| Crate `blatt-crypt` | ist es das Passwort des Eigentümers? | nein |
 
 **Eine Datei und ihr Passwort sind ein Wert.** Blatt öffnet ein Dokument mehrmals aus denselben Bytes: für die Anzeige, für Text und Suche, zum Drucken und noch einmal, wenn hayro an einer Seite abstürzt. Alle Stellen nehmen jetzt ein `PdfFile`, auch der Trait `Renderer` und damit PDFium. Bytes allein nimmt keine mehr an, das Passwort lässt sich also nicht vergessen. Die Crate steht ganz unten und hängt von nichts ab. So bleibt `blatt-text` unabhängig vom Renderer.
 
@@ -97,7 +95,7 @@ Core i9-12900KF, RTX 5090, 2560×1440, 100 % Skalierung, Fenster 1000×900 Pixel
 
 Das Programm ist von 23,9 auf 24,1 MB gewachsen (mit Feature `bench`).
 
-**Passwort prüfen**, Median aus 21 Läufen:
+**Passwort prüfen**, Median aus 21 Läufen, vor Schritt 28; die Werte danach stehen in [verschluesselt-speichern.md](verschluesselt-speichern.md#messwerte):
 
 | Verschlüsselung | Öffnen, 2 bis 30 Seiten | Eigentümer erkennen |
 | --- | --- | --- |
@@ -110,7 +108,7 @@ Revision 6 rechnet mit Absicht lange, damit sich Passwörter schlechter durchpro
 
 ## Geprüft
 
-- **Testdateien:** `tools/make-locked-pdfs.ps1` schreibt für jede Art der Verschlüsselung eine Datei, mit den Hashes und dem AES von .NET. Ein Fehler in hayro oder Blatt kann sich also nicht hinter demselben Fehler im Test verstecken. Der PDF-Leser von Windows öffnet die Dateien bis Revision 5 mit beiden Passwörtern und lehnt falsche ab. Revision 6 kennt er nicht, auch nicht bei Dateien von qpdf.
+- **Testdateien:** `tools/make-locked-pdfs.ps1` schreibt für jede Art der Verschlüsselung eine Datei, mit den Hashes und dem AES von .NET und dem RC4 von Windows. Ein Fehler in hayro oder Blatt kann sich also nicht hinter demselben Fehler im Test verstecken. Der PDF-Leser von Windows öffnet die Dateien bis Revision 5 mit beiden Passwörtern und lehnt falsche ab. Revision 6 kennt er nicht, auch nicht bei Dateien von qpdf.
 - **Tests:** falsches, leeres und richtiges Passwort, Umlaute und `€`, Benutzer- und Eigentümerpasswort, je für RC4 mit 40 und 128 Bit, AES-128 und AES-256 in beiden Fassungen; ein Passwort für beides; beschädigte Dateien; Seiten, Text, Suche, Gliederung, Seitennamen und Links; Kopieren und Drucken mit beiden Passwörtern; Wiederöffnen nach einer Seite, die den Renderer mitnimmt; Abbrechen, eine andere Datei während der Abfrage, zweimal Enter; dass `Debug` und Fehlermeldungen das Passwort nicht nennen.
 - **Dateien von qpdf** aus dem Korpus: `qpdf-rc4-128-user-password` öffnet mit `view` und mit `master`, nur mit `master` ohne Verbote. Ebenso erkennt Blatt `master` in `qpdf-rc4-40-owner`, `qpdf-rc4-128-owner` und `qpdf-aes-256-owner`.
 - **Im Fenster**, über Fensternachrichten und UI Automation: Start mit einer geschützten Datei, Liste in der Startansicht, Dateidialog mit offenem Dokument; falsches Passwort, danach das richtige mit Umlaut; Abbrechen mit Esc, mit dem Knopf und während ein Passwort geprüft wird; Fokus davor, darin und danach; Tab und Umschalt+Tab; eine zweite geschützte Datei während der Abfrage; abgeschaltete Tasten hinter dem Dialog; das kleinste Fenster (620 × 320) mit einem Namen von 123 Zeichen; eine Datei mit 200.000 Seiten, die lange genug für „Opening…“ braucht; Miniaturen, Gliederung, Link, Suche und Trefferliste; beide Verbote mit dem Benutzerpasswort; der Druckdialog mit dem Eigentümerpasswort; der Über-Dialog wie bisher.

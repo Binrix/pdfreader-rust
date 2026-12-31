@@ -1,28 +1,26 @@
 //! Changes random bytes of the files, and then everything as usual.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use blatt_pdf::{Annotation, Changes, Highlight, Original, Rect};
+use blatt_pdf::{Annotation, Changes, Highlight, Original, PdfFile, Rect};
 use blatt_testkit::damage::Damage;
 
-use crate::{Result, in_parallel, name};
+use crate::{Result, in_parallel, name, read};
 
 /// Files to name that have taken the longest.
 const SLOWEST: usize = 5;
 
 pub fn run(files: &[PathBuf], rounds: u64) -> Result<()> {
     let results = in_parallel(files, |path| -> std::io::Result<_> {
-        let data = fs::read(path)?;
+        let file = read(path)?;
         let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         let mut slowest = (Duration::ZERO, 0);
         for seed in 0..rounds {
-            let damaged = Damage::new(seed).apply(&data);
+            let damaged = Damage::new(seed).apply(file.data());
             let start = Instant::now();
-            for outcome in write_all(damaged.into()) {
+            for outcome in write_all(&file.with_data(damaged)) {
                 counts.entry(outcome).or_insert((0, seed)).0 += 1;
             }
             slowest = slowest.max((start.elapsed(), seed));
@@ -58,8 +56,8 @@ pub fn run(files: &[PathBuf], rounds: u64) -> Result<()> {
 }
 
 /// Writes a file in all ways and tells what has come out of each.
-fn write_all(data: Arc<[u8]>) -> Vec<String> {
-    let original = match Original::open(data) {
+fn write_all(file: &PdfFile) -> Vec<String> {
+    let original = match Original::open(file) {
         Ok(original) => original,
         Err(e) => return vec![format!("open: {e:?}")],
     };
