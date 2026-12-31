@@ -128,6 +128,7 @@ Core i9-12900KF, RTX 5090, 2560×1440 bei 280 Hz, NVMe-SSD, Release-Build mit LT
 - **Über den Code der App** ließen sich 91 der 100 Dateien drehen und speichern, vorher 87. Zwei verbieten es.
 - **Zufällig beschädigt:** 4.000 Fassungen einer kleinen und 2.100 der Korpusdateien, ohne Absturz.
 - **Im Fenster,** mit Kopien und eigenem `APPDATA`: falsches und richtiges Passwort, Drehen, Speichern, Rückgängig und wieder Speichern (danach ist die Datei gleich dem Original), Wiederholen, Wiederöffnen mit dem anderen Passwort, die Warnung vor der Signatur, alle Meldungen aus der Tabelle bis auf die zum unbekannten Verfahren. Danach stand kein Passwort in den Einstellungen. Gespeichert wurden elf Dateien, .NET und Windows haben sie geprüft wie oben.
+- **Zusammen mit dem Löschen und Verschieben** ([seiten-loeschen.md](seiten-loeschen.md)), nach dem Zusammenführen beider Schritte: Aus den sieben mehrseitigen verschlüsselten Korpusdateien lassen sich Seiten löschen, ohne dass etwas davon übrig bleibt. Eine eigene Testdatei nennt jede ihrer drei Seiten auch in Gliederung, Zielnamen, Struktur und Formular und hat für alle lesbare Metadaten mit einem Vorschaubild. Nach dem Löschen steht nichts mehr über die Seite darin, und ohne Passwort ist nur lesbar, was es vorher war. .NET und der PDF-Leser von Windows bestätigen das. Im Fenster mit dieser Datei durchgespielt: Passwort, löschen, speichern, rückgängig, wieder speichern (danach ist die Datei gleich dem Original), verschieben.
 
 Selbst prüfen, zuerst die Dateien schreiben:
 
