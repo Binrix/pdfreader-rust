@@ -1,0 +1,100 @@
+import { Theme, Modal } from "theme.slint";
+import { BottomLine, Centered, IconButton, Panel, TextButton } from "controls.slint";
+import { Action } from "toolbar.slint";
+
+component Separator inherits Rectangle {
+    width: 13px;
+    Rectangle {
+        width: 1px;
+        height: 24px;
+        background: Theme.line;
+    }
+}
+
+// The tools for changing the document; takes no space while they are not wanted.
+export component EditBar inherits Panel {
+    in property <bool> open;
+    // What the document calls the current page.
+    in property <string> page;
+    // How many pages are selected in the thumbnails.
+    in property <int> selected-pages;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> unsaved;
+    in property <bool> saving;
+
+    callback run(action: Action);
+
+    visible: root.open;
+    height: root.open ? root.sharp(48px) : 0px;
+    background: Theme.chrome;
+    accessible-role: groupbox;
+    accessible-label: @tr("Edit");
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        Centered {
+            IconButton {
+                label: @tr("Undo");
+                shortcut: "Ctrl+Z";
+                icon: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3";
+                enabled: root.open && root.can-undo;
+                clicked => { root.run(Action.undo); }
+            }
+        }
+        Centered {
+            IconButton {
+                label: @tr("Redo");
+                shortcut: "Ctrl+Y";
+                icon: "M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3";
+                enabled: root.open && root.can-redo;
+                clicked => { root.run(Action.redo); }
+            }
+        }
+        Centered { Separator { } }
+        Centered {
+            IconButton {
+                label: @tr("Rotate left");
+                shortcut: "Shift+R";
+                icon: "M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5";
+                enabled: root.open;
+                clicked => { root.run(Action.rotate-left); }
+            }
+        }
+        Centered {
+            IconButton {
+                label: @tr("Rotate right");
+                shortcut: "R";
+                icon: "M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5";
+                enabled: root.open;
+                clicked => { root.run(Action.rotate-right); }
+            }
+        }
+        // What the tools work on.
+        Text {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            preferred-width: 0px;
+            text: root.selected-pages > 1 ? @tr("{} pages selected", root.selected-pages) : root.selected-pages == 1 ? @tr("1 page selected") : @tr("Page {}", root.page);
+            color: Theme.mute;
+            font-size: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-live-region: polite;
+        }
+        Centered {
+            TextButton {
+                height: 34px;
+                text: root.saving ? @tr("Saving…") : @tr("Save");
+                label: self.text;
+                enabled: root.open && root.unsaved && !root.saving;
+                primary: true;
+                clicked => { root.run(Action.save); }
+                Tooltip { text: @markdown("Save (Ctrl+S)"); }
+            }
+        }
+    }
+    BottomLine { }
+}

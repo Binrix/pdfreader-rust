@@ -11,34 +11,34 @@ pub enum Rotation {
 }
 
 impl Rotation {
-    /// Returns the rotation turned a further 90° clockwise.
-    pub fn clockwise(self) -> Self {
-        match self {
-            Self::R0 => Self::R90,
-            Self::R90 => Self::R180,
-            Self::R180 => Self::R270,
-            Self::R270 => Self::R0,
+    /// Returns the rotation by this many quarter turns clockwise, of which four are none.
+    pub fn from_quarters(quarters: u8) -> Self {
+        match quarters % 4 {
+            0 => Self::R0,
+            1 => Self::R90,
+            2 => Self::R180,
+            _ => Self::R270,
         }
     }
 
-    /// Returns the rotation turned 90° counter-clockwise.
-    pub fn counter_clockwise(self) -> Self {
-        match self {
-            Self::R0 => Self::R270,
-            Self::R90 => Self::R0,
-            Self::R180 => Self::R90,
-            Self::R270 => Self::R180,
-        }
+    /// Returns the number of quarter turns clockwise, from 0 to 3.
+    pub fn quarters(self) -> u8 {
+        self as u8
+    }
+
+    /// Returns this rotation followed by another one.
+    pub fn then(self, next: Self) -> Self {
+        Self::from_quarters(self.quarters() + next.quarters())
+    }
+
+    /// Returns the rotation that takes this one back.
+    pub fn inverse(self) -> Self {
+        Self::from_quarters(4 - self.quarters())
     }
 
     /// Returns the rotation in degrees.
     pub fn degrees(self) -> u16 {
-        match self {
-            Self::R0 => 0,
-            Self::R90 => 90,
-            Self::R180 => 180,
-            Self::R270 => 270,
-        }
+        90 * u16::from(self.quarters())
     }
 }
 
@@ -88,40 +88,58 @@ impl Pages {
     }
 }
 
-/// Rotates one page by 90° clockwise.
+/// Rotates pages, all of them by the same angle.
 #[derive(Debug)]
-pub struct RotatePage {
-    index: usize,
+pub struct RotatePages {
+    indices: Vec<usize>,
+    by: Rotation,
 }
 
-impl RotatePage {
-    /// Creates a command that rotates the page at `index`.
-    pub fn new(index: usize) -> Self {
-        Self { index }
+impl RotatePages {
+    /// Creates a command that rotates the pages at `indices` clockwise by `by`.
+    ///
+    /// Indices past the last page are left out, and naming a page twice rotates it once.
+    pub fn new(indices: impl IntoIterator<Item = usize>, by: Rotation) -> Self {
+        let mut indices: Vec<usize> = indices.into_iter().collect();
+        indices.sort_unstable();
+        indices.dedup();
+        Self { indices, by }
+    }
+
+    fn rotate(&self, pages: &mut Pages, by: Rotation) {
+        for &index in &self.indices {
+            if let Some(page) = pages.0.get_mut(index) {
+                page.rotation = page.rotation.then(by);
+            }
+        }
     }
 }
 
-impl Command<Pages> for RotatePage {
+impl Command<Pages> for RotatePages {
     fn label(&self) -> &str {
-        "Rotate page"
+        match self.indices[..] {
+            [_] => "Rotate page",
+            _ => "Rotate pages",
+        }
     }
     fn apply(&mut self, pages: &mut Pages) -> bool {
-        let Some(p) = pages.0.get_mut(self.index) else {
+        self.indices.retain(|&index| index < pages.len());
+        if self.indices.is_empty() || self.by == Rotation::R0 {
             return false;
-        };
-        p.rotation = p.rotation.clockwise();
+        }
+        self.rotate(pages, self.by);
         true
     }
     fn revert(&mut self, pages: &mut Pages) {
-        if let Some(p) = pages.0.get_mut(self.index) {
-            p.rotation = p.rotation.counter_clockwise();
-        }
+        self.rotate(pages, self.by.inverse());
     }
     fn record(&self) -> Change {
-        Change::new(
-            "core.page.rotate",
-            format!("Rotated page {} by 90°", self.index + 1),
-        )
+        let pages = match self.indices[..] {
+            [index] => format!("page {}", index + 1),
+            _ => format!("{} pages", self.indices.len()),
+        };
+        let degrees = self.by.degrees();
+        Change::new("core.page.rotate", format!("Rotated {pages} by {degrees}°"))
     }
 }
 
@@ -216,68 +234,89 @@ mod tests {
     }
 
     #[test]
-    fn rotate_four_times_is_identity() {
-        let mut r = Rotation::R0;
-        for _ in 0..4 {
-            r = r.clockwise();
+    fn rotations_add_up() {
+        use Rotation::*;
+        assert_eq!((R90.then(R180), R270.then(R180)), (R270, R90));
+        for rotation in [R0, R90, R180, R270] {
+            assert_eq!(rotation.then(rotation.inverse()), R0);
+            assert_eq!(Rotation::from_quarters(rotation.quarters() + 4), rotation);
+            assert_eq!(rotation.degrees(), u16::from(rotation.quarters()) * 90);
         }
-        assert_eq!(r, Rotation::R0);
-        assert_eq!(Rotation::R90.counter_clockwise(), Rotation::R0);
+    }
+
+    #[test]
+    fn many_pages_rotate_in_one_step() {
+        let mut h = History::new(Pages::from_count(4));
+        h.execute(Box::new(RotatePages::new([1], Rotation::R90)));
+        // One of them twice, and one that does not exist.
+        h.execute(Box::new(RotatePages::new([3, 1, 3, 9], Rotation::R270)));
+        let degrees = |h: &History<Pages>| -> Vec<u16> {
+            h.state().iter().map(|p| p.rotation.degrees()).collect()
+        };
+        assert_eq!(degrees(&h), [0, 0, 0, 270]);
+        assert_eq!(h.undo_label(), Some("Rotate pages"));
+        h.undo();
+        assert_eq!(degrees(&h), [0, 90, 0, 0]);
+        h.redo();
+        assert_eq!(degrees(&h), [0, 0, 0, 270]);
+        let labels: Vec<String> = h.pending_changes().into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["Rotated page 2 by 90°", "Rotated 2 pages by 270°"]);
     }
 
     #[test]
     fn rotate_and_undo() {
-        let (mut h, mut p) = (History::new(), Pages::from_count(3));
-        h.execute(Box::new(RotatePage::new(1)), &mut p);
-        assert_eq!(p.get(1).unwrap().rotation.degrees(), 90);
-        h.undo(&mut p);
-        assert_eq!(p, Pages::from_count(3));
+        let mut h = History::new(Pages::from_count(3));
+        h.execute(Box::new(RotatePages::new([1], Rotation::R90)));
+        assert_eq!(h.state().get(1).unwrap().rotation.degrees(), 90);
+        h.undo();
+        assert_eq!(*h.state(), Pages::from_count(3));
     }
 
     #[test]
     fn delete_and_undo_restores_order() {
-        let (mut h, mut p) = (History::new(), Pages::from_count(4));
-        h.execute(Box::new(DeletePage::new(1)), &mut p);
-        assert_eq!(sources(&p), [0, 2, 3]);
-        h.undo(&mut p);
-        assert_eq!(sources(&p), [0, 1, 2, 3]);
-        h.redo(&mut p);
-        assert_eq!(sources(&p), [0, 2, 3]);
+        let mut h = History::new(Pages::from_count(4));
+        h.execute(Box::new(DeletePage::new(1)));
+        assert_eq!(sources(h.state()), [0, 2, 3]);
+        h.undo();
+        assert_eq!(sources(h.state()), [0, 1, 2, 3]);
+        h.redo();
+        assert_eq!(sources(h.state()), [0, 2, 3]);
     }
 
     #[test]
     fn last_page_survives() {
-        let (mut h, mut p) = (History::new(), Pages::from_count(1));
-        assert!(!h.execute(Box::new(DeletePage::new(0)), &mut p));
-        assert_eq!(p.len(), 1);
+        let mut h = History::new(Pages::from_count(1));
+        assert!(!h.execute(Box::new(DeletePage::new(0))));
+        assert_eq!(h.state().len(), 1);
         assert!(!h.can_undo());
     }
 
     #[test]
     fn move_and_undo() {
-        let (mut h, mut p) = (History::new(), Pages::from_count(4));
-        h.execute(Box::new(MovePage::new(0, 3)), &mut p);
-        assert_eq!(sources(&p), [1, 2, 3, 0]);
-        h.undo(&mut p);
-        assert_eq!(sources(&p), [0, 1, 2, 3]);
+        let mut h = History::new(Pages::from_count(4));
+        h.execute(Box::new(MovePage::new(0, 3)));
+        assert_eq!(sources(h.state()), [1, 2, 3, 0]);
+        h.undo();
+        assert_eq!(sources(h.state()), [0, 1, 2, 3]);
     }
 
     #[test]
     fn out_of_range_does_nothing() {
-        let (mut h, mut p) = (History::new(), Pages::from_count(2));
-        assert!(!h.execute(Box::new(MovePage::new(0, 9)), &mut p));
-        assert!(!h.execute(Box::new(MovePage::new(1, 1)), &mut p));
-        assert!(!h.execute(Box::new(RotatePage::new(9)), &mut p));
-        assert!(!h.execute(Box::new(DeletePage::new(9)), &mut p));
+        let mut h = History::new(Pages::from_count(2));
+        assert!(!h.execute(Box::new(MovePage::new(0, 9))));
+        assert!(!h.execute(Box::new(MovePage::new(1, 1))));
+        assert!(!h.execute(Box::new(RotatePages::new([9], Rotation::R90))));
+        assert!(!h.execute(Box::new(RotatePages::new([0], Rotation::R0))));
+        assert!(!h.execute(Box::new(DeletePage::new(9))));
         assert!(!h.can_undo());
-        assert_eq!(p, Pages::from_count(2));
+        assert_eq!(*h.state(), Pages::from_count(2));
     }
 
     #[test]
     fn records_describe_the_change() {
-        let (mut h, mut p) = (History::new(), Pages::from_count(5));
-        h.execute(Box::new(RotatePage::new(3)), &mut p);
-        h.execute(Box::new(DeletePage::new(0)), &mut p);
+        let mut h = History::new(Pages::from_count(5));
+        h.execute(Box::new(RotatePages::new([3], Rotation::R90)));
+        h.execute(Box::new(DeletePage::new(0)));
         let labels: Vec<String> = h.pending_changes().into_iter().map(|c| c.label).collect();
         assert_eq!(labels, ["Rotated page 4 by 90°", "Deleted page 1"]);
     }

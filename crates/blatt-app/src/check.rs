@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use blatt_view::Rect;
+use blatt_view::{PixelBuffer, Rect};
 use glow::HasContext;
 use slint::GraphicsAPI;
 
@@ -122,7 +122,7 @@ impl Expected {
     /// Draws a tile that `dst` places in the window.
     pub fn tile(&mut self, d: &Drawable, dst: Rect, clip: Rect) {
         let t = &d.tile;
-        let rgba = t.pixels.as_bytes();
+        let rgba = t.pixels.bytes();
         if d.sharp {
             return self.image(dst, clip, rgba, t.width as usize);
         }
@@ -452,6 +452,7 @@ mod tests {
         let tile = GpuTile {
             id: 1,
             page: 0,
+            revision: 0,
             scale: 1.0,
             x: 0,
             y: 0,

@@ -61,6 +61,15 @@ impl ListKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Open,
+    Save,
+    SaveAs,
+    /// Show the tools for changing the document, or hide them.
+    ToggleEditing,
+    Undo,
+    Redo,
+    /// Turn the selected pages clockwise; only while the tools are there.
+    RotateRight,
+    RotateLeft,
     Print,
     /// The same, but the dialog begins with the current page.
     PrintPage,
@@ -122,6 +131,12 @@ impl Command {
         if ctrl {
             return Some(match key.to_ascii_lowercase() {
                 'o' => Self::Open,
+                's' if shift => Self::SaveAs,
+                's' => Self::Save,
+                // The second one is what people know from the Mac.
+                'z' if shift => Self::Redo,
+                'z' => Self::Undo,
+                'y' => Self::Redo,
                 // Elsewhere there is nothing yet that could print.
                 'p' if cfg!(windows) => Self::Print,
                 'g' => Self::EnterPage,
@@ -143,6 +158,10 @@ impl Command {
             });
         }
         Some(match key {
+            // With Caps Lock on, only the modifier tells.
+            'e' | 'E' if !shift => Self::ToggleEditing,
+            'r' | 'R' if shift => Self::RotateLeft,
+            'r' | 'R' => Self::RotateRight,
             ' ' if shift => Self::ScreenUp,
             ' ' => Self::ScreenDown,
             _ if is(Key::Escape) => Self::Leave,
@@ -166,6 +185,13 @@ impl From<Action> for Command {
     fn from(action: Action) -> Self {
         match action {
             Action::Open => Self::Open,
+            Action::Save => Self::Save,
+            Action::SaveAs => Self::SaveAs,
+            Action::ToggleEditing => Self::ToggleEditing,
+            Action::Undo => Self::Undo,
+            Action::Redo => Self::Redo,
+            Action::RotateRight => Self::RotateRight,
+            Action::RotateLeft => Self::RotateLeft,
             Action::Print => Self::Print,
             Action::PrintPage => Self::PrintPage,
             Action::Copy => Self::Copy,
@@ -265,6 +291,35 @@ mod tests {
         assert_eq!(ctrl('c'), Some(Command::Copy));
         assert_eq!(ctrl('a'), Some(Command::SelectAll));
         assert_eq!((plain('o'), plain('c'), plain('a')), (None, None, None));
+    }
+
+    #[test]
+    fn editing_has_the_usual_keys() {
+        let shifted = |key: char, ctrl| {
+            let modifiers = Modifiers {
+                ctrl,
+                shift: true,
+                alt: false,
+            };
+            Command::from_key(&key.to_string(), modifiers)
+        };
+        assert_eq!(
+            (plain('e'), plain('E')),
+            (Some(Command::ToggleEditing), plain('e'))
+        );
+        assert_eq!(ctrl('z'), Some(Command::Undo));
+        assert_eq!(
+            (ctrl('y'), shifted('Z', true)),
+            (Some(Command::Redo), ctrl('y'))
+        );
+        assert_eq!(ctrl('s'), Some(Command::Save));
+        assert_eq!(shifted('S', true), Some(Command::SaveAs));
+        assert_eq!(plain('r'), Some(Command::RotateRight));
+        assert_eq!(shifted('R', false), Some(Command::RotateLeft));
+        assert_eq!(
+            (ctrl('e'), ctrl('r'), shifted('E', false)),
+            (None, None, None)
+        );
     }
 
     #[test]

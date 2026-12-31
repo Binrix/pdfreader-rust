@@ -20,6 +20,7 @@ mod missing;
 mod original;
 mod pages;
 mod rewrite;
+mod signed;
 mod write;
 mod xref;
 

@@ -34,6 +34,11 @@ impl Openings {
         self.latest == generation
     }
 
+    /// Returns the number of the latest opening.
+    pub fn latest(&self) -> u64 {
+        self.latest
+    }
+
     /// Keeps a file until its password is there.
     pub fn wait(&mut self, locked: Locked) {
         self.locked = Some(locked);

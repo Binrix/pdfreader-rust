@@ -7,6 +7,7 @@ use blatt_render::{CancelToken, Priority, Size, Tile, TileGrid, TileRequest};
 
 use crate::cache::{Retention, TileCache};
 use crate::cover;
+use crate::cover::Placement;
 use crate::geom::{Point, Rect};
 use crate::gpu::{self, GpuTile, PixelBuffer, RenderKey};
 use crate::layout::{Arrangement, Layout, PageSlot, Spacing};
@@ -73,6 +74,8 @@ impl Default for Config {
 pub struct Job {
     pub id: u64,
     pub request: TileRequest,
+    /// Revision of the page that is to be rendered, as in [`RenderKey`].
+    pub revision: u32,
     /// Edge length of the GPU tiles the result is cut into.
     pub gpu_edge: u32,
     /// Set by the viewer once the job is no longer wanted.
@@ -82,7 +85,7 @@ pub struct Job {
 impl Job {
     /// Returns the render tile this job produces.
     pub fn key(&self) -> RenderKey {
-        RenderKey::of(&self.request)
+        RenderKey::of(&self.request).at_revision(self.revision)
     }
 
     /// Cuts the tile rendered for this job into GPU tiles.
@@ -108,6 +111,16 @@ pub enum Outcome<P> {
     Failed(String),
 }
 
+/// A page that looks different from now on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Revision {
+    pub page: u32,
+    /// Its new size in PDF points.
+    pub size: Size,
+    /// How far it has been turned clockwise compared with how it has looked until now.
+    pub quarter_turns: u8,
+}
+
 /// Render work after a change of the view.
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
@@ -131,7 +144,8 @@ pub struct Drawable<P> {
     /// The borders between stand-ins rarely lie on whole pixels; round them
     /// outwards, or gaps as fine as a hair stay open.
     pub dst: Rect,
-    /// `false` for a stand-in from another scale, which the GUI may filter smoothly.
+    /// `false` for a stand-in from another scale or an older revision of the page, which the GUI
+    /// may filter smoothly.
     pub sharp: bool,
 }
 
@@ -168,6 +182,10 @@ impl<P> Default for Frame<P> {
 pub struct Viewer<P> {
     config: Config,
     sizes: Vec<Size>,
+    /// How often each page has changed, for those that have.
+    revisions: HashMap<u32, u32>,
+    /// Whether there can be tiles of older revisions in the cache.
+    has_old_revisions: bool,
     arrangement: Arrangement,
     zoom: f32,
     device_scale: f32,
@@ -210,6 +228,8 @@ impl<P> Viewer<P> {
             cache: TileCache::new(config.budget),
             config,
             sizes,
+            revisions: HashMap::new(),
+            has_old_revisions: false,
             arrangement: Arrangement::default(),
             zoom: 1.0,
             device_scale: 1.0,
@@ -296,7 +316,18 @@ impl<P> Viewer<P> {
     ///
     /// Returns `None` if coarse images are turned off or the page does not exist.
     pub fn coarse_key(&self, page: u32) -> Option<RenderKey> {
-        coarse_key(&self.sizes, &self.config, self.device_scale, page)
+        let key = coarse_key(&self.sizes, &self.config, self.device_scale, page)?;
+        Some(key.at_revision(self.revision(page)))
+    }
+
+    /// Returns how often a page has changed.
+    fn revision(&self, page: u32) -> u32 {
+        self.revisions.get(&page).copied().unwrap_or_default()
+    }
+
+    /// Returns the jobs that the view still needs, as after every change of it.
+    pub fn plan(&mut self) -> Plan {
+        self.replan()
     }
 
     /// Sets zoom, device scale and viewport at once, without moving the viewport.
@@ -481,22 +512,20 @@ impl<P> Viewer<P> {
             }
         }
         let missing = self.missing();
-        let cover = cover::scan(
-            &self.cache,
-            &self.layout,
-            self.scale(),
-            self.config.render_edge,
-            &missing,
-            true,
-        );
+        let cover = cover::scan(&self.cache, &self.layout, &missing, true);
         self.in_use = cover.in_use;
         for key in &self.in_use {
             self.cache.touch(key, self.clock);
         }
+        self.drop_old_revisions();
         let mut fallback = cover.drawables;
         // Worst first, so better stand-ins end up on top where they overlap.
-        fallback
-            .sort_by(|(a, da), (b, db)| cover::compare(*b, *a).then(da.tile.id.cmp(&db.tile.id)));
+        fallback.sort_by(|(a, da), (b, db)| {
+            let age = da.tile.revision.cmp(&db.tile.revision);
+            cover::compare(*b, *a)
+                .then(age)
+                .then(da.tile.id.cmp(&db.tile.id))
+        });
         let tiles = fallback.into_iter().map(|(_, d)| d).chain(sharp).collect();
         Frame {
             pages,
@@ -506,10 +535,22 @@ impl<P> Viewer<P> {
     }
 
     /// Returns `true` for keys whose results are kept: tiles of the current
-    /// zoom level and coarse images of the current device scale.
+    /// zoom level and coarse images of the current device scale, of pages as they are now.
     fn is_current(&self, key: &RenderKey) -> bool {
-        key.is_level(self.scale(), self.config.render_edge)
+        key.revision == self.revision(key.page)
+            && key.is_level(self.scale(), self.config.render_edge)
             || self.coarse_key(key.page) == Some(*key)
+    }
+
+    /// Drops the tiles that show how pages used to look, except for those that fill a gap.
+    fn drop_old_revisions(&mut self) {
+        if !self.has_old_revisions {
+            return;
+        }
+        let (revisions, in_use) = (&self.revisions, &self.in_use);
+        let is_old = |k: &RenderKey| k.revision != revisions.get(&k.page).copied().unwrap_or(0);
+        self.cache.retain(|k| !is_old(k) || in_use.contains(k));
+        self.has_old_revisions = in_use.iter().any(is_old);
     }
 
     fn relayout(&mut self) {
@@ -579,12 +620,12 @@ impl<P> Viewer<P> {
         self.replan()
     }
 
-    /// Returns the page and visible part of each missing sharp tile.
-    fn missing(&self) -> Vec<(u32, Rect)> {
+    /// Returns the key and visible part of each missing sharp tile.
+    fn missing(&self) -> Vec<(RenderKey, Rect)> {
         self.visible
             .iter()
             .filter(|w| !self.cache.contains(&w.key))
-            .filter_map(|w| Some((w.key.page, w.rect.intersection(&self.viewport)?)))
+            .filter_map(|w| Some((w.key, w.rect.intersection(&self.viewport)?)))
             .collect()
     }
 
@@ -599,25 +640,23 @@ impl<P> Viewer<P> {
             return Plan { jobs, cancelled: 0 };
         }
         self.clock += 1;
-        let wanted = plan::wanted(
+        let mut wanted = plan::wanted(
             &self.layout,
             self.viewport,
             self.config.render_edge,
             self.config.prefetch,
         );
+        if !self.revisions.is_empty() {
+            for want in wanted.visible.iter_mut().chain(&mut wanted.prefetch) {
+                want.key = want.key.at_revision(self.revision(want.key.page));
+            }
+        }
         self.visible_keys = wanted.visible.iter().map(|w| w.key).collect();
         self.visible = wanted.visible;
 
         // Old levels that fill visible gaps must survive evictions until the
         // sharp tiles arrive, even before the next frame is drawn.
-        let cover = cover::scan(
-            &self.cache,
-            &self.layout,
-            self.scale(),
-            self.config.render_edge,
-            &self.missing(),
-            false,
-        );
+        let cover = cover::scan(&self.cache, &self.layout, &self.missing(), false);
         self.in_use = cover.in_use;
         let coarse: Vec<RenderKey> = cover
             .uncovered
@@ -691,6 +730,7 @@ impl<P> Viewer<P> {
                 Job {
                     id: *next_job,
                     request: key.request(priority),
+                    revision: key.revision,
                     gpu_edge,
                     cancel: CancelToken::new(),
                 }
@@ -705,12 +745,18 @@ impl<P> Viewer<P> {
     fn evict(&mut self) {
         let (visible, in_use, rank) = (&self.visible_keys, &self.in_use, &self.prefetch_rank);
         let (sizes, config, ds) = (&self.sizes, &self.config, self.device_scale);
+        let revisions = &self.revisions;
+        let is_coarse = |k: &RenderKey| {
+            let revision = revisions.get(&k.page).copied().unwrap_or_default();
+            let coarse = coarse_key(sizes, config, ds, k.page);
+            coarse.map(|coarse| coarse.at_revision(revision)) == Some(*k)
+        };
         self.cache.evict(|k| {
             if visible.contains(k) || in_use.contains(k) {
                 Retention::Protected
             } else if let Some(&r) = rank.get(k) {
                 Retention::Prefetch(r)
-            } else if coarse_key(sizes, config, ds, k.page) == Some(*k) {
+            } else if is_coarse(k) {
                 // Small, and useful again at any zoom.
                 Retention::Spare
             } else {
@@ -729,7 +775,92 @@ impl<P> Viewer<P> {
     }
 }
 
-/// Returns the key of the coarse image of `page` at device scale `ds`.
+impl<P: PixelBuffer> Viewer<P> {
+    /// Takes in that pages look different from now on, sets the zoom, and goes where `place`
+    /// says, all at once.
+    ///
+    /// `place` gets the new layout and the old viewport, and returns it at the right place. The
+    /// zoom is clamped as in [`set_view`](Self::set_view).
+    ///
+    /// All other pages keep their tiles. What is in view of the revised ones is turned along and
+    /// stands in until the new tiles are there, so nothing flickers. Results of jobs from before
+    /// are dropped, and the plan asks for the new tiles at once: whoever cannot render them yet
+    /// has to hold them back, and gets them again from [`plan`](Self::plan).
+    pub fn revise(
+        &mut self,
+        revised: &[Revision],
+        zoom: f32,
+        place: impl FnOnce(&Layout, Rect) -> Rect,
+    ) -> Plan {
+        for &Revision { page, size, .. } in revised {
+            if let Some(old) = self.sizes.get_mut(page as usize) {
+                *old = size;
+                *self.revisions.entry(page).or_default() += 1;
+            }
+        }
+        self.zoom = clamp_or(zoom, MIN_ZOOM, MAX_ZOOM, self.zoom);
+        self.relayout();
+        if !self.viewport.is_empty() {
+            self.viewport = place(&self.layout, self.viewport);
+        }
+        for revision in revised {
+            self.turn_tiles(revision);
+        }
+        self.has_old_revisions = true;
+        self.replan()
+    }
+
+    /// Turns the tiles of a page that are needed to fill what is in view of it now, and drops
+    /// all others.
+    fn turn_tiles(&mut self, revision: &Revision) {
+        let mut entries = self.cache.take_page(revision.page);
+        let Some(slot) = self.layout.page(revision.page) else {
+            return;
+        };
+        let Some(clip) = slot.rect.intersection(&self.viewport) else {
+            return;
+        };
+        cover::sort(&mut entries, f64::from(self.scale()));
+        let mut turned = Vec::new();
+        for level in entries.chunk_by(|(a, _), (b, _)| cover::belong_together(a, b)) {
+            let (first, _) = &level[0];
+            let grid = TileGrid::with_edge(slot.size, first.scale(), first.edge);
+            let now = (grid.width_px, grid.height_px);
+            let before = match revision.quarter_turns % 2 {
+                0 => now,
+                _ => (now.1, now.0),
+            };
+            let placement = Placement::new(slot, first);
+            let mut covered = 0.0;
+            for (key, tiles) in level {
+                let mut kept = Vec::new();
+                for tile in tiles {
+                    let area = tile.area_after(revision.quarter_turns, before);
+                    if let Some(part) = placement.place(area).intersection(&clip) {
+                        covered += part.width * part.height;
+                        kept.push(match revision.quarter_turns % 4 {
+                            0 => Arc::clone(tile),
+                            turns => Arc::new(tile.turned(turns, before)),
+                        });
+                    }
+                }
+                // Row by row, as they have been cut.
+                kept.sort_unstable_by_key(|tile| (tile.y, tile.x));
+                if !kept.is_empty() {
+                    turned.push((*key, kept));
+                }
+            }
+            if covered > clip.width * clip.height - cover::ROUNDING {
+                break;
+            }
+        }
+        for (key, tiles) in turned {
+            self.cache.insert(key, tiles, self.clock);
+        }
+    }
+}
+
+/// Returns the key of the coarse image of `page` at device scale `ds`, before any revision.
 fn coarse_key(sizes: &[Size], config: &Config, ds: f32, page: u32) -> Option<RenderKey> {
     let size = *sizes.get(page as usize)?;
     if config.coarse_zoom.is_nan() || config.coarse_zoom <= 0.0 {

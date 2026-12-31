@@ -8,7 +8,7 @@ use slint::ComponentHandle;
 
 use super::App;
 use crate::document;
-use crate::printing::{self, News, Original, PrintError, Sent};
+use crate::printing::{self, News, PrintError, Sent};
 
 /// Most pages to name that could not be drawn.
 const NAMED_PAGES: usize = 10;
@@ -85,17 +85,15 @@ impl App {
         };
         let (layout, viewport) = document.layout_and_viewport();
         let name = document::display_name(&document.path);
-        let original = Original {
-            name: name.clone(),
-            file: document.source.file().clone(),
-            offer: Offer {
-                pages: layout.pages().len() as u32,
-                current: self.scroller.current_page(layout, viewport).unwrap_or(0),
-                begins_with_current,
-            },
+        let offer = Offer {
+            pages: layout.pages().len() as u32,
+            current: self.scroller.current_page(layout, viewport).unwrap_or(0),
+            begins_with_current,
         };
+        let shown = document.edits.snapshot(document.latest.numbered_file());
         let source = Arc::clone(&document.source);
-        match printing::start(ui.window(), source, original, self.outbox.clone()) {
+        let (window, outbox) = (ui.window(), self.outbox.clone());
+        match printing::start(window, source, shown, name.clone(), offer, outbox) {
             Ok(cancel) => {
                 self.printing = Some(Printing {
                     name,

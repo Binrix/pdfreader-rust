@@ -25,6 +25,8 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 | `set_viewport(Rect) -> Plan` | Viewport in Geräte-Pixeln des Dokuments; der Kern übernimmt ihn unverändert, das Scrollen bleibt bei der Oberfläche. Ein leerer Viewport verwirft nichts. Beim Blättern verschiebt eine neue Höhe die Reihen; der Viewport geht mit seiner Reihe mit |
 | `set_zoom(zoom, anker) -> Plan` | Der Dokumentpunkt unter dem Anker (relativ zum Viewport) bleibt stehen; den neuen Viewport liest die UI mit `viewport()` zurück |
 | `set_device_scale(s) -> Plan` | Monitorwechsel: neues Layout, der Viewport wächst mit und behält seine Mitte |
+| `revise(seiten, zoom, stelle) -> Plan` | Einzelne Seiten sehen ab jetzt anders aus. Alle anderen behalten ihre Kacheln. Was von den geänderten im Blick ist, dreht der Kern mit und zeigt es, bis die neuen Kacheln da sind; späte Ergebnisse von vorher verfallen. Siehe [drehen-speichern.md](drehen-speichern.md) |
+| `plan() -> Plan` | den aktuellen Plan noch einmal holen, etwa weil zurückgehaltene Aufträge jetzt laufen können |
 | `set_budget(bytes) -> Plan` | Budget ändern und sofort verdrängen |
 | `Job::cut(&Tile) -> Outcome` | schneidet die gerenderte Kachel in GPU-Kacheln; gehört auf den Render-Thread |
 | `finish(&Job, Outcome) -> bool` | Ergebnis eines Auftrags zurückgeben; `true`, wenn sich das Bild ändern kann |
@@ -37,7 +39,7 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 
 `JobQueue` ist ein kleiner Baustein für die Worker-Threads (Mutex und Condvar, wie im Spike). Die Arbeitsschleife steht in `render` (`blatt-app/src/document.rs`), weil sie nach einem Absturz des Renderers das Dokument neu öffnet. `JobQueue::complete` ruft die UI erst **nach** `Viewer::finish` auf: Bis dahin führt der Kern den Auftrag noch als offen, und die Warteschlange muss ihn als laufend kennen, sonst würde er doppelt gerendert. Sind mehrere Seiten sichtbar, bekommt ein freier Thread zuerst eine Kachel von einer Seite, an der noch niemand arbeitet: Threads auf derselben Bildseite müssten aufeinander warten (siehe [bildseiten.md](bildseiten.md)).
 
-`Viewer<P>`, `Outcome<P>` und die übrigen Typen haben den Pixelpuffer `P` als Parameter. Der Trait `PixelBuffer` verlangt davon nur zweierlei: anlegen in einer Größe und beschreibbare Bytes. So schreibt der Render-Thread gleich in den Puffer, aus dem die Oberfläche zeichnet, und der Kern weiß trotzdem nichts von ihr. In `blatt-app` ist das `Pixels`, eine Hülle um Slints `SharedPixelBuffer`; die Tests nehmen `Vec<u8>`.
+`Viewer<P>`, `Outcome<P>` und die übrigen Typen haben den Pixelpuffer `P` als Parameter. Der Trait `PixelBuffer` verlangt davon nur wenig: anlegen in einer Größe und die Bytes zum Lesen und Schreiben. So schreibt der Render-Thread gleich in den Puffer, aus dem die Oberfläche zeichnet, und der Kern weiß trotzdem nichts von ihr. In `blatt-app` ist das `Pixels`, eine Hülle um Slints `SharedPixelBuffer`; die Tests nehmen `Vec<u8>`.
 
 Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige ID), einen Quellbereich `src` in Kachelpixeln und ein Ziel `dst` in Dokumentpixeln. `sharp == false` kennzeichnet Ersatzkacheln, die die UI weich filtern kann. Die Grenzen zwischen ihnen liegen selten auf ganzen Pixeln, die UI rundet sie deshalb nach außen.
 
@@ -76,7 +78,7 @@ Jede `Drawable` trägt ein `Arc<GpuTile<P>>` (RGBA, vormultipliziert, eindeutige
 ## Annahmen und Abweichungen von den Spikes
 
 - **Koordinaten** sind `f64` in Geräte-Pixeln. Mit `f32` wäre ein langes Dokument bei hohem Zoom (Millionen Pixel hoch) nicht mehr pixelgenau.
-- **Cache-Schlüssel** enthalten die Skalierung als exakte `f32`-Bits und die Kantenlänge des Rasters. Gleiche Zoomstufen treffen den Cache also nur, wenn der Zoom exakt reproduzierbar ist (feste Stufen). Kacheln einer falsch geratenen Skalierung gelten nie als scharf; sie dienen nur als Ersatz, und späte Ergebnisse dafür werden verworfen.
+- **Cache-Schlüssel** enthalten, wie oft sich die Seite geändert hat, die Skalierung als exakte `f32`-Bits und die Kantenlänge des Rasters. Gleiche Zoomstufen treffen den Cache also nur, wenn der Zoom exakt reproduzierbar ist (feste Stufen). Kacheln einer falsch geratenen Skalierung gelten nie als scharf; sie dienen nur als Ersatz, und späte Ergebnisse dafür werden verworfen.
 - **Abdeckung statt „keinerlei Abdeckung“**: Die grobe Stufe wird schon angefordert, wenn eine sichtbare Lücke von keiner einzelnen vorhandenen Stufe ganz gefüllt wird, nicht erst, wenn die Seite gar keine Kachel hat. Sonst bliebe nach einem Zoom hinaus bei knappem Budget ein weißer Rand neben den alten Kacheln. Jedes Loch zählt, auch ein kleines. Eine Ausnahme für den Seitenrand ist nicht mehr nötig, weil jede Stufe die Seite genau füllt. Bei vorhandener scharfer Vorausladung entsteht kein zusätzlicher Aufruf.
 - **Grobe Stufe nur für sichtbare Seiten**: Der Spike forderte sie für alle Seiten im Vorausladefenster an und hielt sie außerhalb des Budgets. Hier zählt sie zum Budget, wird aber erst nach den nicht gebrauchten Kacheln verdrängt.
 - **Budgetgekürztes Vorausladen**: Der Planer fordert Vorausladekacheln nur an, solange sie zusammen mit den sichtbaren Kacheln, den Ersatzkacheln in Gebrauch und den groben Seitenbildern ins Budget passen. Sonst würde jede neue Kachel eine ältere verdrängen, die sofort wieder angefordert wird.

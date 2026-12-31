@@ -43,8 +43,7 @@ impl Source {
         }
     }
 
-    /// Returns the file, with the password that has opened it.
-    #[cfg(windows)]
+    /// Returns the file as it was opened, with the password that has opened it.
     pub fn file(&self) -> &PdfFile {
         &self.file
     }

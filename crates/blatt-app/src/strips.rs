@@ -8,13 +8,14 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use blatt_render::Size;
+use blatt_doc::Pages;
 use blatt_view::{PageSlot, PixelBuffer, Point, Rect};
 use slint::{Color, Image, ModelRc, VecModel};
 
 use crate::Area;
 use crate::pixels::Pixels;
 use crate::rows::{self, Change};
+use crate::turns::Turn;
 
 /// Height of a strip in pixels. Between 128 and 512 it makes no difference.
 const HEIGHT: f64 = 256.0;
@@ -29,7 +30,7 @@ pub trait Marks {
     /// them makes the first frame longer than creating the elements does.
     const PIXELS_PER_MARK: f64;
 
-    /// Returns the areas on a page, in points.
+    /// Returns the areas on a page, in points of the opened file.
     fn areas(&self, page: u32) -> &[blatt_text::Rect];
 
     /// Returns a number that is another one whenever [`areas`](Self::areas) are others.
@@ -40,8 +41,8 @@ pub trait Marks {
 
     /// Returns a number that is another one whenever `strip` has to look different.
     ///
-    /// The strip is a part of `page` and relative to it.
-    fn strip_version(&self, page: &PageSlot, strip: Rect) -> u64;
+    /// The strip is a part of `page` and relative to it; `turn` tells how that has been turned.
+    fn strip_version(&self, page: &PageSlot, turn: Turn, strip: Rect) -> u64;
 }
 
 /// Which part of the document is in view, in document pixels.
@@ -53,6 +54,15 @@ pub struct Scene<'a> {
     pub scale: f32,
     /// What positions in the window refer to.
     pub origin: Point,
+    /// How far each page has been turned since the document was opened.
+    pub turned: &'a Pages,
+}
+
+impl Scene<'_> {
+    /// Returns how far a page has been turned.
+    pub fn turn(&self, page: &PageSlot) -> Turn {
+        Turn::of(self.turned, page)
+    }
 }
 
 /// Tells strips apart. One with another key has to be painted anew.
@@ -132,7 +142,9 @@ impl Strips {
                 self.area_model.remove(row);
             }
             Change::Insert(row, key) => {
-                let marks = page(key).map_or(Vec::new(), |page| marks_in(marks, key, page));
+                let marks = page(key).map_or(Vec::new(), |page| {
+                    marks_in(marks, key, page, scene.turn(page))
+                });
                 let area = marks.iter().copied().reduce(Rect::union);
                 let area = area.unwrap_or_default();
                 self.areas.insert(row, area);
@@ -170,16 +182,17 @@ pub fn pays_off<M: Marks>(page: &PageSlot, marks: usize) -> bool {
     pixels <= MAX_PIXELS && pixels <= marks as f64 * M::PIXELS_PER_MARK
 }
 
-/// Returns the area of a highlight in shares of the `page` size.
+/// Returns the area of a highlight in shares of the size of its page, which has been turned.
 ///
 /// Unlike points, they need no scale. The picture of a page is stretched to
 /// whole pixels, so there would be two, and they differ from page to page.
-pub fn share(r: &blatt_text::Rect, page: Size) -> Area {
+pub fn share(r: &blatt_text::Rect, page: &PageSlot, turn: Turn) -> Area {
+    let (r, size) = (turn.area_shown(r), page.size);
     Area {
-        x: r.x0 / page.width,
-        y: r.y0 / page.height,
-        width: r.width() / page.width,
-        height: r.height() / page.height,
+        x: r.x0 / size.width,
+        y: r.y0 / size.height,
+        width: r.width() / size.width,
+        height: r.height() / size.height,
     }
 }
 
@@ -188,8 +201,8 @@ pub fn share(r: &blatt_text::Rect, page: Size) -> Area {
 /// This is the same calculation as in `Hit` in `document-view.slint`, down to
 /// the types: rounded differently, highlights would jump when a page changes
 /// from elements to strips. Slint multiplies with 64 bits and rounds with 32.
-pub fn on_pixels(r: &blatt_text::Rect, page: &PageSlot) -> Rect {
-    let r = share(r, page.size);
+pub fn on_pixels(r: &blatt_text::Rect, page: &PageSlot, turn: Turn) -> Rect {
+    let r = share(r, page, turn);
     let (x, y) = (f64::from(r.x), f64::from(r.y));
     let round = |pixels: f64| f64::from((pixels as f32).round());
     let across = |share: f64| round(share * page.rect.width);
@@ -215,7 +228,7 @@ fn keys(scene: &Scene, pages: &[PageSlot], marks: &impl Marks) -> Vec<Key> {
         out.extend(strips.map(|strip| Key {
             page: page.index,
             strip,
-            version: marks.strip_version(page, area_of(strip, page)),
+            version: marks.strip_version(page, scene.turn(page), area_of(strip, page)),
         }));
     }
     out
@@ -233,13 +246,13 @@ fn area_of(strip: u32, page: &PageSlot) -> Rect {
 }
 
 /// Returns the highlights in a strip of `page`, cut off at its edges.
-fn marks_in(marks: &impl Marks, key: Key, page: &PageSlot) -> Vec<Rect> {
+fn marks_in(marks: &impl Marks, key: Key, page: &PageSlot, turn: Turn) -> Vec<Rect> {
     let strip = area_of(key.strip, page);
     let left_out = marks.left_out(key.page);
     let areas = marks.areas(key.page).iter().enumerate();
     areas
         .filter(|(i, _)| !left_out.contains(i))
-        .filter_map(|(_, r)| on_pixels(r, page).intersection(&strip))
+        .filter_map(|(_, r)| on_pixels(r, page, turn).intersection(&strip))
         .collect()
 }
 
@@ -269,6 +282,9 @@ fn paint(marks: &[Rect], area: Rect, color: Color) -> Pixels {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use blatt_render::Size;
     use blatt_view::Layout;
     use slint::Model;
 
@@ -277,6 +293,17 @@ mod tests {
     use crate::selection::MarkedPages;
 
     const YELLOW: Color = Color::from_argb_u8(0x59, 0xff, 0xdc, 0);
+
+    /// Pages that nobody has turned.
+    static AS_OPENED: LazyLock<Pages> = LazyLock::new(Pages::default);
+
+    fn share(r: &blatt_text::Rect, page: &PageSlot) -> Area {
+        super::share(r, page, Turn::default())
+    }
+
+    fn on_pixels(r: &blatt_text::Rect, page: &PageSlot) -> Rect {
+        super::on_pixels(r, page, Turn::default())
+    }
 
     fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> blatt_text::Rect {
         blatt_text::Rect { x0, y0, x1, y1 }
@@ -314,6 +341,7 @@ mod tests {
             viewport,
             scale,
             origin: Point::default(),
+            turned: &AS_OPENED,
         }
     }
 
@@ -345,7 +373,7 @@ mod tests {
         let matches = search.matches(page.index).unwrap();
         for r in matches.rects().iter().skip(1) {
             // As in `Hit`, which only knows the shares.
-            let r = share(r, page.size);
+            let r = share(r, page);
             let edges = |start: f32, length: f32, pixels: f64| {
                 let (start, length) = (f64::from(start), f64::from(length));
                 [start, start + length].map(|share| f64::from(((share * pixels) as f32).round()))
@@ -412,6 +440,43 @@ mod tests {
         for scale in [0.4166_f32, 1.1, 1.875, 2.7] {
             let page = page(scale);
             assert_eq!(on_pixels(&a, &page).right(), on_pixels(&b, &page).x);
+        }
+    }
+
+    #[test]
+    fn highlights_turn_with_their_page() {
+        use blatt_doc::{History, RotatePages, Rotation};
+
+        // Near the upper left corner of a page of 60 × 100 points, wider than high.
+        let search = search(&[&[rect(0.0, 0.0, 9.0, 9.0), rect(10.0, 5.0, 40.0, 15.0)]]);
+        let expected = [
+            (
+                Rotation::R90,
+                (100.0, 60.0),
+                Rect::new(85.0, 10.0, 10.0, 30.0),
+            ),
+            (
+                Rotation::R180,
+                (60.0, 100.0),
+                Rect::new(20.0, 85.0, 30.0, 10.0),
+            ),
+            (
+                Rotation::R270,
+                (100.0, 60.0),
+                Rect::new(5.0, 20.0, 10.0, 30.0),
+            ),
+        ];
+        for (rotation, (width, height), area) in expected {
+            let mut history = History::new(Pages::from_count(1));
+            history.execute(Box::new(RotatePages::new([0], rotation)));
+            let pages = pages(1, width, height);
+            let scene = Scene {
+                turned: history.state(),
+                ..scene(&pages, pages[0].rect, 1.0)
+            };
+            let mut strips = Strips::new();
+            assert_eq!(strips.show(&scene, &pages, &search, YELLOW), 1);
+            assert_eq!(strips.areas, [area], "{rotation:?}");
         }
     }
 

@@ -81,6 +81,7 @@ mod tests {
                 // Ahead of time, whatever is in view by now.
                 priority: Priority::Neighbor,
             },
+            revision: 0,
             gpu_edge: 5,
             cancel: CancelToken::default(),
         }

@@ -96,6 +96,28 @@ impl<P> TileCache<P> {
         }
     }
 
+    /// Removes all tiles of a page and returns them.
+    pub(crate) fn take_page(&mut self, page: u32) -> Vec<(RenderKey, Vec<Arc<GpuTile<P>>>)> {
+        let taken = self.entries.extract_if(|key, _| key.page == page);
+        let mut out = Vec::new();
+        for (key, entry) in taken {
+            self.bytes -= entry.bytes;
+            out.push((key, entry.tiles));
+        }
+        out
+    }
+
+    /// Removes the tiles that `keep` does not want to keep.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&RenderKey) -> bool) {
+        self.entries.retain(|key, entry| {
+            let keep = keep(key);
+            if !keep {
+                self.bytes -= entry.bytes;
+            }
+            keep
+        });
+    }
+
     /// Evicts until the budget holds or only protected tiles are left.
     ///
     /// Idle tiles go first, then spare ones, each least recently used first;
@@ -138,6 +160,7 @@ mod tests {
         vec![Arc::new(GpuTile {
             id,
             page: 0,
+            revision: 0,
             scale: 1.0,
             x: 0,
             y: 0,
@@ -191,6 +214,17 @@ mod tests {
         c.set_budget(0);
         assert_eq!(c.evict(|_| Retention::Protected), 0);
         assert_eq!(c.bytes(), 300);
+    }
+
+    #[test]
+    fn removing_tiles_keeps_the_byte_count() {
+        let mut c = filled(4);
+        c.insert(RenderKey::new(1, 1.0, 16, 0, 0), tiles(9, 10), 0);
+        c.retain(|k| k.page == 1 || k.col > 0);
+        assert_eq!((c.bytes(), c.len()), (340, 4));
+        assert_eq!(c.take_page(0).len(), 3);
+        assert_eq!((c.bytes(), c.len()), (40, 1));
+        assert!(c.take_page(0).is_empty());
     }
 
     #[test]

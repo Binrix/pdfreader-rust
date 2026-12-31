@@ -11,6 +11,8 @@ export global Theme {
     out property <color> soft: dark ? #26282d : #ecedef;
     out property <color> desk: dark ? #0e0f11 : #d9dade;
     out property <color> accent: #ff4f00;
+    // Behind a selected page in the thumbnails.
+    out property <color> selected: dark ? #ff4f0040 : #ff4f0030;
     // Laid over the text of the page, which has to stay readable; pages are light in both themes.
     out property <color> hit: #ffdc0059;
     out property <color> current-hit: #ff4f004d;
@@ -25,5 +27,6 @@ export global Modal {
     // Which dialog is open, at most one of them.
     in-out property <bool> about: false;
     in-out property <bool> password: false;
-    out property <bool> open: root.about || root.password;
+    in-out property <bool> question: false;
+    out property <bool> open: root.about || root.password || root.question;
 }

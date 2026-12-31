@@ -12,7 +12,7 @@ use std::time::Duration;
 use blatt_render::{CancelToken, PdfFile, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
     Arrangement, COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan,
-    Point, Rect, Viewer,
+    Point, Rect, Revision, Viewer,
 };
 
 const PAGE: Size = Size {
@@ -1047,4 +1047,199 @@ fn another_arrangement_keeps_the_tiles() {
         .arrange(back, 1.0, 1.0, (300.0, 150.0), |_, start| start);
     assert!(env.viewer.frame().complete);
     assert!(env.fake.calls.load(Ordering::Relaxed) <= calls + 20);
+}
+
+/// Turns pages by a quarter clockwise, or by more, and stays where the view is.
+fn turn(e: &mut Env, pages: &[u32], quarter_turns: u8) -> Plan {
+    let revised: Vec<Revision> = pages
+        .iter()
+        .map(|&page| {
+            let Size { width, height } = e.doc[page as usize];
+            let size = match quarter_turns % 2 {
+                0 => Size { width, height },
+                _ => Size {
+                    width: height,
+                    height: width,
+                },
+            };
+            e.doc[page as usize] = size;
+            Revision {
+                page,
+                size,
+                quarter_turns,
+            }
+        })
+        .collect();
+    let zoom = e.viewer.zoom();
+    e.viewer.revise(&revised, zoom, |_, viewport| viewport)
+}
+
+/// Checks that the tiles of a page show it turned clockwise, `size` being its pixels before.
+fn assert_turned(frame: &Frame<Vec<u8>>, page: u32, quarter_turns: u8, size: (u32, u32)) {
+    let tiles = frame.tiles.iter().filter(|d| d.tile.page == page);
+    let mut pixels = 0;
+    for Drawable { tile, .. } in tiles {
+        for (i, found) in tile.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i as u32 % tile.width, i as u32 / tile.width);
+            let (x, y) = (tile.x + x, tile.y + y);
+            let (x, y) = match quarter_turns {
+                0 => (x, y),
+                1 => (y, size.1 - 1 - x),
+                2 => (size.0 - 1 - x, size.1 - 1 - y),
+                _ => (size.0 - 1 - y, x),
+            };
+            assert_eq!(*found, pixel(page, x, y));
+            pixels += 1;
+        }
+    }
+    assert!(pixels > 0, "nothing of page {page} is shown");
+}
+
+fn tile_ids(frame: &Frame<Vec<u8>>, page: u32) -> Vec<u64> {
+    let tiles = frame.tiles.iter().filter(|d| d.tile.page == page);
+    let mut ids: Vec<u64> = tiles.map(|d| d.tile.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn a_turned_page_shows_its_old_tiles_until_the_new_ones_are_there() {
+    for quarter_turns in [1, 2, 3] {
+        let mut e = Env::new(4, coarse());
+        let vp = Rect::new(0.0, 0.0, 160.0, 460.0);
+        let plan = e.viewer.set_viewport(vp);
+        e.run(&plan);
+        let before = e.viewer.frame();
+        assert!(before.complete);
+        let calls = e.calls();
+
+        let plan = turn(&mut e, &[1], quarter_turns);
+        assert!(
+            plan.jobs
+                .iter()
+                .all(|j| (j.request.page, j.revision) == (1, 1))
+        );
+        // Tiles of the coarse level would only be needed if something were open.
+        assert!(plan.jobs.iter().all(|j| j.request.edge == 64));
+        let frame = e.viewer.frame();
+        assert!(!frame.complete);
+        assert_no_holes(&frame, vp);
+        assert_turned(&frame, 1, quarter_turns, (100, 140));
+        let of_page = |d: &&Drawable<Vec<u8>>| d.tile.page == 1;
+        assert!(frame.tiles.iter().filter(of_page).all(|d| !d.sharp));
+        for page in [0, 2] {
+            assert_eq!(tile_ids(&frame, page), tile_ids(&before, page));
+        }
+
+        e.run(&plan);
+        let frame = e.viewer.frame();
+        assert!(frame.complete && frame.tiles.iter().all(|d| d.sharp));
+        assert_turned(&frame, 1, 0, (0, 0));
+        // Nothing else has been rendered again, and nothing old is left.
+        assert_eq!(e.calls(), calls + plan.jobs.len());
+        let cached = e.viewer.cached_tiles();
+        assert!(e.viewer.plan().jobs.is_empty());
+        e.viewer.frame();
+        assert_eq!(e.viewer.cached_tiles(), cached);
+        // Every page, and the coarse images of the two others that have been in view.
+        assert_eq!(e.viewer.cache_bytes(), 4 * 100 * 140 * 4 + 2 * 50 * 70 * 4);
+    }
+}
+
+#[test]
+fn turning_on_before_the_new_tiles_are_there_adds_up() {
+    let mut e = Env::new(3, coarse());
+    let vp = Rect::new(0.0, 0.0, 160.0, 460.0);
+    let plan = e.viewer.set_viewport(vp);
+    e.run(&plan);
+    let first = turn(&mut e, &[1, 2], 1);
+    let late = e.render(&first.jobs[0]);
+    let second = turn(&mut e, &[1], 1);
+    // The first ones are of no use any more, although the page has the same size as in the end.
+    assert!(
+        first
+            .jobs
+            .iter()
+            .filter(|j| j.request.page == 1)
+            .all(|j| j.cancel.is_cancelled())
+    );
+    assert!(
+        second
+            .jobs
+            .iter()
+            .any(|j| j.request.page == 2 && j.revision == 1)
+    );
+    assert!(!e.viewer.finish(&first.jobs[0], late));
+    let frame = e.viewer.frame();
+    assert_no_holes(&frame, vp);
+    assert_turned(&frame, 1, 2, (100, 140));
+    assert_turned(&frame, 2, 1, (100, 140));
+
+    // Only one of the new tiles is there when the page is turned back.
+    let outcome = e.render(&second.jobs[0]);
+    e.viewer.finish(&second.jobs[0], outcome);
+    turn(&mut e, &[1], 2);
+    let frame = e.viewer.frame();
+    assert_no_holes(&frame, vp);
+}
+
+#[test]
+fn results_from_before_a_turn_are_dropped() {
+    let mut e = Env::new(1, config());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 160.0));
+    let late: Vec<_> = plan.jobs.iter().map(|job| (job, e.render(job))).collect();
+    // The same size and so the same tiles.
+    let new = turn(&mut e, &[0], 2);
+    for (job, outcome) in late {
+        assert!(!e.viewer.finish(job, outcome));
+    }
+    assert_eq!((e.viewer.cached_tiles(), new.jobs.len()), (0, 6));
+    // A page that could not be rendered gets another chance.
+    e.viewer
+        .finish(&new.jobs[0], Outcome::Failed("broken".into()));
+    assert_eq!(e.viewer.plan().jobs.len(), 5);
+    assert_eq!(turn(&mut e, &[0], 2).jobs.len(), 6);
+}
+
+#[test]
+fn only_what_is_in_view_is_turned_along() {
+    let size = Size {
+        width: 400.0,
+        height: 900.0,
+    };
+    let vp = Rect::new(10.0, 10.0, 200.0, 300.0);
+    // The view shows the former lower left corner afterwards, of which there are no tiles yet.
+    for (config, is_covered) in [(coarse(), true), (config(), false)] {
+        let mut e = Env::with_pages(vec![size; 2], config);
+        let plan = e.viewer.set_viewport(vp);
+        e.run(&plan);
+        let plan = turn(&mut e, &[0], 1);
+        let frame = e.viewer.frame();
+        // The coarse image has been turned along as well.
+        let share = tile_area(&frame, vp, None) / page_area(&frame, vp);
+        assert_eq!(share > 0.99, is_covered, "{share}");
+        assert!(plan.jobs[0].request.edge == 64);
+        assert!(e.viewer.cache_bytes() <= (200 + 32) * (300 + 32) * 4);
+    }
+}
+
+#[test]
+fn a_page_with_other_contents_keeps_its_old_tiles_as_they_are() {
+    let mut e = Env::new(2, coarse());
+    let vp = Rect::new(0.0, 0.0, 120.0, 300.0);
+    let plan = e.viewer.set_viewport(vp);
+    e.run(&plan);
+    let before = e.viewer.frame();
+    let plan = turn(&mut e, &[0], 0);
+    assert!(!plan.jobs.is_empty() && plan.jobs.iter().all(|j| j.request.page == 0));
+    let frame = e.viewer.frame();
+    for page in [0, 1] {
+        assert_eq!(tile_ids(&frame, page), tile_ids(&before, page));
+    }
+    // While zooming, they still stand in.
+    let plan = e.viewer.set_zoom(1.5, Point::default());
+    let vp = e.viewer.viewport();
+    assert_no_holes(&e.viewer.frame(), vp);
+    e.run(&plan);
+    assert!(e.viewer.frame().complete);
 }

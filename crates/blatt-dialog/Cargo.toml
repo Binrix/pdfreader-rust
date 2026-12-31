@@ -1,6 +1,6 @@
 [package]
 name = "blatt-dialog"
-description = "The Windows dialog for choosing a file, which tells the file without delay."
+description = "The Windows dialogs for opening and saving a file, which tell the file without delay."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

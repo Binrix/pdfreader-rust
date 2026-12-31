@@ -18,9 +18,11 @@ blatt-render = { path = "crates/blatt-render" }
 blatt-render-pdfium = { path = "crates/blatt-render-pdfium" }
 blatt-render-hayro = { path = "crates/blatt-render-hayro" }
 blatt-api = { path = "crates/blatt-api" }
+blatt-doc = { path = "crates/blatt-doc" }
 blatt-dialog = { path = "crates/blatt-dialog" }
 blatt-file = { path = "crates/blatt-file" }
 blatt-print = { path = "crates/blatt-print" }
+blatt-save = { path = "crates/blatt-save" }
 blatt-testkit = { path = "crates/blatt-testkit" }
 blatt-text = { path = "crates/blatt-text" }
 blatt-view = { path = "crates/blatt-view" }

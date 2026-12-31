@@ -24,6 +24,16 @@ impl Trail {
         self.behind.push_back(here);
     }
 
+    /// Forgets which part of a page was in view for all pages that `has_changed` names. Going
+    /// back then leads to their start.
+    pub fn forget_corners(&mut self, has_changed: impl Fn(u32) -> bool) {
+        for spot in self.behind.iter_mut().chain(&mut self.ahead) {
+            spot.corner = spot
+                .corner
+                .filter(|corner| !has_changed(corner.page) && !has_changed(spot.page));
+        }
+    }
+
     /// Returns the place before the last jump. `here` is where to come back to.
     pub fn back(&mut self, here: Spot) -> Option<Spot> {
         let to = self.behind.pop_back()?;
@@ -45,6 +55,24 @@ mod tests {
 
     fn on(page: u32) -> Spot {
         Spot { page, corner: None }
+    }
+
+    #[test]
+    fn changed_pages_are_found_again_at_their_start() {
+        let corner = |page| Spot {
+            page,
+            corner: Some(blatt_view::PagePoint {
+                page: page - 1,
+                x: 0.0,
+                y: 9.0,
+            }),
+        };
+        let mut trail = Trail::default();
+        trail.leave(corner(2));
+        trail.leave(corner(5));
+        trail.forget_corners(|page| page == 4);
+        assert_eq!(trail.back(on(9)), Some(on(5)));
+        assert_eq!(trail.back(on(9)), Some(corner(2)));
     }
 
     #[test]

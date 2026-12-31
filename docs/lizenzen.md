@@ -23,7 +23,8 @@ In die Liste gehört nur, was im fertigen Programm landet. `Cargo.lock` nennt gu
 | PDFium (`blatt-render-pdfium`, `tools/fetch-pdfium.ps1`) | Nicht im Programm. Bleibt für den Vergleich mit hayro, mit acht Paketen, die sonst nichts braucht |
 | `tools/render-spike` | Nicht im Programm. Misst die Renderer und wird nach jeder neuen Version von hayro gebraucht |
 | Prototypen mit Slint und iced (`spikes/`) | Entfernt, liegen in der Git-Historie |
-| `blatt-pdf`, `blatt-doc`, `blatt-api`, `blatt-plugin-host` | Nicht im Programm. Keine Reste, sondern der Anfang von Bearbeiten und Erweiterungen. `blatt-pdf` nutzt `hayro-syntax` und `miniz_oxide`, die über hayro schon im Programm sind; die anderen kommen ohne fremde Pakete aus |
+| `blatt-pdf`, `blatt-doc`, `blatt-save` | Seit Schritt 22 im Programm. Sie bringen kein neues Paket mit: `hayro-syntax`, `miniz_oxide` und `windows` waren über hayro und Slint schon da |
+| `blatt-api`, `blatt-plugin-host` | Nicht im Programm. Keine Reste, sondern der Anfang der Erweiterungen, ohne fremde Pakete |
 
 ## Welche Lizenzen
 

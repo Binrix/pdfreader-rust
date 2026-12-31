@@ -160,7 +160,7 @@ impl App {
         })
     }
 
-    /// Leaves the innermost of what is going on: a long copy, or the selection.
+    /// Leaves the innermost of what is going on: a long copy, or the selection of text or pages.
     ///
     /// Returns `false` if there is neither. With the keyboard `in_search`, its field or its list,
     /// the search is what the user wants to leave, and the selection stays.
@@ -170,8 +170,11 @@ impl App {
             self.notify("Copying was cancelled");
             return true;
         }
-        if in_search || self.selector.span().is_none() {
+        if in_search {
             return false;
+        }
+        if self.selector.span().is_none() {
+            return self.deselect_pages();
         }
         self.mouse = None;
         self.selector.clear();

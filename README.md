@@ -17,15 +17,16 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-view` | Viewer-Kern ohne Oberfläche: Seitenlayout, Kachel-Cache mit Speicherbudget, Planer und Ersatzkacheln beim Zoom. |
 | `blatt-text` | Text mit Positionen, Suche, Gliederung, Seitenbeschriftungen, Links sowie Druck- und Kopierverbote. |
 | `blatt-doc` | Dokumentzustand: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
+| `blatt-save` | Ersetzt eine Datei in einem Schritt, damit ein abgebrochenes Speichern die alte heil lässt, und merkt fremde Änderungen. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
-| `blatt-dialog` | Dateidialog von Windows, der die gewählte Datei ohne Wartezeit meldet. |
-| `blatt-print` | Drucken: Einpassen auf das Papier, Seiten in Druckauflösung, Druckdialog und Drucker von Windows. `unsafe` steht nur hier, in `blatt-dialog` und im Pixeltest. |
+| `blatt-dialog` | Dialoge von Windows zum Öffnen und Speichern, die die gewählte Datei ohne Wartezeit melden. |
+| `blatt-print` | Drucken: Einpassen auf das Papier, Seiten in Druckauflösung, Druckdialog und Drucker von Windows. `unsafe` steht nur hier, in `blatt-dialog`, in `blatt-save` und im Pixeltest. |
 | `blatt-testkit` | Nur für Tests: kleine Test-PDFs, verschlüsselte aus `tools/make-locked-pdfs.ps1`, zufällige Schäden und gemeinsame Prüfungen für jeden `Renderer`. |
-| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text, zuletzt geöffneten Dateien, Passwortabfrage und Drucken (unter Windows). |
+| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text, zuletzt geöffneten Dateien, Passwortabfrage und Drucken (unter Windows), dazu Seiten drehen, rückgängig machen und speichern. |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
-Heute nutzt `blatt-app` nur `blatt-file`, `blatt-view`, `blatt-text`, `blatt-render`, `blatt-render-hayro` und unter Windows `blatt-dialog` und `blatt-print`; Bearbeiten und Erweiterungen sind noch nicht angebunden.
+Heute nutzt `blatt-app` alle davon bis auf `blatt-render-pdfium`, `blatt-api` und `blatt-plugin-host`; `blatt-dialog` und `blatt-print` nur unter Windows, `blatt-testkit` nur in den Tests. Erweiterungen sind noch nicht angebunden.
 
 Test-PDFs für Benchmarks und Fuzzing gehören nach [corpus/](corpus/README.md). Sie werden nicht eingecheckt; `.\tools\fetch-corpus.ps1` lädt 100 frei lizenzierte Dateien (114 MB) und prüft ihre Prüfsummen.
 
@@ -53,9 +54,9 @@ git config core.hooksPath .githooks
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
-Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md)
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md)
 
-PDFs schreiben, noch ohne Oberfläche, und wie sich das am Korpus prüfen lässt: [docs/pdf-schreiben.md](docs/pdf-schreiben.md)
+Wie Blatt PDFs schreibt, und wie sich das am Korpus prüfen lässt: [docs/pdf-schreiben.md](docs/pdf-schreiben.md)
 
 Der Pixeltest vergleicht jedes gezeichnete Bild mit dem, was der Viewer-Kern verlangt. Er öffnet dreimal nacheinander ein Fenster, dauert zusammen etwa drei Minuten und läuft nur auf Anforderung:
 
@@ -97,7 +98,7 @@ Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro s
 
 ## Nächste Schritte
 
-Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Als Nächstes lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)); alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
+Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Gerade lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)), Seiten drehen und speichern geht schon; alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
 
 ## Lizenz
 

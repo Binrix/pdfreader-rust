@@ -11,6 +11,7 @@ use crate::rows::{self, Change};
 use crate::search::{Hit, Search};
 use crate::selection::MarkedPages;
 use crate::strips::{self, Marks, Scene, Strips};
+use crate::turns::Turn;
 use crate::ui::Theme;
 use crate::{Area, MainWindow, MarkSet};
 
@@ -71,8 +72,8 @@ impl Layer {
         self.strips.show(scene, &painted, marks, color);
 
         let areas = |page: &PageSlot| -> Vec<Area> {
-            let areas = marks.areas(page.index).iter();
-            areas.map(|r| strips::share(r, page.size)).collect()
+            let (areas, turn) = (marks.areas(page.index).iter(), scene.turn(page));
+            areas.map(|r| strips::share(r, page, turn)).collect()
         };
         let keys: Vec<u32> = shown.iter().map(|p| p.index).collect();
         rows::sync(&mut self.pages, &keys, |change| match change {
@@ -141,6 +142,13 @@ impl Highlights {
         out
     }
 
+    /// Forgets where highlights are on their pages, because pages have been turned.
+    pub fn forget_positions(&mut self) {
+        self.hits.clear();
+        self.selected.clear();
+        self.current = None;
+    }
+
     /// Highlights the selected text in `scene`.
     pub fn show_selection(&mut self, ui: &MainWindow, marked: &MarkedPages, scene: &Scene) {
         let color = ui.global::<Theme>().get_selection();
@@ -166,7 +174,6 @@ impl Highlights {
             ui.set_current_hit_page(place(page, scene));
         }
         let current = current.filter(|_| page.is_some());
-        let size = page.map(|p| p.size);
         let row = current.and_then(|hit| self.hits.pages.binary_search(&hit.page).ok());
         ui.set_current_hit_row(row.map_or(-1, |row| row as i32));
         if current != self.current {
@@ -174,9 +181,11 @@ impl Highlights {
             let range = current.map_or(0..0, |hit| search.left_out(hit.page));
             ui.set_current_hit_first(range.start as i32);
             ui.set_current_hit_end(range.end as i32);
-            let areas = size.map(|size| {
-                let areas = search.current_rects().iter();
-                areas.map(|r| strips::share(r, size)).collect::<Vec<_>>()
+            let areas = page.map(|page| {
+                let (areas, turn) = (search.current_rects().iter(), scene.turn(page));
+                areas
+                    .map(|r| strips::share(r, page, turn))
+                    .collect::<Vec<_>>()
             });
             self.current_hits.set_vec(areas.unwrap_or_default());
         }
@@ -207,11 +216,11 @@ impl Marks for Search {
         range.unwrap_or_default()
     }
 
-    fn strip_version(&self, page: &PageSlot, strip: Rect) -> u64 {
+    fn strip_version(&self, page: &PageSlot, turn: Turn, strip: Rect) -> u64 {
         let current = self.current().filter(|hit| hit.page == page.index);
         let mut areas = self.current_rects().iter();
         current
-            .filter(|_| areas.any(|r| strips::on_pixels(r, page).intersects(&strip)))
+            .filter(|_| areas.any(|r| strips::on_pixels(r, page, turn).intersects(&strip)))
             .map_or(0, |hit| hit.index as u64 + 1)
     }
 }
@@ -233,11 +242,12 @@ impl Marks for MarkedPages {
         0..0
     }
 
-    fn strip_version(&self, page: &PageSlot, strip: Rect) -> u64 {
+    fn strip_version(&self, page: &PageSlot, turn: Turn, strip: Rect) -> u64 {
         // While the mouse drags, only the strip under it changes, so the areas count
         // and not the version of the page.
         let mut hasher = DefaultHasher::new();
         for r in self.areas(page.index) {
+            let r = turn.area_shown(r);
             let (top, bottom) = (f64::from(r.y0), f64::from(r.y1));
             // A pixel more than enough, because the edges are rounded.
             if bottom * page.scale_y + 1.0 >= strip.y && top * page.scale_y - 1.0 <= strip.bottom()

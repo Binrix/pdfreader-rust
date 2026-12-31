@@ -24,7 +24,7 @@ fn read_with(password: &str, data: impl Into<Arc<[u8]>>) -> (bool, bool) {
     let doc = TextDocument::open(&file).expect("hayro should open the file");
     // Otherwise the encryption for tests would be a wrong one.
     assert!(!doc.page_text(0).unwrap().chars.is_empty());
-    let Permissions { print, copy } = doc.permissions();
+    let Permissions { print, copy, .. } = doc.permissions();
     (print, copy)
 }
 
@@ -117,6 +117,22 @@ fn each_ban_is_read_with_and_without_a_sign() {
         for p in [permissions, unsigned] {
             assert_eq!(read(protected(p).into()), expected, "/P {p}");
         }
+    }
+}
+
+#[test]
+fn pages_can_be_arranged_with_either_of_two_permissions() {
+    let (change, assemble) = (8, 1024);
+    let cases = [
+        (ALL, true),
+        (ALL - change, true),
+        (ALL - assemble, true),
+        (ALL - change - assemble, false),
+    ];
+    for (permissions, expected) in cases {
+        let file = PdfFile::new(protected(permissions));
+        let doc = TextDocument::open(&file).unwrap();
+        assert_eq!(doc.permissions().arrange, expected, "/P {permissions}");
     }
 }
 

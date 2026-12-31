@@ -1,12 +1,13 @@
 import { Theme, Modal } from "theme.slint";
 import { Toolbar, Action } from "toolbar.slint";
 import { DocumentView, Area, MarkSet, PointedAt } from "document-view.slint";
-import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog, PasswordDialog } from "panels.slint";
+import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog, PasswordDialog, QuestionDialog, Answer } from "panels.slint";
 import { StartView, RecentFile } from "start-view.slint";
+import { EditBar } from "edit-bar.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, MatchRow, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Area, MarkSet, MatchRow, OutlineRow, PointedAt, RecentFile, SidebarTab, Theme, ThumbCell }
+export { Action, Answer, Area, MarkSet, MatchRow, OutlineRow, PointedAt, RecentFile, SidebarTab, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -14,6 +15,14 @@ export component MainWindow inherits Window {
     in property <[string]> licenses;
     in property <string> document-name;
     in property <bool> has-document;
+    // Whether there are changes that are not on the disk, and whether they are being saved.
+    in property <bool> unsaved;
+    in property <bool> saving;
+    // Whether the tools for changing the document are there.
+    in property <bool> editing;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <int> selected-pages;
     in property <string> loading;
     // Whether that is the document Blatt was started with.
     in property <bool> starting;
@@ -62,6 +71,12 @@ export component MainWindow inherits Window {
     // How many passwords for this file were wrong.
     in property <int> wrong-passwords;
     in property <bool> trying-password;
+    // Whether something has to be decided, what it is, and the answers to choose from.
+    in-out property <bool> asks-question <=> Modal.question;
+    in property <string> question-title;
+    in property <string> question-text;
+    in property <string> question-first;
+    in property <string> question-second;
     // Where the link under the mouse leads; empty if there is nothing to tell.
     in property <string> link-target <=> link-target.text;
     // Shows it on the right, because the mouse is where it would be otherwise.
@@ -139,6 +154,7 @@ export component MainWindow inherits Window {
     callback cancel-printing;
     callback try-password(password: string);
     callback cancel-password;
+    callback answer(answer: Answer);
     callback dismiss-error;
     callback remove-failed;
     callback open-recent(index: int);
@@ -156,6 +172,8 @@ export component MainWindow inherits Window {
     callback open-entry <=> sidebar.open-entry;
     callback toggle-entry <=> sidebar.toggle-entry;
     callback open-page <=> sidebar.open-page;
+    callback point-at-page <=> sidebar.point-at-page;
+    callback select-pages <=> sidebar.select-pages;
     callback open-match <=> sidebar.open-match;
     callback point-at-match <=> sidebar.point-at-match;
     // Shows the list of matches, or what was in its place before.
@@ -217,8 +235,8 @@ export component MainWindow inherits Window {
         if !root.sidebar-open { root.focus-content(); }
     }
 
-    title: root.document-name == "" ? "Blatt" : root.document-name + " – Blatt";
-    min-width: 620px;
+    title: root.document-name == "" ? "Blatt" : (root.unsaved ? "• " : "") + root.document-name + " – Blatt";
+    min-width: 750px;
     min-height: 320px;
     preferred-width: 1000px;
     preferred-height: 900px;
@@ -230,6 +248,7 @@ export component MainWindow inherits Window {
     changed has-recent => { if !root.has-recent && !root.has-document { root.focus-content(); } }
     changed has-document => { root.focus-content(); }
     changed asks-password => { if !root.asks-password { root.focus-content(); } }
+    changed asks-question => { if !root.asks-question { root.focus-content(); } }
     changed view-width => { root.view-changed(); }
     changed view-height => { root.view-changed(); }
     changed device-scale => { root.view-changed(); }
@@ -255,6 +274,10 @@ export component MainWindow inherits Window {
             toolbar := Toolbar {
                 document-name: root.document-name;
                 has-document: root.has-document;
+                unsaved: root.unsaved;
+                editing: root.editing;
+                can-undo: root.can-undo;
+                can-redo: root.can-redo;
                 page: root.page-label;
                 page-number: root.page;
                 labelled: root.labelled;
@@ -290,6 +313,16 @@ export component MainWindow inherits Window {
                     root.focus-content();
                 }
             }
+            EditBar {
+                open: root.editing;
+                page: root.page-label;
+                selected-pages: root.selected-pages;
+                can-undo: root.can-undo;
+                can-redo: root.can-redo;
+                unsaved: root.unsaved;
+                saving: root.saving;
+                run(action) => { root.run(action); }
+            }
             find-bar := FindBar {
                 open: root.find-open;
                 status: root.find-status;
@@ -309,6 +342,8 @@ export component MainWindow inherits Window {
                     has-document: root.has-document;
                     page: root.page - 1;
                     page-count: root.page-count;
+                    editing: root.editing;
+                    rotate(clockwise) => { root.run(clockwise ? Action.rotate-right : Action.rotate-left); }
                     tab-changed => { root.sidebar-changed(); }
                     focus-lost => { root.focus-content(); }
                 }
@@ -365,6 +400,13 @@ export component MainWindow inherits Window {
             root.shows-about = false;
             root.focus-content();
         }
+    }
+    if root.asks-question: QuestionDialog {
+        title: root.question-title;
+        text: root.question-text;
+        first: root.question-first;
+        second: root.question-second;
+        answer(answer) => { root.answer(answer); }
     }
     if root.asks-password: PasswordDialog {
         file: root.password-file;

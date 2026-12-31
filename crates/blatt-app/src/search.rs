@@ -9,6 +9,7 @@ use std::ops::Range;
 use blatt_text::Rect;
 
 use crate::counts::Counts;
+use crate::turns::Turn;
 
 /// The matches on one page, stored compactly: a letter can occur a million times.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -82,6 +83,8 @@ pub struct Hit {
 pub struct Anchor {
     pub page: u32,
     pub y: f32,
+    /// How the page was turned when that was its top.
+    pub turn: Turn,
 }
 
 /// One search through a document.
@@ -189,6 +192,7 @@ impl Search {
             (Some(hit), [first, ..]) if self.stepped => Anchor {
                 page: hit.page,
                 y: first.y0,
+                turn: Turn::default(),
             },
             _ => self.anchor,
         }
@@ -285,8 +289,10 @@ impl Search {
                 Seek::Unknown
             };
         };
+        let Anchor { y, turn, .. } = self.anchor;
+        let is_below = |r: &Rect| turn.area_shown(r).y1 > y;
         let below = (0..matches.len())
-            .find(|&i| matches.match_rects(i).iter().any(|r| r.y1 > self.anchor.y))
+            .find(|&i| matches.match_rects(i).iter().any(is_below))
             .unwrap_or(matches.len());
         self.after(self.anchor.page, below)
     }
@@ -345,6 +351,15 @@ fn counted(number: usize, one: &str, many: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A place on a page that nobody has turned.
+    fn anchor(page: u32, y: f32) -> Anchor {
+        Anchor {
+            page,
+            y,
+            turn: Turn::default(),
+        }
+    }
+
     fn line(y: f32) -> Vec<Rect> {
         vec![Rect {
             x0: 0.0,
@@ -368,7 +383,7 @@ mod tests {
     }
 
     fn search(pages: usize, page: u32, y: f32) -> Search {
-        Search::new(1, pages, Anchor { page, y })
+        Search::new(1, pages, anchor(page, y))
     }
 
     #[test]
@@ -455,7 +470,7 @@ mod tests {
         let mut s = search(2, 0, 7.0);
         s.add(0, page(&[20.0, 40.0]));
         s.settle();
-        let here = |page, y| Anchor { page, y };
+        let here = anchor;
         assert_eq!(s.next_anchor(), here(0, 7.0));
         s.step(1);
         s.settle();
@@ -519,7 +534,7 @@ mod tests {
         s.select(Hit { page: 0, index: 1 });
         assert!(!s.settle());
         assert_eq!(s.current(), at(0, 1));
-        assert_eq!(s.next_anchor(), Anchor { page: 0, y: 2.0 });
+        assert_eq!(s.next_anchor(), anchor(0, 2.0));
         for (page, index) in [(0, 2), (1, 0), (9, 0)] {
             s.select(Hit { page, index });
             assert_eq!(s.current(), at(0, 1));

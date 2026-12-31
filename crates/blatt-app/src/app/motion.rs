@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use blatt_doc::Rotation;
 use blatt_view::{Arrangement, Point, Rect};
 use slint::TimerMode;
 
@@ -51,6 +52,13 @@ impl App {
             | Command::ListMatches
             | Command::Leave
             | Command::ToggleSidebar => {}
+            Command::Save => self.save_only(),
+            Command::SaveAs => self.save_only_as(),
+            Command::ToggleEditing => self.toggle_editing(),
+            Command::Undo => self.undo(),
+            Command::Redo => self.redo(),
+            Command::RotateRight => self.rotate(Rotation::R90),
+            Command::RotateLeft => self.rotate(Rotation::R270),
             #[cfg(windows)]
             Command::Print => self.print(false),
             #[cfg(windows)]
@@ -239,7 +247,7 @@ impl App {
             && let Some(document) = &mut self.document
         {
             let plan = document.viewer.set_viewport(viewport);
-            document.queue.replace(plan.jobs);
+            document.render(plan);
         }
         self.animate();
         // Even without a movement the current page can change, see `Scroller::current_page`.
@@ -316,9 +324,9 @@ impl App {
         if let Some(fitted) = fitted_viewport(viewer, mode, page) {
             plan = viewer.set_viewport(fitted);
         }
-        document.queue.replace(plan.jobs);
+        document.render(plan);
         // Everything moves anyway: the best moment for exact positions.
-        let viewport = viewer.viewport();
+        let viewport = document.viewer.viewport();
         self.origin = Point::new(viewport.x, viewport.y);
         self.show();
     }
@@ -381,7 +389,8 @@ impl App {
             self.view.width,
             self.view.height,
         )));
-        document.queue.replace(plan.jobs);
+        document.render(plan);
+        let viewer = &document.viewer;
         // Fitted pages follow the view, and the user may have zoomed while the
         // document was opening.
         let page = self

@@ -9,11 +9,13 @@ use std::io;
 use std::sync::Arc;
 use std::thread;
 
+use blatt_pdf::EditError;
 use blatt_print::{Copies, Error, Offer, Printer, Selection, WindowsPrinter, sides};
 use blatt_render::{CancelToken, PdfFile};
 use blatt_render_hayro::HayroRenderer;
 
 use crate::document::{Message, Outbox};
+use crate::edits::Snapshot;
 use crate::text::Source;
 
 /// Raster threads for a page. Most of the time goes to the print system, which has one thread,
@@ -21,12 +23,12 @@ use crate::text::Source;
 const RASTER_THREADS: u16 = 2;
 
 /// What the user wants to print.
-pub struct Original {
+struct Original {
     /// Name of the file, which the queue of the printer shows.
-    pub name: String,
-    pub file: PdfFile,
+    name: String,
+    file: PdfFile,
     /// What there is to choose from in the dialog.
-    pub offer: Offer,
+    offer: Offer,
 }
 
 /// How far a job has come.
@@ -48,6 +50,8 @@ pub enum News {
 pub enum PrintError {
     /// The document does not allow it.
     Forbidden,
+    /// The changes to the document cannot be written.
+    Edit(EditError),
     Failed(Error),
 }
 
@@ -55,12 +59,19 @@ impl fmt::Display for PrintError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Forbidden => f.write_str("The author of this document does not allow printing"),
+            Self::Edit(e) => write!(f, "The changes cannot be printed: {e}"),
             Self::Failed(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for PrintError {}
+
+impl From<Error> for PrintError {
+    fn from(e: Error) -> Self {
+        Self::Failed(e)
+    }
+}
 
 /// What has gone to the printer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +94,8 @@ struct Order {
 
 /// Asks the user for printer and pages, and prints them, if `source` allows it.
 ///
-/// The dialog belongs to `window`, which takes no input as long as it is open. Everything that
+/// What is printed is the `document` as the window shows it, whether it has been saved or not.
+/// `name` is that of its file, and `offer` what there is to choose from. The dialog belongs to `window`, which takes no input as long as it is open. Everything that
 /// happens comes as [`Message::Printing`], at last [`News::Ended`]. Setting the token that this
 /// returns gives the document up, but does not close the dialog.
 ///
@@ -93,7 +105,9 @@ struct Order {
 pub fn start(
     window: &slint::Window,
     source: Arc<Source>,
-    original: Original,
+    document: Snapshot,
+    name: String,
+    offer: Offer,
     outbox: Outbox,
 ) -> io::Result<CancelToken> {
     let owner = blatt_print::Owner::new(&window.window_handle())?;
@@ -105,6 +119,8 @@ pub fn start(
     };
     thread::Builder::new().name("print".into()).spawn(move || {
         let print = || {
+            let file = document.file().map_err(PrintError::Edit)?;
+            let original = Original { name, file, offer };
             let choice = blatt_print::choose(owner, original.offer)?.ok_or(Error::Cancelled)?;
             let order = Order {
                 printer: choice.target.name(),
@@ -113,7 +129,7 @@ pub fn start(
                 on_both_sides: choice.target.prints_on_both_sides(),
             };
             let open = || WindowsPrinter::start(&choice.target, &original.name, None);
-            carry_out(&original, order, open, &token, &send)
+            Ok(carry_out(&original, order, open, &token, &send)?)
         };
         send(News::Ended(if_allowed(source, print)));
     })?;
@@ -123,14 +139,14 @@ pub fn start(
 /// Runs `print`, which begins with the dialog, unless the document forbids printing.
 fn if_allowed(
     source: Arc<Source>,
-    print: impl FnOnce() -> Result<Sent, Error>,
+    print: impl FnOnce() -> Result<Sent, PrintError>,
 ) -> Result<Sent, PrintError> {
     if !source.permissions().print {
         return Err(PrintError::Forbidden);
     }
     // The user may open another document long before this one is printed.
     drop(source);
-    print().map_err(PrintError::Failed)
+    print()
 }
 
 /// Prints what the user has chosen; `open` begins the document on the printer.
@@ -166,19 +182,25 @@ mod tests {
     use blatt_testkit::{locked, pdf};
 
     use super::*;
+    use crate::document::tests::TempFile;
+    use crate::edits::tests::Desk;
     use crate::page_texts::tests::{locked_sources, protected_source, source};
 
     /// A printer without paper that can be cancelled or fail at a page.
     #[derive(Default)]
     struct TestPrinter {
         pages: usize,
+        /// Which of the pages are wider than high, and which should be.
+        wide: Vec<bool>,
+        expects_wide: Option<Vec<bool>>,
         cancels_at: Option<(usize, CancelToken)>,
         fails_at: Option<usize>,
     }
 
     impl Printer for TestPrinter {
-        fn begin_page(&mut self, _is_wide: bool) -> Result<Paper, Error> {
+        fn begin_page(&mut self, is_wide: bool) -> Result<Paper, Error> {
             self.pages += 1;
+            self.wide.push(is_wide);
             if let Some((page, cancel)) = &self.cancels_at
                 && *page == self.pages
             {
@@ -204,6 +226,9 @@ mod tests {
         }
 
         fn finish(self) -> Result<(), Error> {
+            if let Some(expected) = self.expects_wide {
+                assert_eq!(self.wide, expected);
+            }
             Ok(())
         }
     }
@@ -259,7 +284,7 @@ mod tests {
             protected_source(-4, &["one"]),
             protected_source(-4 - 16 - 2048, &["one"]),
         ] {
-            let result = if_allowed(source, || Err(Error::Cancelled));
+            let result = if_allowed(source, || Err(Error::Cancelled.into()));
             assert_eq!(result, Err(PrintError::Failed(Error::Cancelled)));
         }
     }
@@ -283,11 +308,48 @@ mod tests {
             };
             let result = if_allowed(source, || {
                 let open = || Ok(TestPrinter::default());
-                carry_out(&original, order, open, &CancelToken::new(), &|_| {})
+                Ok(carry_out(
+                    &original,
+                    order,
+                    open,
+                    &CancelToken::new(),
+                    &|_| {},
+                )?)
             });
             let sent = result.unwrap();
             assert_eq!((sent.sides, sent.failed), (2, vec![]));
         }
+    }
+
+    #[test]
+    fn what_is_in_the_window_is_printed() {
+        let page = ("/MediaBox [0 0 595 842]", "0 g 99 99 99 99 re f");
+        let file = TempFile::new("print.pdf", &pdf::document([page, page]));
+        let mut desk = Desk::new(&file, "").unwrap();
+        // Not saved, and not even worked out for the window yet.
+        desk.turn(1);
+        let original = Original {
+            file: desk.snapshot().file().unwrap(),
+            ..original(2)
+        };
+        let order = Order {
+            printer: "Test".into(),
+            selection: Selection::All,
+            copies: Copies::ONE,
+            on_both_sides: false,
+        };
+        let printer = TestPrinter {
+            expects_wide: Some(vec![false, true]),
+            ..Default::default()
+        };
+        let sent = carry_out(
+            &original,
+            order,
+            || Ok(printer),
+            &CancelToken::new(),
+            &|_| {},
+        );
+        assert_eq!(sent.unwrap().sides, 2);
     }
 
     #[test]

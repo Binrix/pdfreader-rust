@@ -1,4 +1,4 @@
-//! Stand-ins from other levels for missing sharp tiles.
+//! Stand-ins from other levels and older revisions for missing sharp tiles.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -16,12 +16,12 @@ use crate::viewer::Drawable;
 pub(crate) type Rank = (u8, f64);
 
 /// A cached render tile and its GPU tiles.
-type Entry<'a, P> = (&'a RenderKey, &'a [Arc<GpuTile<P>>]);
+type Entry<'a, P> = (RenderKey, &'a [Arc<GpuTile<P>>]);
 
 /// Area in square pixels that rounding may cost when many small areas add up.
-const ROUNDING: f64 = 0.01;
+pub(crate) const ROUNDING: f64 = 0.01;
 
-/// What cached tiles of other levels contribute to the gaps of a view.
+/// What other cached tiles contribute to the gaps of a view.
 #[derive(Debug)]
 pub(crate) struct Cover<P> {
     /// Stand-ins clipped to the gaps; empty unless asked for.
@@ -35,9 +35,26 @@ pub(crate) struct Cover<P> {
 /// Ranks a stand-in scale `s` for the current scale `cur`.
 ///
 /// Any finer scale beats any coarser one: downscaled pixels stay crisp,
-/// upscaled ones blur.
+/// upscaled ones blur. The current scale itself is the best; tiles of it stand in if their page
+/// looks different by now.
 fn quality(s: f64, cur: f64) -> Rank {
-    if s > cur { (0, s / cur) } else { (1, cur / s) }
+    if s >= cur { (0, s / cur) } else { (1, cur / s) }
+}
+
+/// Sorts tiles from the best stand-ins for the scale `cur` to the worst, one level after the
+/// other. Of two that are equally good, the one of the newer revision comes first.
+pub(crate) fn sort<T>(entries: &mut [(RenderKey, T)], cur: f64) {
+    entries.sort_unstable_by(|(a, _), (b, _)| {
+        let rank = |key: &RenderKey| quality(f64::from(key.scale()), cur);
+        compare(rank(a), rank(b))
+            .then(b.revision.cmp(&a.revision))
+            .then_with(|| a.cmp(b))
+    });
+}
+
+/// Returns whether two tiles are of the same level and revision, so that they never overlap.
+pub(crate) fn belong_together(a: &RenderKey, b: &RenderKey) -> bool {
+    a.is_level(b.scale(), b.edge) && a.revision == b.revision
 }
 
 /// Compares two stand-ins; the better one is less.
@@ -45,18 +62,16 @@ pub(crate) fn compare(a: Rank, b: Rank) -> Ordering {
     a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
 }
 
-/// Looks for cached tiles of other levels that fill the `missing` areas.
+/// Looks for other cached tiles that fill the `missing` areas.
 ///
-/// `missing` holds the page and the visible part of each missing sharp
-/// tile of the current level (`scale`, `edge`). Levels are tried from the
+/// `missing` holds the key and the visible part of each missing sharp
+/// tile, all of them of the current level. Levels are tried from the
 /// best to the worst until one fills the gap by itself; the worse ones would
 /// be hidden, yet cost memory and uploads.
 pub(crate) fn scan<P>(
     cache: &TileCache<P>,
     layout: &Layout,
-    scale: f32,
-    edge: u32,
-    missing: &[(u32, Rect)],
+    missing: &[(RenderKey, Rect)],
     draw: bool,
 ) -> Cover<P> {
     let mut out = Cover {
@@ -67,36 +82,67 @@ pub(crate) fn scan<P>(
     if missing.is_empty() {
         return out;
     }
-    let cur = f64::from(scale);
-    let mut by_page: HashMap<u32, Vec<Entry<'_, P>>> = missing
+    let cur = f64::from(layout.scale());
+    let mut by_page: HashMap<u32, (RenderKey, Vec<Entry<'_, P>>)> = missing
         .iter()
-        .map(|&(page, _)| (page, Vec::new()))
+        .map(|&(key, _)| (key.page, (key, Vec::new())))
         .collect();
     for (key, tiles) in cache.iter() {
-        if !key.is_level(scale, edge)
+        if let Some((missing, entries)) = by_page.get_mut(&key.page)
+            && !belong_together(key, missing)
             && !tiles.is_empty()
-            && let Some(entries) = by_page.get_mut(&key.page)
         {
-            entries.push((key, tiles));
+            entries.push((*key, tiles));
         }
     }
-    for entries in by_page.values_mut() {
-        entries.sort_unstable_by(|(a, _), (b, _)| {
-            let rank = |key: &RenderKey| quality(f64::from(key.scale()), cur);
-            compare(rank(a), rank(b)).then_with(|| a.cmp(b))
-        });
+    for (_, entries) in by_page.values_mut() {
+        sort(entries, cur);
     }
-    for &(page, clip) in missing {
+    for &(RenderKey { page, .. }, clip) in missing {
         let Some(slot) = layout.page(page) else {
             continue;
         };
-        let mut levels = by_page[&page].chunk_by(|(a, _), (b, _)| a.is_level(b.scale(), b.edge));
+        let mut levels = by_page[&page]
+            .1
+            .chunk_by(|(a, _), (b, _)| belong_together(a, b));
         let filled = levels.any(|level| fill(level, slot, clip, cur, draw, &mut out));
         if !filled && !out.uncovered.contains(&page) {
             out.uncovered.push(page);
         }
     }
     out
+}
+
+/// Puts tiles of one level where they belong at the current scale.
+pub(crate) struct Placement {
+    page: Rect,
+    /// Current pixels per pixel of the level, across and down.
+    fx: f64,
+    fy: f64,
+}
+
+impl Placement {
+    /// Prepares placing tiles of the level of `key` on the page `slot`.
+    pub(crate) fn new(slot: &PageSlot, key: &RenderKey) -> Self {
+        // Not the ratio of the scales: at each of them the page is stretched to whole pixels.
+        let grid = TileGrid::with_edge(slot.size, key.scale(), key.edge);
+        Self {
+            page: slot.rect,
+            fx: slot.rect.width / f64::from(grid.width_px),
+            fy: slot.rect.height / f64::from(grid.height_px),
+        }
+    }
+
+    /// Returns the area in the document of an area of the page in pixels of the level, given as
+    /// x, y, width and height.
+    pub(crate) fn place(&self, [x, y, width, height]: [u32; 4]) -> Rect {
+        Rect::new(
+            self.page.x + f64::from(x) * self.fx,
+            self.page.y + f64::from(y) * self.fy,
+            f64::from(width) * self.fx,
+            f64::from(height) * self.fy,
+        )
+    }
 }
 
 /// Adds the tiles of one level that overlap `clip`; returns whether they fill it.
@@ -111,18 +157,9 @@ fn fill<P>(
     let Some((first, _)) = level.first() else {
         return false;
     };
-    // Not the ratio of the scales: at each of them the page is stretched to whole pixels.
-    let grid = TileGrid::with_edge(slot.size, first.scale(), first.edge);
-    let fx = slot.rect.width / f64::from(grid.width_px);
-    let fy = slot.rect.height / f64::from(grid.height_px);
-    let place = |x: u32, y: u32, width: u32, height: u32| {
-        Rect::new(
-            slot.rect.x + f64::from(x) * fx,
-            slot.rect.y + f64::from(y) * fy,
-            f64::from(width) * fx,
-            f64::from(height) * fy,
-        )
-    };
+    let placement = Placement::new(slot, first);
+    let Placement { fx, fy, .. } = placement;
+    let place = |x, y, width, height| placement.place([x, y, width, height]);
     let rank = quality(f64::from(first.scale()), cur);
     // Tiles of one level never overlap, so their areas add up.
     let mut covered = 0.0;
@@ -162,7 +199,7 @@ fn fill<P>(
             }
         }
         if covered > before {
-            out.in_use.insert(**key);
+            out.in_use.insert(*key);
         }
     }
     covered > clip.width * clip.height - ROUNDING
@@ -218,6 +255,10 @@ mod tests {
     impl gpu::PixelBuffer for () {
         fn with_size(_: u32, _: u32) -> Self {}
 
+        fn bytes(&self) -> &[u8] {
+            &[]
+        }
+
         fn bytes_mut(&mut self) -> &mut [u8] {
             &mut []
         }
@@ -263,7 +304,8 @@ mod tests {
             let ((x, width), (y, height)) = (side(page.x, page.width), side(page.y, page.height));
             let clip = Rect::new(x, y, width, height);
 
-            let cover = scan(&cache, &layout, cur, EDGE, &[(0, clip)], true);
+            let missing = RenderKey::new(0, cur, EDGE, 0, 0);
+            let cover = scan(&cache, &layout, &[(missing, clip)], true);
             let drawn = pixels(cover.drawables.iter().map(|(_, d)| d.dst), clip);
             let mut every_level = Vec::new();
             for (key, tiles) in cache.iter() {

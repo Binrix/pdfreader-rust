@@ -23,6 +23,8 @@ export struct ThumbCell {
     label: string,
     cell: Area,
     image: Area,
+    // One of the pages that the user wants to change.
+    selected: bool,
 }
 
 export struct MatchRow {
@@ -270,7 +272,9 @@ component Thumbnail inherits Rectangle {
     in property <image> picture;
     in property <bool> current;
     in property <bool> focused;
-    callback activated;
+    callback activated(ctrl: bool, shift: bool);
+    // The right mouse button goes down at a position in the window.
+    callback menu-wanted(x: length, y: length);
 
     x: self.thumb.cell.x * 1phx;
     y: self.thumb.cell.y * 1phx;
@@ -281,18 +285,29 @@ component Thumbnail inherits Rectangle {
     accessible-label: @tr("Page {}", root.thumb.label);
     accessible-item-index: root.thumb.page;
     accessible-item-selectable: true;
-    accessible-item-selected: root.current;
-    accessible-action-default => { root.activated(); }
+    accessible-item-selected: root.current || root.thumb.selected;
+    accessible-action-default => { root.activated(false, false); }
 
     touch := TouchArea {
+        property <bool> ctrl;
+        property <bool> shift;
         enabled: !Modal.open;
-        clicked => { root.activated(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.ctrl = event.modifiers.control;
+                self.shift = event.modifiers.shift;
+                if event.button == PointerEventButton.right {
+                    root.menu-wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+        clicked => { root.activated(self.ctrl, self.shift); }
     }
     Rectangle {
         x: 4px;
         width: parent.width - 8px;
         border-radius: 10px;
-        background: root.current ? Theme.soft : touch.has-hover ? Theme.soft.with-alpha(0.6) : transparent;
+        background: root.thumb.selected ? Theme.selected : root.current ? Theme.soft : touch.has-hover ? Theme.soft.with-alpha(0.6) : transparent;
     }
     page := Rectangle {
         property <length> frame: root.current ? 2px : 1px;
@@ -356,6 +371,8 @@ export component Sidebar inherits Panel {
     // Current page, counted from 0, and which of the existing cells that is.
     in property <int> page;
     in property <int> page-cell: -1;
+    // Whether the pages can be changed.
+    in property <bool> editing;
 
     in property <[MatchRow]> match-rows;
     in property <int> match-count;
@@ -388,7 +405,11 @@ export component Sidebar inherits Panel {
     callback key(text: string) -> bool;
     callback open-entry(entry: int);
     callback toggle-entry(entry: int);
-    callback open-page(page: int);
+    callback open-page(page: int, ctrl: bool, shift: bool);
+    // The context menu is about this page, or about all that are selected.
+    callback point-at-page(page: int);
+    callback select-pages;
+    callback rotate(clockwise: bool);
     callback open-match(row: int);
     // The mouse has come to a row, or has left it.
     callback point-at-match(row: int, is-there: bool);
@@ -397,6 +418,14 @@ export component Sidebar inherits Panel {
 
     property <bool> narrow: root.width < 236px;
     property <bool> lists-matches: root.open && root.tab == SidebarTab.matches && root.match-count > 0;
+
+    // Opens the menu for a page at a position in the window, if the page can be changed.
+    function open-page-menu(page: int, x: length, y: length) {
+        if root.editing {
+            root.point-at-page(page);
+            page-menu.show({ x: x - page-menu.absolute-position.x, y: y - page-menu.absolute-position.y });
+        }
+    }
 
     // Moves the keyboard to the list of matches, if there is one.
     public function focus-matches() {
@@ -520,13 +549,42 @@ export component Sidebar inherits Panel {
                 focused-row: root.page-cell;
                 wheel(dy) => { root.wheel(dy); }
                 scroll-to(position) => { root.scroll-to(position); }
-                key(text) => { root.key(text) }
+                key(text) => {
+                    if text == Key.Menu {
+                        root.open-page-menu(root.page, lists.absolute-position.x + 24px, lists.absolute-position.y + 24px);
+                        return true;
+                    }
+                    root.key(text)
+                }
                 for picture[i] in root.thumb-images: Thumbnail {
                     thumb: root.thumb-cells[i];
                     picture: picture;
                     current: self.thumb.page == root.page;
                     focused: parent.has-focus && self.current;
-                    activated => { root.open-page(self.thumb.page); }
+                    activated(ctrl, shift) => { root.open-page(self.thumb.page, ctrl, shift); }
+                    menu-wanted(x, y) => { root.open-page-menu(self.thumb.page, x, y); }
+                }
+            }
+            // Without a size, so that it opens only when the page is known that it is about.
+            page-menu := ContextMenuArea {
+                x: 0px;
+                y: 0px;
+                width: 0px;
+                height: 0px;
+                Menu {
+                    MenuItem {
+                        title: @tr("Rotate right");
+                        activated => { root.rotate(true); }
+                    }
+                    MenuItem {
+                        title: @tr("Rotate left");
+                        activated => { root.rotate(false); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Select all pages");
+                        activated => { root.select-pages(); }
+                    }
                 }
             }
             if root.lists-matches: LongList {

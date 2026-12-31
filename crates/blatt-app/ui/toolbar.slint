@@ -3,11 +3,16 @@ import { BottomLine, Centered, IconButton, Panel, TextButton, PageField } from "
 import { RecentFile } from "start-view.slint";
 
 // What a button or menu entry asks the application to do; keys.rs turns it into a command.
-export enum Action { open, print, print-page, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page, toggle-pairs, toggle-cover, toggle-paged }
+export enum Action { open, save, save-as, toggle-editing, undo, redo, rotate-right, rotate-left, print, print-page, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page, toggle-pairs, toggle-cover, toggle-paged }
 
 export component Toolbar inherits Panel {
     in property <string> document-name;
     in property <bool> has-document;
+    // Whether there are changes that are not on the disk.
+    in property <bool> unsaved;
+    in property <bool> editing;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
     // Number or label of the current page.
     in property <string> page;
     in property <int> page-number;
@@ -68,6 +73,16 @@ export component Toolbar inherits Panel {
                             activated => { root.clear-recent(); }
                         }
                     }
+                    MenuItem {
+                        title: @tr("Save");
+                        enabled: root.has-document && root.unsaved;
+                        activated => { root.run(Action.save); }
+                    }
+                    MenuItem {
+                        title: @tr("Save as…");
+                        enabled: root.has-document;
+                        activated => { root.run(Action.save-as); }
+                    }
                     if root.can-print: MenuItem {
                         title: @tr("Print…");
                         enabled: root.has-document;
@@ -78,6 +93,22 @@ export component Toolbar inherits Panel {
                         title: @tr("Print current page…");
                         enabled: root.has-document;
                         activated => { root.run(Action.print-page); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: root.editing ? @tr("Stop editing") : @tr("Edit");
+                        enabled: root.has-document;
+                        activated => { root.run(Action.toggle-editing); }
+                    }
+                    MenuItem {
+                        title: @tr("Undo");
+                        enabled: root.can-undo;
+                        activated => { root.run(Action.undo); }
+                    }
+                    MenuItem {
+                        title: @tr("Redo");
+                        enabled: root.can-redo;
+                        activated => { root.run(Action.redo); }
                     }
                     MenuSeparator { }
                     MenuItem {
@@ -178,7 +209,8 @@ export component Toolbar inherits Panel {
             horizontal-stretch: 1;
             min-width: 40px;
             preferred-width: 0px;
-            text: root.document-name;
+            text: (root.unsaved ? "• " : "") + root.document-name;
+            accessible-label: root.unsaved ? @tr("{}, not saved", root.document-name) : root.document-name;
             color: Theme.ink;
             font-size: Theme.text;
             font-weight: 500;
@@ -266,6 +298,17 @@ export component Toolbar inherits Panel {
                 checkable: true;
                 checked: root.has-document && root.two-pages;
                 clicked => { root.run(Action.toggle-pairs); }
+            }
+        }
+        Centered {
+            IconButton {
+                label: @tr("Edit");
+                shortcut: "E";
+                icon: "M4 20l1-4.5L16.5 4a2 2 0 0 1 3 0l.5.5a2 2 0 0 1 0 3L8.500 19zM14.500 6l3.500 3.500";
+                enabled: root.has-document;
+                checkable: true;
+                checked: root.editing;
+                clicked => { root.run(Action.toggle-editing); }
             }
         }
         Centered {

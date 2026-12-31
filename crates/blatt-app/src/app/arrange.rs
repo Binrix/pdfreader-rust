@@ -70,7 +70,7 @@ impl App {
             let found = spot.viewport(layout, start).unwrap_or(start);
             scroll::with_page(layout, found, spot.page)
         });
-        document.queue.replace(plan.jobs);
+        document.render(plan);
         let (layout, viewport) = document.layout_and_viewport();
         self.scroller.rearrange(layout, viewport, spot);
         self.origin = Point::new(viewport.x, viewport.y);
@@ -134,7 +134,7 @@ impl App {
                 layout.clamp_to(Rect { x, y, ..start }, page)
             })
         });
-        document.queue.replace(plan.jobs);
+        document.render(plan);
         let viewport = document.viewer.viewport();
         self.origin = Point::new(viewport.x, viewport.y);
         true

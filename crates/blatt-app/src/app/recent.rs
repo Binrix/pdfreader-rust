@@ -163,7 +163,7 @@ impl App {
             let (layout, viewport) = document.layout_and_viewport();
             if let Some(moved) = self.scroller.resume(layout, viewport, spot) {
                 let plan = document.viewer.set_viewport(moved);
-                document.queue.replace(plan.jobs);
+                document.render(plan);
             }
             self.recent.resumed = Some(document.viewer.viewport());
         }
