@@ -3,7 +3,6 @@
 use super::App;
 use super::motion::{NOTCH, WHEEL_FACTOR};
 use crate::MainWindow;
-#[cfg(feature = "bench")]
 use crate::SidebarTab;
 use crate::keys::ListKey;
 use crate::sidebar::{self, Goal, Sidebar};
@@ -14,6 +13,7 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut Sidebar, sidebar::Contents) -> T,
     ) -> Option<T> {
+        let dragged = self.dragged();
         let document = self.document.as_mut()?;
         let (layout, viewport) = document.layout_and_viewport();
         let contents = sidebar::Contents {
@@ -24,6 +24,7 @@ impl App {
             labels: &document.labels,
             search: self.search.as_ref(),
             selected: &self.selected_pages,
+            dragged,
         };
         Some(f(&mut self.sidebar, contents))
     }
@@ -37,16 +38,22 @@ impl App {
             document.render_thumbs(jobs);
         }
         if let (Some(pages), Some(document)) = (self.sidebar.matches.wanted(), &mut self.document) {
-            document.match_reader.want(pages);
+            let map = document.edits.map();
+            let pages: Vec<u32> = pages.iter().filter_map(|&page| map.in_file(page)).collect();
+            document.match_reader.want(&pages);
         }
     }
 
     pub fn list_wheel(&mut self, dy: f32) {
         let distance = -f64::from(dy * WHEEL_FACTOR * self.view.scale);
-        let notch = dy.abs() >= NOTCH;
-        self.with_sidebar(|sidebar, contents| sidebar.scroll_by(distance, &contents, notch));
+        self.scroll_list(distance, dy.abs() >= NOTCH);
         self.animate();
         self.show();
+    }
+
+    /// Scrolls the visible list by a distance in device pixels.
+    pub(super) fn scroll_list(&mut self, distance: f64, smooth: bool) {
+        self.with_sidebar(|sidebar, contents| sidebar.scroll_by(distance, &contents, smooth));
     }
 
     pub fn list_scroll_bar(&mut self, position: f32) {
@@ -55,8 +62,13 @@ impl App {
     }
 
     /// Carries out a key press in the visible list. Returns `false` if it means nothing there.
-    pub(super) fn list_key(&mut self, key: ListKey) -> bool {
-        if !self.sidebar.takes(key) {
+    pub(super) fn list_key(&mut self, key: ListKey, ctrl: bool, shift: bool) -> bool {
+        let is_thumbs = self.sidebar.state().1 == SidebarTab::Thumbnails;
+        if is_thumbs && self.selection_key(key, ctrl) {
+            return true;
+        }
+        // Only the thumbnails have a use for Ctrl, and only as long as pages can be selected.
+        if ctrl && !(is_thumbs && self.is_editing()) || !self.sidebar.takes(key) {
             return false;
         }
         if self.sidebar.shows_matches() {
@@ -77,7 +89,7 @@ impl App {
             pages,
         );
         match goal {
-            Some(Goal::Page(page)) => self.go_to_page(page),
+            Some(Goal::Page(page)) => self.step_to_thumb(page, ctrl, shift),
             Some(Goal::Entry(entry)) => self.go_to_entry(entry),
             None => self.show(),
         }
@@ -106,7 +118,7 @@ impl App {
         let Some(place) = place else {
             return self.toggle_entry(entry);
         };
-        self.jump_to(place, Some(entry));
+        self.jump_to_place(place, Some(entry));
     }
 
     /// Shows a tab of the sidebar, or hides the sidebar.

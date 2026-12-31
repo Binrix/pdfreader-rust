@@ -58,7 +58,8 @@ impl MatchReader {
         self.search = Some((id, Arc::new(query)));
     }
 
-    /// Asks for the text of `pages`, the most urgent first, instead of what was asked for before.
+    /// Asks for the text of these `pages` of the file, the most urgent first, instead of what was
+    /// asked for before.
     ///
     /// Each page arrives as [`Message::MatchedText`].
     pub fn want(&mut self, pages: &[u32]) {
@@ -79,7 +80,7 @@ impl MatchReader {
         }
     }
 
-    /// Notes that the UI thread has got the text of `page` for a search.
+    /// Notes that the UI thread has got the text of this `page` of the file for a search.
     pub fn arrived(&self, search: u64, page: u32) {
         let is_meant = |r: &Request| (r.search, r.page) == (search, page);
         self.requests.arrived(is_meant);

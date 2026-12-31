@@ -169,6 +169,12 @@ impl App {
         }
     }
 
+    /// Stays where the user is from now on, although they have not moved since the document was
+    /// opened: its pages have changed.
+    pub(super) fn forget_resuming(&mut self) {
+        self.recent.resumed = None;
+    }
+
     /// Notes that the document is open, and where the user is in it.
     pub(super) fn note_opened(&mut self) {
         let Some(document) = &self.document else {
@@ -178,10 +184,11 @@ impl App {
         let Some(spot) = self.scroller.spot(layout, viewport) else {
             return;
         };
+        let spot = document.edits.spot_on_disk(spot);
         self.recent.history.note(Change::Opened {
             path: document.path.clone(),
             spot,
-            pages: layout.pages().len() as u32,
+            pages: document.edits.on_disk().len() as u32,
         });
         self.recent.noted = Some(spot);
         self.recent.seen = viewport;
@@ -196,6 +203,7 @@ impl App {
         let (layout, viewport) = document.layout_and_viewport();
         self.recent.seen = viewport;
         let spot = Scroller::spot(&self.scroller, layout, viewport);
+        let spot = spot.map(|spot| document.edits.spot_on_disk(spot));
         if let Some(spot) = spot.filter(|_| spot != self.recent.noted) {
             self.recent.noted = Some(spot);
             self.recent.history.note(Change::Read {

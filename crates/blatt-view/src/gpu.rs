@@ -108,9 +108,6 @@ impl PixelBuffer for Vec<u8> {
 pub struct GpuTile<P> {
     /// Unique within the process; a tile rendered again gets a new id.
     pub id: u64,
-    pub page: u32,
-    /// Revision of the page that the pixels show, as in [`RenderKey`].
-    pub revision: u32,
     /// Device pixels per PDF point the pixels were rendered at.
     pub scale: f32,
     /// Offset of the tile's top-left corner on the page, in pixels at `scale`.
@@ -148,7 +145,7 @@ impl<P: PixelBuffer> GpuTile<P> {
     /// Returns the tile as it looks after its page has been turned clockwise by this many quarter
     /// turns. The page was `size` pixels large before.
     ///
-    /// It stands in for the tile that is rendered anew, and still belongs to the old revision.
+    /// It stands in for the tile that is rendered anew.
     #[must_use]
     pub fn turned(&self, quarter_turns: u8, size: (u32, u32)) -> Self {
         let [x, y, width, height] = self.area_after(quarter_turns, size);
@@ -238,8 +235,6 @@ pub(crate) fn cut<P: PixelBuffer>(
             }
             out.push(Arc::new(GpuTile {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-                page: key.page,
-                revision: key.revision,
                 scale: key.scale(),
                 x: ox + sx,
                 y: oy + sy,
@@ -381,7 +376,6 @@ mod tests {
                     assert_eq!(picture[(y * size.0 + x) as usize], expected);
                 }
             }
-            assert!(turned.iter().all(|t| (t.page, t.revision) == (3, 5)));
             assert!(turned.iter().zip(&tiles).all(|(new, old)| new.id > old.id));
         }
     }

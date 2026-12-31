@@ -68,7 +68,8 @@ enum Request {
     Search {
         id: u64,
         query: SearchQuery,
-        start: u32,
+        /// The pages of the file in the order in which they are to be searched.
+        pages: Vec<u32>,
     },
 }
 
@@ -107,16 +108,17 @@ impl TextReader {
         let _ = self.requests.send(Request::Navigation);
     }
 
-    /// Starts a search from page `start` on and ends the previous one.
+    /// Starts a search through these `pages` of the file, in this order, and ends the previous
+    /// one.
     ///
     /// Returns its number. Every page is reported as [`Message::Searched`],
     /// with or without matches. Pages that an earlier search has read, even one
     /// that was ended, are not read again.
-    pub fn search(&mut self, query: SearchQuery, start: u32) -> u64 {
+    pub fn search(&mut self, query: SearchQuery, pages: Vec<u32>) -> u64 {
         self.next += 1;
         let id = self.next;
         self.latest.store(id, Ordering::Relaxed);
-        let _ = self.requests.send(Request::Search { id, query, start });
+        let _ = self.requests.send(Request::Search { id, query, pages });
         id
     }
 
@@ -162,8 +164,8 @@ impl Reader {
                         }),
                     });
                 }
-                Request::Search { id, query, start } => {
-                    self.search(doc, &texts, id, &query, start);
+                Request::Search { id, query, pages } => {
+                    self.search(doc, &texts, id, &query, &pages);
                 }
             }
             let Ok(next) = requests.recv() else { return };
@@ -192,9 +194,8 @@ impl Reader {
         texts: &PageTexts,
         id: u64,
         query: &SearchQuery,
-        start: u32,
+        pages: &[u32],
     ) {
-        let count = doc.page_count();
         let is_wanted = || self.latest.load(Ordering::Relaxed) == id;
         let report = |page: usize, text: &SearchText| {
             is_wanted()
@@ -214,10 +215,7 @@ impl Reader {
             let unread = std::iter::from_fn(|| {
                 loop {
                     let nth = taken.fetch_add(1, Ordering::Relaxed);
-                    if nth >= count || !is_wanted() {
-                        return None;
-                    }
-                    let page = (start as usize + nth) % count;
+                    let page = *pages.get(nth).filter(|_| is_wanted())? as usize;
                     let Some(text) = texts.get(page) else {
                         return Some(page);
                     };
@@ -240,7 +238,7 @@ impl Reader {
             });
         };
         thread::scope(|scope| {
-            for _ in 1..search_threads().min(count) {
+            for _ in 1..search_threads().min(pages.len()) {
                 let _ = thread::Builder::new()
                     .name("search".into())
                     .spawn_scoped(scope, work);
@@ -307,7 +305,7 @@ mod tests {
     #[test]
     fn every_page_is_reported_once() {
         let (mut reader, inbox) = reader(pdf(&["one two", "nothing", "two two"]));
-        let id = reader.search(query("TWO"), 1);
+        let id = reader.search(query("TWO"), vec![1, 2, 0]);
         assert_eq!(results(&inbox, id, 3), [(0, 1), (1, 0), (2, 2)]);
     }
 
@@ -318,7 +316,7 @@ mod tests {
         let permissions = Source::new(file.clone()).permissions();
         assert!(!permissions.print && !permissions.copy);
         let (mut reader, inbox) = reader(file);
-        let id = reader.search(query("word"), 0);
+        let id = reader.search(query("word"), vec![0]);
         assert_eq!(results(&inbox, id, 1), [(0, 1)]);
     }
 
@@ -329,7 +327,7 @@ mod tests {
         for (_, data) in locked::FILES {
             let file = PdfFile::new(data).with_password(locked::USER);
             let (mut reader, inbox) = reader(file);
-            let id = reader.search(query("tür"), 0);
+            let id = reader.search(query("tür"), vec![0, 1]);
             assert_eq!(results(&inbox, id, 2), [(0, 1), (1, 0)]);
             reader.read_navigation();
             let Some(Message::Navigation { navigation, .. }) = inbox.wait(Duration::from_secs(20))
@@ -345,8 +343,8 @@ mod tests {
     fn a_new_search_replaces_the_old_one() {
         let texts = vec!["word"; 300];
         let (mut reader, inbox) = reader(pdf(&texts));
-        let old = reader.search(query("word"), 0);
-        let new = reader.search(query("wor"), 0);
+        let old = reader.search(query("word"), (0..300).collect());
+        let new = reader.search(query("wor"), (0..300).collect());
         assert_ne!(old, new);
         assert_eq!(results(&inbox, new, 300).len(), 300);
     }
@@ -379,9 +377,14 @@ mod tests {
         /// Runs a search to its end and returns the results by page.
         fn search(&self, id: u64, text: &str) -> Vec<(u32, PageResult)> {
             self.reader.latest.store(id, Ordering::Relaxed);
+            let pages = self.pages();
             self.reader
-                .search(&self.doc, &self.texts, id, &query(text), 1);
+                .search(&self.doc, &self.texts, id, &query(text), &pages);
             self.results(id)
+        }
+
+        fn pages(&self) -> Vec<u32> {
+            (0..self.doc.page_count() as u32).rev().collect()
         }
 
         fn results(&self, wanted: u64) -> Vec<(u32, PageResult)> {
@@ -435,10 +438,9 @@ mod tests {
         let bare = Bare::new(&["word"; 300], texts::LIMIT);
         bare.reader.latest.store(1, Ordering::Relaxed);
         let reported = thread::scope(|scope| {
-            let search = || {
-                bare.reader
-                    .search(&bare.doc, &bare.texts, 1, &query("w"), 0);
-            };
+            let pages = bare.pages();
+            let (reader, doc, texts) = (&bare.reader, &bare.doc, &bare.texts);
+            let search = move || reader.search(doc, texts, 1, &query("w"), &pages);
             scope.spawn(search);
             let first = bare.inbox.wait(Duration::from_secs(20));
             bare.reader.latest.store(2, Ordering::Relaxed);
@@ -472,9 +474,9 @@ mod tests {
     fn dropping_the_reader_ends_its_thread_and_frees_the_texts_there() {
         let texts = vec!["word"; 300];
         let (mut reader, inbox) = reader(pdf(&texts));
-        let id = reader.search(query("word"), 0);
+        let id = reader.search(query("word"), (0..300).collect());
         results(&inbox, id, 300);
-        reader.search(query("or"), 0);
+        reader.search(query("or"), (0..300).collect());
         drop(reader);
         // The channel ends once the last thread has dropped its sender, which it
         // does after everything else.
@@ -499,7 +501,7 @@ mod tests {
     #[test]
     fn unreadable_documents_answer_too() {
         let (mut reader, inbox) = reader(PdfFile::new(*b"not a PDF"));
-        let id = reader.search(query("x"), 0);
+        let id = reader.search(query("x"), vec![0]);
         let answer = inbox.wait(Duration::from_secs(20));
         assert!(matches!(answer, Some(Message::Unsearchable { search, .. }) if search == id));
     }

@@ -13,6 +13,7 @@ mod links;
 mod lists;
 mod matches;
 mod motion;
+mod pages;
 mod password;
 #[cfg(windows)]
 mod print;
@@ -88,6 +89,8 @@ pub struct App {
     links: links::Links,
     editing: edit::Editing,
     selected_pages: PageSet,
+    /// The mouse, while its button is held on the thumbnails.
+    drag: Option<pages::PageDrag>,
     saving: save::Saving,
     opener: Opener,
     /// Removes the notice.
@@ -288,8 +291,8 @@ impl App {
                 } => {
                     if let Some(document) = self.document_of(generation) {
                         document.outline = Some(navigation.outline);
-                        document.labels = navigation.labels;
-                        self.place_headings();
+                        document.file_labels = navigation.labels;
+                        document.arrange_navigation();
                         self.show_labels();
                         self.news = true;
                     }
@@ -406,7 +409,6 @@ impl App {
         self.note_spot();
         self.close_password_dialog();
         ui.set_document_name(document::display_name(&document.path).into());
-        ui.set_page_count(document.viewer.layout().pages().len() as i32);
         ui.set_has_document(true);
         ui.set_loading("".into());
         self.scroller = Scroller::default();
@@ -432,8 +434,10 @@ impl App {
         self.note_opened();
     }
 
+    /// Tells the window how many pages there are, and whether they have names.
     fn show_labels(&self) {
         if let (Some(ui), Some(document)) = (self.ui.upgrade(), &self.document) {
+            ui.set_page_count(document.viewer.sizes().len() as i32);
             ui.set_labelled(!document.labels.is_plain());
         }
     }

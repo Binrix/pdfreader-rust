@@ -12,14 +12,16 @@ use std::fmt;
 use std::sync::Arc;
 use std::thread;
 
-use blatt_doc::{Command, History, Moment, Pages};
+use blatt_doc::{Command, History, Moment, PageRef, Pages};
 use blatt_pdf::{Changes, EditError, Original, Page};
 use blatt_render::{PdfFile, Renderer};
 use blatt_render_hayro::HayroRenderer;
 use blatt_save::Stamp;
 
 use crate::document::{Message, Outbox};
+use crate::page_map::PageMap;
 use crate::requests::Requests;
+use crate::spot::Spot;
 use crate::text::Source;
 use crate::versions::Version;
 
@@ -65,6 +67,10 @@ pub struct Prepared {
 /// Everything that is known about the changes to one document.
 pub struct Edits {
     history: History<Pages>,
+    /// Where the pages of the history are in the opened file.
+    map: Arc<PageMap>,
+    /// How many pages that has.
+    file_len: usize,
     /// `None` until the user wants to change something, since it takes a while.
     editor: Option<Editor>,
     /// Whether the original is being read.
@@ -75,6 +81,8 @@ pub struct Edits {
     awaited: HashMap<u32, u64>,
     /// The pages as they were with the last edit that has been worked out.
     done: Pages,
+    /// The pages as they are on the disk.
+    on_disk: Pages,
     /// The file on the disk, as far as Blatt knows.
     pub stamp: Stamp,
     /// Whether the user knows what saving does to this document, see [`Caution`].
@@ -93,8 +101,12 @@ pub enum Caution {
 impl Edits {
     /// Begins with a document of `pages` pages that is on the disk as `stamp` tells.
     pub fn new(pages: u32, stamp: Stamp) -> Self {
+        let file_len = pages as usize;
         let pages = Pages::from_count(pages);
         Self {
+            map: Arc::new(PageMap::new(&pages, file_len)),
+            file_len,
+            on_disk: pages.clone(),
             history: History::new(pages.clone()),
             editor: None,
             is_preparing: false,
@@ -109,6 +121,11 @@ impl Edits {
     /// Returns the pages as they are now.
     pub fn pages(&self) -> &Pages {
         self.history.state()
+    }
+
+    /// Returns which page of the opened file each of them is.
+    pub fn map(&self) -> &Arc<PageMap> {
+        &self.map
     }
 
     /// Returns whether everything is there to change the document.
@@ -158,15 +175,23 @@ impl Edits {
 
     /// Carries out a command. Returns `false` if it has changed nothing.
     pub fn execute(&mut self, command: Box<dyn Command<Pages>>) -> bool {
-        self.is_ready() && self.history.execute(command)
+        self.is_ready() && self.change(|history| history.execute(command))
     }
 
     pub fn undo(&mut self) -> bool {
-        self.history.undo()
+        self.change(History::undo)
     }
 
     pub fn redo(&mut self) -> bool {
-        self.history.redo()
+        self.change(History::redo)
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut History<Pages>) -> bool) -> bool {
+        let has_changed = change(&mut self.history);
+        if has_changed {
+            self.map = Arc::new(PageMap::new(self.pages(), self.file_len));
+        }
+        has_changed
     }
 
     pub fn can_undo(&self) -> bool {
@@ -214,7 +239,7 @@ impl Edits {
     /// turned out to be impossible. Returns `false` if there are none.
     pub fn withdraw(&mut self) -> bool {
         let mut has_changed = false;
-        while *self.pages() != self.done && self.history.withdraw() {
+        while *self.pages() != self.done && self.change(History::withdraw) {
             has_changed = true;
         }
         has_changed
@@ -237,15 +262,60 @@ impl Edits {
             is_latest: number == self.number,
             shown,
             original: original.map(|original| (original, changes(self.pages()))),
-            moment: self.history.moment(),
+            time: Time {
+                moment: self.history.moment(),
+                pages: self.pages().clone(),
+            },
         }
     }
 
-    /// Notes that the document is on the disk as it was at `moment`, and what the file is like.
-    pub fn saved(&mut self, moment: Moment, stamp: Stamp) {
-        self.history.mark_saved_at(moment);
+    /// Notes that the document is on the disk as it was at that `time`, and what the file is like.
+    pub fn saved(&mut self, time: Time, stamp: Stamp) {
+        self.history.mark_saved_at(time.moment);
+        self.on_disk = time.pages;
         self.stamp = stamp;
     }
+
+    /// Returns the pages as they are on the disk.
+    pub fn on_disk(&self) -> &Pages {
+        &self.on_disk
+    }
+
+    /// Returns where a place in the window is in the file on the disk, in which reading goes on
+    /// another day. A page that has been brought back or moved since the last save has another
+    /// place there, or none; then it is that of the closest one before it.
+    pub fn spot_on_disk(&self, spot: Spot) -> Spot {
+        if self.on_disk == *self.pages() {
+            return spot;
+        }
+        let map = PageMap::new(&self.on_disk, self.file_len);
+        let place = |page: u32| map.shown(self.map.in_file(page)?);
+        if let Some(there) = spot.rearranged(place) {
+            // Corners of a page that is turned another way are somewhere else.
+            let turn = |pages: &Pages, page: u32| pages.get(page as usize).map(|p| p.rotation);
+            let is_same = |(page, corner)| turn(self.pages(), page) == turn(&self.on_disk, corner);
+            let old = spot.corner.map_or(spot.page, |corner| corner.page);
+            let new = there.corner.map_or(there.page, |corner| corner.page);
+            let is_alike = is_same((spot.page, there.page)) && is_same((old, new));
+            return Spot {
+                corner: there.corner.filter(|_| is_alike),
+                ..there
+            };
+        }
+        let before = (0..spot.page).rev().find_map(place);
+        let after = || (spot.page..self.map.len() as u32).find_map(place);
+        Spot {
+            page: before.or_else(after).unwrap_or(0),
+            corner: None,
+        }
+    }
+}
+
+/// What the document was like when a snapshot was taken of it.
+#[derive(Clone)]
+pub struct Time {
+    moment: Moment,
+    pages: Pages,
 }
 
 /// The document at one moment, whatever the user does afterwards.
@@ -255,7 +325,7 @@ pub struct Snapshot {
     is_latest: bool,
     /// `None` if nothing has been changed.
     original: Option<(Arc<Original>, Changes)>,
-    pub moment: Moment,
+    pub time: Time,
 }
 
 impl Snapshot {
@@ -305,7 +375,7 @@ fn read(source: &Source) -> Result<Prepared, Refusal> {
 
 /// Returns what `blatt-pdf` has to change to get these pages.
 fn changes(pages: &Pages) -> Changes {
-    let page = |page: &blatt_doc::PageRef| Page {
+    let page = |page: &PageRef| Page {
         quarter_turns: page.rotation.quarters(),
         ..Page::new(page.source as usize)
     };
@@ -421,6 +491,7 @@ pub mod tests {
     use super::*;
     use crate::document::tests::{TempFile, opened, try_open};
     use crate::document::{self, Inbox, Opened};
+    use crate::page_map::tests::{delete, move_to};
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -584,10 +655,10 @@ pub mod tests {
         let edit = desk.turn(0);
         desk.settle(edit);
         let snapshot = desk.snapshot();
-        let moment = snapshot.moment.clone();
+        let time = snapshot.time.clone();
         assert_eq!(sizes(&snapshot.file_to_save().unwrap())[0], (300, 200));
         let edits = &mut desk.document.edits;
-        edits.saved(moment, edits.stamp);
+        edits.saved(time, edits.stamp);
         assert!(!edits.is_unsaved() && edits.can_undo());
         assert!(edits.undo() && edits.is_unsaved() && edits.can_redo());
         edits.revise([0]);
@@ -685,5 +756,126 @@ pub mod tests {
         let degrees: Vec<_> = edits.pages().iter().map(|p| p.rotation.degrees()).collect();
         assert_eq!(degrees, [90, 0]);
         assert!(edits.can_undo() && !edits.can_redo() && !edits.withdraw());
+    }
+
+    impl Desk {
+        /// Carries out a command and tells the number of the edit.
+        pub fn edit(&mut self, command: Box<dyn Command<Pages>>) -> u64 {
+            assert!(self.document.edits.execute(command));
+            self.after_edit()
+        }
+
+        /// Asks for the file that comes of the last edit, and tells its number.
+        pub fn after_edit(&mut self) -> u64 {
+            let count = self.document.edits.pages().len() as u32;
+            self.document.edits.revise(0..count);
+            self.document.edits.number()
+        }
+    }
+
+    /// Four pages of different height, each with a word of its own.
+    fn four_pages() -> Vec<u8> {
+        let page = |i: usize| {
+            let content = format!("BT /F 12 Tf 20 60 Td (secret{i}) Tj ET");
+            (format!("/MediaBox [0 0 200 {}]", 100 + 10 * i), content)
+        };
+        pdf::document((0..4).map(page)).to_vec()
+    }
+
+    fn heights(file: &PdfFile) -> Vec<u32> {
+        sizes(file).into_iter().map(|(_, height)| height).collect()
+    }
+
+    fn contains(file: &PdfFile, text: &str) -> bool {
+        file.data()
+            .windows(text.len())
+            .any(|w| w == text.as_bytes())
+    }
+
+    #[test]
+    fn deleted_pages_leave_the_file_and_come_back() {
+        let file = TempFile::new("delete.pdf", &four_pages());
+        let mut desk = Desk::new(&file, "").unwrap();
+        desk.edit(move_to(&[3], 0));
+        let edit = desk.edit(delete(&[1, 2]));
+        desk.settle(edit);
+        assert_eq!(heights(&desk.document.latest.file()), [130, 120]);
+        let snapshot = desk.snapshot();
+        let time = snapshot.time.clone();
+        let saved = snapshot.file_to_save().unwrap();
+        assert_eq!(heights(&saved), [130, 120]);
+        let words = [0, 1, 2, 3].map(|i| contains(&saved, &format!("secret{i}")));
+        assert_eq!(words, [false, false, true, true]);
+        let edits = &mut desk.document.edits;
+        edits.saved(time, edits.stamp);
+        assert_eq!((edits.is_unsaved(), edits.on_disk().len()), (false, 2));
+
+        // Although they are not on the disk any more.
+        assert!(edits.undo() && edits.is_unsaved());
+        let edit = desk.after_edit();
+        desk.settle(edit);
+        assert_eq!(heights(&desk.document.latest.file()), [130, 100, 110, 120]);
+        let saved = desk.snapshot().file_to_save().unwrap();
+        assert_eq!(heights(&saved), [130, 100, 110, 120]);
+        assert!(contains(&saved, "secret0") && contains(&saved, "secret1"));
+        assert!(desk.document.edits.undo());
+        let edit = desk.after_edit();
+        desk.settle(edit);
+        let saved = desk.snapshot().file_to_save().unwrap();
+        assert_eq!(saved.data()[..], four_pages());
+    }
+
+    #[test]
+    fn nothing_is_redone_after_an_impossible_edit() {
+        let file = TempFile::new("redo.pdf", &four_pages());
+        let mut desk = Desk::new(&file, "").unwrap();
+        desk.edit(move_to(&[0], 4));
+        desk.edit(delete(&[0]));
+        let edits = &mut desk.document.edits;
+        assert!(edits.undo() && edits.can_redo());
+        // The move has not been worked out yet, and it turns out to be impossible.
+        assert!(edits.withdraw());
+        assert!(!edits.can_redo() && !edits.redo());
+        assert_eq!(*edits.pages(), Pages::from_count(4));
+        assert_eq!(edits.map().pages_from(0), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn reading_goes_on_in_the_file_on_the_disk() {
+        let page = ("/MediaBox [0 0 200 300]", "");
+        let file = TempFile::new("spot.pdf", &pdf::document([page; 6]));
+        let mut edits = opened(&file, "").0.edits;
+        let corner = |page, above| Spot {
+            page,
+            corner: Some(blatt_view::PagePoint {
+                page: above,
+                x: 1.0,
+                y: 2.0,
+            }),
+        };
+        let start = |page| Spot { page, corner: None };
+        assert_eq!(edits.spot_on_disk(corner(3, 2)), corner(3, 2));
+        let mut change = |command| assert!(edits.change(|history| history.execute(command)));
+        // The window has 0, 3, 4, 5, 1, of which 4 is turned.
+        change(delete(&[2]));
+        change(move_to(&[1], 5));
+        change(Box::new(RotatePages::new([2], Rotation::R90)));
+        // The disk still has all pages in their order.
+        assert_eq!(edits.spot_on_disk(corner(1, 1)), corner(3, 3));
+        assert_eq!(edits.spot_on_disk(corner(3, 3)), corner(5, 5));
+        assert_eq!(edits.spot_on_disk(corner(3, 2)), start(5), "turned");
+        assert_eq!(edits.spot_on_disk(corner(1, 0)), start(3), "not beside it");
+
+        let time = Time {
+            moment: edits.history.moment(),
+            pages: edits.pages().clone(),
+        };
+        let stamp = edits.stamp;
+        edits.saved(time, stamp);
+        assert_eq!(edits.spot_on_disk(corner(3, 2)), corner(3, 2));
+        while edits.undo() {}
+        // Now the window has a page that the disk has not.
+        assert_eq!(edits.spot_on_disk(corner(2, 2)), start(4));
+        assert_eq!(edits.spot_on_disk(corner(5, 5)), corner(3, 3));
     }
 }

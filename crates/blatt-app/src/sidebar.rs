@@ -15,6 +15,7 @@ use crate::labels::Labels;
 use crate::list::{Extent, ListScroll};
 use crate::match_list::{MatchList, View};
 use crate::outline::Outline;
+use crate::page_map::Moves;
 use crate::page_set::PageSet;
 use crate::rows::{self, Change};
 use crate::scroll::Bar;
@@ -43,10 +44,19 @@ pub struct Contents<'a> {
     pub search: Option<&'a Search>,
     /// The pages that the user has selected in the thumbnails.
     pub selected: &'a PageSet,
+    /// The pages that are being moved with the mouse, which are the selected ones.
+    pub dragged: Option<Dragged>,
     /// The current page.
     pub page: u32,
     /// The place on the current page that decides about the current section.
     pub place: Option<PagePoint>,
+}
+
+/// Pages that are being moved with the mouse.
+#[derive(Debug, Clone, Copy)]
+pub struct Dragged {
+    /// The line in the list that shows where they go, or `None` if they stay where they are.
+    pub mark: Option<Rect>,
 }
 
 /// State of the sidebar in the window.
@@ -201,6 +211,26 @@ impl Sidebar {
         self.cursor = entry.or(self.cursor);
     }
 
+    /// Goes along with the pages to where an edit has moved them, and with it `search` already.
+    pub fn rearrange(&mut self, moves: &Moves, search: Option<&Search>) {
+        // As long as it is the same page, the list does not go there only because of its number.
+        self.page = self.page.and_then(|page| moves.to(page));
+        self.matches.rearrange(moves, search, self.view());
+    }
+
+    /// Scrolls the thumbnails just far enough to show a page.
+    pub fn reveal_page(&mut self, page: u32, thumbs: &Thumbs) {
+        let extent = Extent {
+            content: thumbs.height(),
+            view: self.height,
+        };
+        if let Some(cell) = thumbs.cell(page) {
+            let margin = (self.height * 0.1).round();
+            self.thumb_scroll
+                .reveal(cell.area.y, cell.area.bottom(), margin, extent);
+        }
+    }
+
     /// Follows the thumbnails, whose rows have moved by `distance` because pages have changed.
     pub fn follow_thumbs(&mut self, distance: f64) {
         self.thumb_scroll.shift(distance);
@@ -246,7 +276,7 @@ impl Sidebar {
                 ListKey::First => 0,
                 ListKey::Last => last,
                 ListKey::Activate => page,
-                ListKey::PageUp | ListKey::PageDown => return None,
+                ListKey::PageUp | ListKey::PageDown | ListKey::All => return None,
             };
             return (page <= last).then_some(Goal::Page(page));
         }
@@ -270,7 +300,7 @@ impl Sidebar {
                 outline.set_expanded(entry, key == ListKey::Right);
                 Some(entry)
             }
-            ListKey::PageUp | ListKey::PageDown => return None,
+            ListKey::PageUp | ListKey::PageDown | ListKey::All => return None,
             ListKey::Activate => return Some(Goal::Entry(entry)),
         };
         self.cursor = next.or(Some(entry));
@@ -372,29 +402,21 @@ impl Sidebar {
 
     fn show_thumbs(&mut self, ui: &MainWindow, contents: &mut Contents) {
         let thumbs = &mut *contents.thumbs;
-        let extent = Extent {
-            content: thumbs.height(),
-            view: self.height,
-        };
         if self.page != Some(contents.page) {
             self.page = Some(contents.page);
-            if let Some(cell) = thumbs.cell(contents.page) {
-                let margin = (self.height * 0.1).round();
-                self.thumb_scroll
-                    .reveal(cell.area.y, cell.area.bottom(), margin, extent);
-            }
+            self.reveal_page(contents.page, thumbs);
         }
         let offset = self.thumb_scroll.offset();
         let origin = origin(offset);
         let pages = thumbs.pages_in(offset, offset + self.height);
         let keys: Vec<u32> = pages.clone().collect();
+        let area = |r: Rect| {
+            Area::from(Rect {
+                y: r.y - origin,
+                ..r
+            })
+        };
         let make = |page: u32| {
-            let area = |r: Rect| {
-                Area::from(Rect {
-                    y: r.y - origin,
-                    ..r
-                })
-            };
             let cell = thumbs.cell(page);
             ThumbCell {
                 page: page as i32,
@@ -402,6 +424,7 @@ impl Sidebar {
                 cell: cell.map(|c| area(c.area)).unwrap_or_default(),
                 image: cell.map(|c| area(c.image)).unwrap_or_default(),
                 selected: contents.selected.contains(page),
+                dragged: contents.dragged.is_some() && contents.selected.contains(page),
             }
         };
         rows::sync(&mut self.pages, &keys, |change| match change {
@@ -421,13 +444,21 @@ impl Sidebar {
         });
         for (row, &page) in keys.iter().enumerate() {
             rows::update(&*self.cell_model, row, make(page));
-            if let Some(picture) = thumbs.picture(page)
-                && self.pictured[row] != Some(picture.id)
-            {
-                self.pictured[row] = Some(picture.id);
-                self.image_model.set_row_data(row, picture.pixels.image());
+            let picture = thumbs.picture(page);
+            let id = picture.map(|picture| picture.id);
+            // Without a picture, the one that is there belongs to a page that was here before,
+            // unless it is from another monitor.
+            if self.pictured[row] != id {
+                self.pictured[row] = id;
+                let image = picture.map(|picture| picture.pixels.image());
+                self.image_model
+                    .set_row_data(row, image.unwrap_or_default());
             }
         }
+        ui.set_dragging_pages(contents.dragged.is_some());
+        let mark = contents.dragged.and_then(|dragged| dragged.mark);
+        ui.set_shows_drop_mark(mark.is_some());
+        ui.set_drop_mark(mark.map(area).unwrap_or_default());
         let current = pages.contains(&contents.page).then_some(contents.page);
         ui.set_page_cell(current.map_or(-1, |page| (page - pages.start) as i32));
     }

@@ -37,6 +37,7 @@ mod match_texts;
 mod near_pages;
 mod openings;
 mod outline;
+mod page_map;
 mod page_set;
 mod page_texts;
 mod page_turns;

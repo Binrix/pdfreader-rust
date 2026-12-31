@@ -107,6 +107,19 @@ impl<P> TileCache<P> {
         out
     }
 
+    /// Gives all tiles new keys, or removes those for which `renamed` has none. No two may get the
+    /// same one.
+    pub(crate) fn rename(&mut self, renamed: impl Fn(RenderKey) -> Option<RenderKey>) {
+        for (key, entry) in std::mem::take(&mut self.entries) {
+            match renamed(key) {
+                Some(key) => {
+                    self.entries.insert(key, entry);
+                }
+                None => self.bytes -= entry.bytes,
+            }
+        }
+    }
+
     /// Removes the tiles that `keep` does not want to keep.
     pub(crate) fn retain(&mut self, keep: impl Fn(&RenderKey) -> bool) {
         self.entries.retain(|key, entry| {
@@ -159,8 +172,6 @@ mod tests {
     fn tiles(id: u64, pixels: u32) -> Vec<Arc<GpuTile<()>>> {
         vec![Arc::new(GpuTile {
             id,
-            page: 0,
-            revision: 0,
             scale: 1.0,
             x: 0,
             y: 0,

@@ -1,5 +1,7 @@
 //! The search, and scrolling to its matches.
 
+use std::sync::Arc;
+
 use blatt_text::SearchQuery;
 use blatt_view::{Point, Rect};
 
@@ -16,10 +18,12 @@ impl App {
         let Some(document) = &mut self.document else {
             return;
         };
-        let id = document.text.search(query.clone(), anchor.page);
+        let map = Arc::clone(document.edits.map());
+        let id = document
+            .text
+            .search(query.clone(), map.pages_from(anchor.page));
         document.match_reader.begin(id, query);
-        let pages = document.viewer.layout().pages().len();
-        self.set_search(Some(Search::new(id, pages, anchor)));
+        self.set_search(Some(Search::new(id, map, anchor)));
         self.show();
     }
 

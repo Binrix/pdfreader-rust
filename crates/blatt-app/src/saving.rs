@@ -4,12 +4,11 @@ use std::fmt;
 use std::path::PathBuf;
 use std::thread;
 
-use blatt_doc::Moment;
 use blatt_pdf::EditError;
 use blatt_save::Stamp;
 
 use crate::document::{Message, Outbox};
-use crate::edits::Snapshot;
+use crate::edits::{Snapshot, Time};
 
 /// Where to save a document.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,20 +49,20 @@ impl From<std::io::Error> for SaveError {
 pub struct Saved {
     pub target: Target,
     /// What the document was like when it began.
-    pub moment: Moment,
+    pub time: Time,
     pub result: Result<Stamp, SaveError>,
 }
 
 /// Saves the document that is opened as number `generation`. What has come of it arrives as
 /// [`Message::Saved`].
 pub fn start(snapshot: Snapshot, target: Target, generation: u64, outbox: Outbox) {
-    let moment = snapshot.moment.clone();
+    let time = snapshot.time.clone();
     let answer = {
         let (target, outbox) = (target.clone(), outbox.clone());
         move |result| {
             let saved = Saved {
                 target,
-                moment,
+                time,
                 result,
             };
             outbox.send(Message::Saved { generation, saved });

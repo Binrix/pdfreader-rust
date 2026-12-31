@@ -68,8 +68,19 @@ pub enum Target {
     /// A web address or other URI, exactly as the document has it. It can be anything, so
     /// check it before use. Beyond 4 KB the rest is missing.
     Uri(String),
+    /// Another page, as seen from the one with the link; only links have it.
+    Step(Step),
     /// Another kind of action, by its PDF name (for example `GoToR` or `Launch`).
     Action(String),
+}
+
+/// How a link turns the pages. Where it leads depends on the order that they have by then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Previous,
+    First,
+    Last,
 }
 
 /// An entry of the document outline (bookmarks).
@@ -376,13 +387,10 @@ impl<'a> Nav<'a, '_> {
             .filter_map(|annot| {
                 let areas = link_areas(&annot, page_obj);
                 let target = match self.target(&annot)? {
-                    Target::Action(kind) if kind == "Named" => self.named_action(&annot, page),
-                    target => Some(target),
+                    Target::Action(kind) if kind == "Named" => named_action(&annot)?,
+                    target => target,
                 };
-                (!areas.is_empty()).then_some(Link {
-                    areas,
-                    target: target?,
-                })
+                (!areas.is_empty()).then_some(Link { areas, target })
             })
             .take_while(|link| {
                 let fits = link.areas.len() <= budget;
@@ -391,23 +399,18 @@ impl<'a> Nav<'a, '_> {
             })
             .collect()
     }
+}
 
-    /// Resolves the named action of a link on `page`, or keeps its name if it does not turn pages.
-    fn named_action(&self, annot: &Dict<'a>, page: usize) -> Option<Target> {
-        let name = annot.get::<Dict<'_>>(A)?.get::<Name<'_>>(N)?;
-        let page = match name.as_ref() {
-            b"NextPage" => page + 1,
-            b"PrevPage" => page.checked_sub(1)?,
-            b"FirstPage" => 0,
-            b"LastPage" => self.pages.len() - 1,
-            other => return Some(Target::Action(String::from_utf8_lossy(other).into_owned())),
-        };
-        (page < self.pages.len()).then_some(Target::Dest(Destination {
-            page,
-            at: None,
-            fit: Fit::Xyz { zoom: None },
-        }))
-    }
+/// Returns what the named action of a link does, or its name if it does not turn the pages.
+fn named_action(annot: &Dict<'_>) -> Option<Target> {
+    let name = annot.get::<Dict<'_>>(A)?.get::<Name<'_>>(N)?;
+    Some(match name.as_ref() {
+        b"NextPage" => Target::Step(Step::Next),
+        b"PrevPage" => Target::Step(Step::Previous),
+        b"FirstPage" => Target::Step(Step::First),
+        b"LastPage" => Target::Step(Step::Last),
+        other => Target::Action(String::from_utf8_lossy(other).into_owned()),
+    })
 }
 
 /// Returns where a link can be clicked: its quadrilaterals, or the rectangle around it if it has none.

@@ -16,6 +16,7 @@ use blatt_text::SelectableText;
 use crate::document::{Message, Outbox};
 use crate::links::PageLinks;
 use crate::near_pages::NearPages;
+use crate::page_map::Moves;
 use crate::requests::Requests;
 use crate::text::Source;
 
@@ -37,7 +38,8 @@ impl Page {
     }
 }
 
-/// The pages that have arrived; the ones in view and as many around them as fit.
+/// The pages that have arrived, by their places in the window; the ones in view and as many
+/// around them as fit.
 pub struct PageCache(NearPages<Page>);
 
 impl PageCache {
@@ -78,6 +80,11 @@ impl PageCache {
         self.0.insert(page, new, size, in_view);
     }
 
+    /// Goes along with the pages, see [`NearPages::rearrange`].
+    pub fn rearrange(&mut self, moves: &Moves) {
+        self.0.rearrange(moves);
+    }
+
     /// Returns whether there is room for pages that are not in view.
     pub fn has_room(&self) -> bool {
         self.0.has_room()
@@ -105,14 +112,16 @@ impl PageReader {
         Self(requests)
     }
 
-    /// Asks for the text of `pages`, the most urgent first, instead of what was asked for before.
+    /// Asks for the text of these `pages` of the file, the most urgent first, instead of what was
+    /// asked for before.
     ///
     /// Each page arrives as [`Message::PageText`].
     pub fn want(&self, pages: &[u32]) {
         self.0.replace(pages);
     }
 
-    /// Notes that the UI thread has got the text of `page`, which can be asked for again.
+    /// Notes that the UI thread has got the text of this `page` of the file, which can be asked
+    /// for again.
     pub fn arrived(&self, page: u32) {
         self.0.arrived(|&other| other == page);
     }
@@ -265,7 +274,7 @@ pub mod tests {
         cache.insert(0, text, links, 0..1);
         assert!(cache.size() > size);
         let at = blatt_text::Point { x: 30.0, y: 97.0 };
-        assert_eq!(cache.links(0).unwrap().at(at), Some(0));
+        assert_eq!(cache.links(0).unwrap().at(at, |_| true), Some(0));
         assert!(cache.get(0).unwrap().has_text_at(at));
         assert!(cache.links(1).is_none());
     }

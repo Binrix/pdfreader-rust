@@ -106,6 +106,7 @@ pub fn create(
         links: Links::default(),
         editing: Default::default(),
         selected_pages: Default::default(),
+        drag: None,
         saving: Default::default(),
         opener: address::system_opener(),
         notice: Timer::default(),
@@ -213,15 +214,28 @@ fn connect(ui: &MainWindow) {
     ui.on_list_scroll_to(|position| with_app(|app| app.list_scroll_bar(position)));
     ui.on_open_entry(|entry| with_app(|app| app.go_to_entry(entry as u32)));
     ui.on_toggle_entry(|entry| with_app(|app| app.toggle_entry(entry as u32)));
-    ui.on_open_page(|page, ctrl, shift| {
-        with_app(|app| app.click_thumb(page as u32, ctrl, shift));
+    ui.on_open_page(|page| with_app(|app| app.open_thumb(page as u32)));
+    ui.on_press_thumbs(|x, y| with_app(|app| app.press_thumbs((x, y))));
+    ui.on_drag_thumbs(|x, y| with_app(|app| app.drag_thumbs((x, y))));
+    ui.on_release_thumbs(|x, y, ctrl, shift| {
+        with_app(|app| app.release_thumbs((x, y), ctrl, shift));
+    });
+    ui.on_cancel_drag(|| {
+        with_app(|app| {
+            app.cancel_drag();
+        });
+    });
+    ui.on_thumb_at(|x, y| {
+        let mut page = None;
+        with_app(|app| page = app.thumb_at((x, y)));
+        page.map_or(-1, |page| page as i32)
     });
     ui.on_point_at_page(|page| with_app(|app| app.point_at_thumb(page as u32)));
     ui.on_select_pages(|| with_app(App::select_all_pages));
-    ui.on_list_key(|text| {
+    ui.on_list_key(|text, ctrl, shift| {
         let mut is_taken = false;
-        if let Some(key) = ListKey::from_key(&text) {
-            with_app(|app| is_taken = app.list_key(key));
+        if let Some(key) = ListKey::from_key(&text, ctrl) {
+            with_app(|app| is_taken = app.list_key(key, ctrl, shift));
         }
         is_taken
     });

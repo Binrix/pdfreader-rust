@@ -177,19 +177,21 @@ impl App {
         };
         let Saved {
             target,
-            moment,
+            time,
             result,
         } = saved;
         let name = document::display_name(&target.path);
         match result {
             Ok(stamp) => {
-                document.edits.saved(moment, stamp);
+                let pages = document.edits.on_disk().len();
+                document.edits.saved(time, stamp);
                 let is_elsewhere = !recent::is_same(&document.path, &target.path);
+                let is_other = is_elsewhere || pages != document.edits.on_disk().len();
                 document.path = target.path;
                 if let Some(ui) = self.ui.upgrade() {
                     ui.set_document_name(name.as_str().into());
                 }
-                if is_elsewhere {
+                if is_other {
                     self.note_opened();
                 }
                 self.show_edits();

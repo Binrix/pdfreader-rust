@@ -37,7 +37,7 @@ pub use blatt_file::PdfFile;
 pub use context::MatchedText;
 pub use document::TextDocument;
 pub use layout::{Line, PageText, TextChar, TextRun, Word};
-pub use nav::{Destination, Fit, Link, OutlineItem, Target};
+pub use nav::{Destination, Fit, Link, OutlineItem, Step, Target};
 pub use permissions::Permissions;
 pub use search::{SearchMatch, SearchQuery};
 pub use search_text::{SearchText, TextMatch};

@@ -1,6 +1,6 @@
 //! The links of a page, ready to be asked for with every movement of the mouse.
 
-use blatt_text::{Link, Point, Rect, Target};
+use blatt_text::{Link, Point, Rect, Step, Target};
 
 use crate::address::{self, Address, Refusal};
 use crate::outline::Place;
@@ -10,6 +10,8 @@ use crate::outline::Place;
 pub enum Goal {
     /// Goes to a place in the document.
     Place(Place),
+    /// Turns to another page.
+    Step(Step),
     /// Opens an address outside of the program.
     Address(Address),
     /// Nothing but telling why.
@@ -32,6 +34,7 @@ impl Goal {
     fn new(target: Target, page_count: usize) -> Option<Self> {
         Some(match target {
             Target::Dest(dest) => Self::Place(Place::new(&dest, page_count)?),
+            Target::Step(step) => Self::Step(step),
             Target::Uri(uri) => match Address::new(&uri) {
                 Ok(address) => Self::Address(address),
                 Err(e) => Self::Blocked(Blocked::Address(address::harmless(&uri), e)),
@@ -48,7 +51,7 @@ impl Goal {
     /// Returns what the user should know before clicking; empty for a place in the document.
     pub fn shown(&self) -> String {
         match self {
-            Self::Place(_) => String::new(),
+            Self::Place(_) | Self::Step(_) => String::new(),
             Self::Address(address) => address.shown(),
             Self::Blocked(Blocked::Address(address, _)) => format!("Blocked: {address}"),
             Self::Blocked(_) => "Blocked link".into(),
@@ -60,7 +63,7 @@ impl Goal {
             + match self {
                 Self::Address(address) => address.as_str().len(),
                 Self::Blocked(Blocked::Address(address, _)) => address.len(),
-                Self::Place(_) | Self::Blocked(_) => 0,
+                Self::Place(_) | Self::Step(_) | Self::Blocked(_) => 0,
             }
     }
 }
@@ -76,6 +79,17 @@ impl Blocked {
             Self::Unsupported => "Blatt does not support what it asks for",
         };
         format!("This link was not opened: {reason}")
+    }
+}
+
+/// Returns where a step from `page` leads in a document of `count` pages, if it has such a page.
+pub fn page_after(step: Step, page: u32, count: usize) -> Option<u32> {
+    let last = (count as u32).checked_sub(1)?;
+    match step {
+        Step::Next => (page < last).then_some(page + 1),
+        Step::Previous => page.checked_sub(1),
+        Step::First => Some(0),
+        Step::Last => Some(last),
     }
 }
 
@@ -104,10 +118,15 @@ impl PageLinks {
         out
     }
 
-    /// Returns the number of the topmost link at `p`.
-    pub fn at(&self, p: Point) -> Option<u32> {
+    /// Returns the number of the topmost link at `p` among those that lead somewhere, which
+    /// `leads` tells.
+    pub fn at(&self, p: Point, leads: impl Fn(&Goal) -> bool) -> Option<u32> {
         let mut from_top = self.areas.iter().rev();
-        from_top.find(|(area, _)| area.contains(p)).map(|a| a.1)
+        let found = from_top.find(|(area, link)| {
+            // Few areas are at one place, so this asks for few of them.
+            area.contains(p) && self.goal(*link).is_some_and(&leads)
+        });
+        found.map(|(_, link)| *link)
     }
 
     /// Returns what the link of this number does.
@@ -161,7 +180,11 @@ mod tests {
             ],
             2,
         );
-        let at = |x, y| links.at(Point { x, y }).and_then(|link| links.goal(link));
+        let find = |x, y, leads: fn(&Goal) -> bool| {
+            let link = links.at(Point { x, y }, leads);
+            link.and_then(|link| links.goal(link))
+        };
+        let at = |x, y| find(x, y, |_| true);
         let place = Goal::Place(Place {
             page: 1,
             at: Some((3.0, 4.0)),
@@ -172,7 +195,22 @@ mod tests {
         let web = Goal::Address(Address::new("https://example.org/").unwrap());
         assert_eq!(at(46.0, 5.0), Some(&web));
         assert_eq!((at(10.0, 15.0), at(95.0, 5.0)), (None, None));
+        // Neither does one whose page has been deleted meanwhile.
+        let is_place = |goal: &Goal| matches!(goal, Goal::Place(_));
+        assert_eq!(find(46.0, 5.0, is_place), Some(&place));
+        assert_eq!(find(60.0, 5.0, is_place), None);
         assert!(links.size() > PageLinks::default().size());
+    }
+
+    #[test]
+    fn steps_lead_as_far_as_there_are_pages() {
+        let from = |page| {
+            let steps = [Step::Next, Step::Previous, Step::First, Step::Last];
+            steps.map(|step| page_after(step, page, 3))
+        };
+        assert_eq!(from(0), [Some(1), None, Some(0), Some(2)]);
+        assert_eq!(from(2), [None, Some(1), Some(0), Some(2)]);
+        assert_eq!(page_after(Step::First, 0, 0), None);
     }
 
     #[test]

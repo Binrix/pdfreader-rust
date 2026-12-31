@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use blatt_text::{Point, Rect, SelectableText};
 use blatt_view::PagePoint;
 
+use crate::page_map::Moves;
 use crate::page_texts::PageCache;
 
 /// Longest time between two clicks that belong together, the default of Windows.
@@ -94,7 +95,48 @@ impl Span {
     }
 }
 
+impl Selection {
+    /// Returns the selection after an edit has moved the pages, or `None` if what is selected does
+    /// not follow each other any more.
+    ///
+    /// It shrinks when pages are deleted, and grows by those that come back in between.
+    fn rearranged(self, moves: &Moves) -> Option<Self> {
+        let all = self.anchor.union(self.head);
+        let pages: Vec<u32> = (all.start.page..=all.end.page)
+            .filter_map(|page| moves.to(page))
+            .collect();
+        let (first, last) = (*pages.first()?, *pages.last()?);
+        let between = (first..=last).filter(|&page| moves.origin(page).is_some());
+        if !between.eq(pages.iter().copied()) {
+            return None;
+        }
+        let place = |place: Place| match moves.to(place.page) {
+            Some(page) => Place { page, ..place },
+            None if place.page == all.start.page => Place { page: first, at: 0 },
+            None => Place {
+                page: last,
+                at: usize::MAX,
+            },
+        };
+        let span = |span: Span| Span {
+            start: place(span.start),
+            end: place(span.end),
+        };
+        Some(Self {
+            anchor: span(self.anchor),
+            head: span(self.head),
+        })
+    }
+}
+
 impl Selector {
+    /// Goes along with the pages to where an edit has moved them, as far as the selection can.
+    pub fn rearrange(&mut self, moves: &Moves) {
+        self.drag = None;
+        self.last_press = None;
+        self.selection = self.selection.and_then(|s| s.rearranged(moves));
+    }
+
     /// Takes in a press of the mouse button at `point`.
     ///
     /// `at` is the same place in logical pixels of the window. A second press
@@ -256,6 +298,11 @@ struct MarkedPage {
 }
 
 impl MarkedPages {
+    /// Forgets all areas, because the pages have been moved.
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
+
     /// Brings the areas in line with the selection, for the pages `visible` only.
     ///
     /// Pages whose text has not been read yet have no areas.
@@ -297,6 +344,7 @@ impl MarkedPages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_map::tests::{after, back, delete, move_to};
     use crate::page_texts::tests::cache;
 
     /// Lines 20 points apart, the first one with its middle at y = 97; letters of `HELVETICA`
@@ -566,5 +614,68 @@ mod tests {
         assert!(marked.areas(0).is_empty());
         marked.update(selector.span(), 0..3, &cache(&PAGES));
         assert_eq!(marked.areas(0).len(), 2);
+    }
+
+    /// A selection from one place to another, given as page and number of characters.
+    fn selected(start: (u32, usize), end: (u32, usize)) -> Selector {
+        let edge = |(page, at)| {
+            let place = Place { page, at };
+            Span {
+                start: place,
+                end: place,
+            }
+        };
+        Selector {
+            selection: Some(Selection {
+                anchor: edge(start),
+                head: edge(end),
+            }),
+            ..Selector::default()
+        }
+    }
+
+    fn ends(selector: &Selector) -> Option<((u32, usize), (u32, usize))> {
+        let span = selector.span()?;
+        let place = |place: Place| (place.page, place.at);
+        Some((place(span.start), place(span.end)))
+    }
+
+    #[test]
+    fn a_selection_goes_along_with_its_pages() {
+        let changed = |start, end, commands| {
+            let mut s = selected(start, end);
+            s.rearrange(&after(9, commands).1);
+            ends(&s)
+        };
+        let end = usize::MAX;
+        // Pages before it go.
+        let moved = changed((4, 3), (5, 7), vec![delete(&[0, 2])]);
+        assert_eq!(moved, Some(((2, 3), (3, 7))));
+        // Selected from the end to the start, with one of its pages.
+        let moved = changed((6, 7), (4, 3), vec![delete(&[5])]);
+        assert_eq!(moved, Some(((4, 3), (5, 7))));
+        // The page goes where it ends, or where it begins, or all of them.
+        let moved = changed((4, 3), (6, 7), vec![delete(&[6])]);
+        assert_eq!(moved, Some(((4, 3), (5, end))));
+        let moved = changed((4, 3), (6, 7), vec![delete(&[3, 4, 5])]);
+        assert_eq!(moved, Some(((3, 0), (3, 7))));
+        assert_eq!(changed((4, 3), (5, 7), vec![delete(&[4, 5])]), None);
+        // All of it moves.
+        let moved = changed((4, 3), (5, 7), vec![move_to(&[4, 5], 0)]);
+        assert_eq!(moved, Some(((0, 3), (1, 7))));
+        // Another page gets in between, or a part of it is somewhere else.
+        assert_eq!(changed((4, 3), (5, 7), vec![move_to(&[0], 5)]), None);
+        assert_eq!(changed((4, 3), (6, 7), vec![move_to(&[5], 0)]), None);
+    }
+
+    #[test]
+    fn a_selection_takes_in_the_pages_that_come_back() {
+        let mut s = Selector::default();
+        s.select_all(9);
+        let (_, moves) = after(9, vec![delete(&[3])]);
+        s.rearrange(&moves);
+        assert_eq!(ends(&s), Some(((0, 0), (7, usize::MAX))));
+        s.rearrange(&back(&moves));
+        assert_eq!(ends(&s), Some(((0, 0), (8, usize::MAX))));
     }
 }

@@ -12,7 +12,7 @@ use std::time::Duration;
 use blatt_render::{CancelToken, PdfFile, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_view::{
     Arrangement, COARSE_MAX_EDGE, Config, Drawable, Frame, GpuTile, Job, JobQueue, Outcome, Plan,
-    Point, Rect, Revision, Viewer,
+    Point, Rect, Revision, Revisions, Viewer,
 };
 
 const PAGE: Size = Size {
@@ -586,7 +586,7 @@ fn failed_tiles_are_not_retried_at_the_same_scale() {
     assert!(e.viewer.set_viewport(vp).jobs.is_empty());
     let frame = e.viewer.frame();
     assert!(frame.complete);
-    assert!(frame.tiles.iter().all(|d| d.tile.page != 1));
+    assert!(frame.tiles.iter().all(|d| d.page != 1));
 
     let plan = e.viewer.set_zoom(1.25, Point::default());
     assert!(plan.jobs.iter().any(|j| j.request.page == 1));
@@ -1051,7 +1051,7 @@ fn another_arrangement_keeps_the_tiles() {
 
 /// Turns pages by a quarter clockwise, or by more, and stays where the view is.
 fn turn(e: &mut Env, pages: &[u32], quarter_turns: u8) -> Plan {
-    let revised: Vec<Revision> = pages
+    let pages: Vec<Revision> = pages
         .iter()
         .map(|&page| {
             let Size { width, height } = e.doc[page as usize];
@@ -1070,13 +1070,57 @@ fn turn(e: &mut Env, pages: &[u32], quarter_turns: u8) -> Plan {
             }
         })
         .collect();
+    let revised = Revisions {
+        origins: None,
+        pages,
+    };
     let zoom = e.viewer.zoom();
     e.viewer.revise(&revised, zoom, |_, viewport| viewport)
 }
 
+/// Puts the pages into another order, without those that are not in it. `None` stands for a page
+/// that was not there, and `turned` are to be turned to the right in their new places.
+fn reorder(e: &mut Env, origins: &[Option<u32>], turned: &[u32]) -> Plan {
+    let on_its_side = Size {
+        width: PAGE.height,
+        height: PAGE.width,
+    };
+    let pages = (0..).zip(origins).filter_map(|(page, from)| {
+        let is_turned = turned.contains(&page);
+        (from.is_none() || is_turned).then_some(Revision {
+            page,
+            size: if is_turned { on_its_side } else { PAGE },
+            quarter_turns: u8::from(is_turned),
+        })
+    });
+    let revised = Revisions {
+        origins: Some(origins.to_vec()),
+        pages: pages.collect(),
+    };
+    e.doc = (0..origins.len() as u32)
+        .map(|page| {
+            if turned.contains(&page) {
+                on_its_side
+            } else {
+                PAGE
+            }
+        })
+        .collect();
+    let zoom = e.viewer.zoom();
+    e.viewer.revise(&revised, zoom, |_, viewport| viewport)
+}
+
+/// Returns which page the pixels in the place of `page` have been rendered from.
+fn pictured(frame: &Frame<Vec<u8>>, page: u32) -> Vec<u8> {
+    let tiles = frame.tiles.iter().filter(|d| d.page == page);
+    let mut pages: Vec<u8> = tiles.map(|d| d.tile.pixels[2]).collect();
+    pages.dedup();
+    pages
+}
+
 /// Checks that the tiles of a page show it turned clockwise, `size` being its pixels before.
 fn assert_turned(frame: &Frame<Vec<u8>>, page: u32, quarter_turns: u8, size: (u32, u32)) {
-    let tiles = frame.tiles.iter().filter(|d| d.tile.page == page);
+    let tiles = frame.tiles.iter().filter(|d| d.page == page);
     let mut pixels = 0;
     for Drawable { tile, .. } in tiles {
         for (i, found) in tile.pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -1096,7 +1140,7 @@ fn assert_turned(frame: &Frame<Vec<u8>>, page: u32, quarter_turns: u8, size: (u3
 }
 
 fn tile_ids(frame: &Frame<Vec<u8>>, page: u32) -> Vec<u64> {
-    let tiles = frame.tiles.iter().filter(|d| d.tile.page == page);
+    let tiles = frame.tiles.iter().filter(|d| d.page == page);
     let mut ids: Vec<u64> = tiles.map(|d| d.tile.id).collect();
     ids.sort_unstable();
     ids
@@ -1125,7 +1169,7 @@ fn a_turned_page_shows_its_old_tiles_until_the_new_ones_are_there() {
         assert!(!frame.complete);
         assert_no_holes(&frame, vp);
         assert_turned(&frame, 1, quarter_turns, (100, 140));
-        let of_page = |d: &&Drawable<Vec<u8>>| d.tile.page == 1;
+        let of_page = |d: &&Drawable<Vec<u8>>| d.page == 1;
         assert!(frame.tiles.iter().filter(of_page).all(|d| !d.sharp));
         for page in [0, 2] {
             assert_eq!(tile_ids(&frame, page), tile_ids(&before, page));
@@ -1242,4 +1286,101 @@ fn a_page_with_other_contents_keeps_its_old_tiles_as_they_are() {
     assert_no_holes(&e.viewer.frame(), vp);
     e.run(&plan);
     assert!(e.viewer.frame().complete);
+}
+
+#[test]
+fn pages_take_their_tiles_along() {
+    let mut e = Env::new(5, coarse());
+    let vp = Rect::new(0.0, 0.0, 160.0, 460.0);
+    let plan = e.viewer.set_viewport(vp);
+    e.run(&plan);
+    let before = e.viewer.frame();
+    let calls = e.calls();
+
+    // The second one goes, and the first one moves behind the third.
+    let plan = reorder(&mut e, &[Some(2), Some(0), Some(3), Some(4)], &[]);
+    let frame = e.viewer.frame();
+    assert_eq!(e.viewer.layout().pages().len(), 4);
+    assert_no_holes(&frame, vp);
+    for (page, from) in [(0, 2), (1, 0), (2, 3)] {
+        assert_eq!(pictured(&frame, page), [from]);
+    }
+    assert_eq!(tile_ids(&frame, 0), tile_ids(&before, 2));
+    assert!(frame.complete && frame.tiles.iter().all(|d| d.sharp));
+    // What had not been rendered before is still missing, and nothing else.
+    e.run(&plan);
+    assert!(plan.jobs.iter().all(|j| j.request.page == 3));
+    assert_eq!(e.calls(), calls + plan.jobs.len());
+    // The tiles of the page that has gone are gone as well.
+    e.viewer.set_budget(usize::MAX);
+    let bytes = e.viewer.cache_bytes();
+    assert!(bytes <= 4 * (100 * 140 + 50 * 70) * 4, "{bytes}");
+
+    // It comes back, and is all there is to render.
+    let plan = reorder(&mut e, &[Some(1), None, Some(0), Some(2), Some(3)], &[]);
+    let frame = e.viewer.frame();
+    assert_eq!(pictured(&frame, 0), [0]);
+    assert_eq!(pictured(&frame, 1), []);
+    assert_eq!(pictured(&frame, 2), [2]);
+    let visible = |j: &&Job| j.request.priority == Priority::Visible;
+    assert!(plan.jobs.iter().any(|j| visible(&j)));
+    let mut visible = plan.jobs.iter().filter(visible);
+    assert!(visible.all(|j| j.request.page == 1));
+}
+
+#[test]
+fn late_tiles_never_get_onto_another_page() {
+    let mut e = Env::new(4, config());
+    let vp = Rect::new(0.0, 0.0, 120.0, 620.0);
+    let plan = e.viewer.set_viewport(vp);
+    let late: Vec<_> = plan.jobs.iter().map(|job| (job, e.render(job))).collect();
+    let new = reorder(&mut e, &[Some(0), Some(2), Some(3)], &[]);
+    let mut taken = Vec::new();
+    for (job, outcome) in late {
+        if e.viewer.finish(job, outcome) {
+            taken.push(job.request.page);
+        } else {
+            assert!(job.cancel.is_cancelled());
+        }
+    }
+    // The first page is where it was, so its tiles are right.
+    assert!(!taken.is_empty() && taken.iter().all(|&page| page == 0));
+    assert_eq!(pictured(&e.viewer.frame(), 0), [0]);
+    assert!(new.jobs.iter().any(|j| j.request.page == 1));
+
+    // The same after going back and forth, when the places are the same as in the beginning.
+    let first = reorder(&mut e, &[Some(1), Some(0), Some(2)], &[]);
+    let late: Vec<_> = first.jobs.iter().map(|job| (job, e.render(job))).collect();
+    reorder(&mut e, &[Some(1), Some(0), Some(2)], &[]);
+    for (job, outcome) in late {
+        let is_same = job.request.page == 2;
+        assert_eq!(e.viewer.finish(job, outcome), is_same, "{:?}", job.request);
+    }
+}
+
+#[test]
+fn a_page_can_be_turned_and_moved_at_once() {
+    let mut e = Env::new(3, config());
+    let vp = Rect::new(0.0, 0.0, 160.0, 460.0);
+    let plan = e.viewer.set_viewport(vp);
+    e.run(&plan);
+    let plan = reorder(&mut e, &[Some(2), Some(0), Some(1)], &[1]);
+    let frame = e.viewer.frame();
+    assert_no_holes(&frame, vp);
+    // The old tiles stand in, and only those of this page are out of date.
+    assert!(frame.tiles.iter().all(|d| d.sharp == (d.page != 1)));
+    assert!(!plan.jobs.is_empty() && plan.jobs.iter().all(|j| j.request.page == 1));
+    assert_eq!(pictured(&frame, 1), [0]);
+    e.run(&plan);
+    assert!(e.viewer.frame().complete);
+}
+
+#[test]
+fn nothing_is_left_over_from_before_while_there_is_no_view() {
+    let mut e = Env::new(3, config());
+    let plan = e.viewer.set_viewport(Rect::new(0.0, 0.0, 120.0, 460.0));
+    assert!(!plan.jobs.is_empty());
+    e.viewer.set_viewport(Rect::default());
+    let plan = reorder(&mut e, &[Some(0), Some(2)], &[]);
+    assert!(plan.jobs.iter().all(|j| j.request.page == 0));
 }

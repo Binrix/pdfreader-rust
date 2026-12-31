@@ -238,6 +238,14 @@ impl MovePages {
         }
     }
 
+    /// Returns whether the pages are not where they are to go already.
+    pub fn has_effect(&self) -> bool {
+        // Without a gap between them, they can be.
+        let start = self.start();
+        let are_there = self.indices.iter().copied();
+        !are_there.eq(start..start + self.indices.len())
+    }
+
     /// Returns the index of the first of these pages after the move.
     fn start(&self) -> usize {
         self.before - self.indices.partition_point(|&index| index < self.before)
@@ -254,16 +262,10 @@ impl Command<Pages> for MovePages {
     fn apply(&mut self, pages: &mut Pages) -> bool {
         self.indices.retain(|&index| index < pages.len());
         self.before = self.before.min(pages.len());
-        let start = self.start();
-        // Without a gap between them, they can be there already.
-        if self
-            .indices
-            .iter()
-            .copied()
-            .eq(start..start + self.indices.len())
-        {
+        if !self.has_effect() {
             return false;
         }
+        let start = self.start();
         let moved = pages.take(&self.indices);
         pages.0.splice(start..start, moved);
         true

@@ -1,6 +1,7 @@
 import { Theme, Modal } from "theme.slint";
 import { ButtonBase, FocusRing, Panel, ScrollBar } from "controls.slint";
 import { Area } from "document-view.slint";
+import { Action } from "toolbar.slint";
 
 export enum SidebarTab { outline, thumbnails, matches }
 
@@ -25,6 +26,8 @@ export struct ThumbCell {
     image: Area,
     // One of the pages that the user wants to change.
     selected: bool,
+    // On its way to another place.
+    dragged: bool,
 }
 
 export struct MatchRow {
@@ -92,20 +95,58 @@ component LongList inherits Rectangle {
     // Takes the focus as soon as this is set.
     in property <bool> wants-focus;
     out property <bool> has-focus: scope.has-focus;
+    // What the mouse carries; empty if that is nothing.
+    in property <string> carried;
+    // Where the mouse is, relative to the list.
+    out property <bool> has-hover: touch.has-hover;
+    out property <length> hover-x: touch.mouse-x;
+    out property <length> hover-y: touch.mouse-y;
     callback wheel(dy: length);
     callback scroll-to(position: float);
     // Returns whether the key meant something.
-    callback key(text: string) -> bool;
+    callback key(text: string, ctrl: bool, shift: bool) -> bool;
+    // The left mouse button goes down where no row takes it, the mouse moves with it, and it goes
+    // up again or something else takes the mouse. The rows can come and go meanwhile.
+    callback pressed(x: length, y: length);
+    callback dragged(x: length, y: length);
+    callback released(x: length, y: length, ctrl: bool, shift: bool);
+    callback cancelled;
+    // The right mouse button goes down there.
+    callback menu-wanted(x: length, y: length);
 
     clip: true;
     init => { if root.wants-focus { scope.focus(); } }
     changed wants-focus => { if root.wants-focus { scope.focus(); } }
 
-    TouchArea {
+    touch := TouchArea {
+        property <bool> ctrl;
+        property <bool> shift;
         enabled: !Modal.open;
+        mouse-cursor: root.carried == "" ? MouseCursor.default : MouseCursor.grabbing;
         scroll-event(event) => {
             root.wheel(event.delta-y);
             accept
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                if event.button == PointerEventButton.left {
+                    self.ctrl = event.modifiers.control;
+                    self.shift = event.modifiers.shift;
+                    root.pressed(self.mouse-x, self.mouse-y);
+                }
+                if event.button == PointerEventButton.right {
+                    root.menu-wanted(self.mouse-x, self.mouse-y);
+                }
+            }
+            if event.kind == PointerEventKind.move && self.pressed {
+                root.dragged(self.mouse-x, self.mouse-y);
+            }
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                root.released(self.mouse-x, self.mouse-y, self.ctrl, self.shift);
+            }
+            if event.kind == PointerEventKind.cancel {
+                root.cancelled();
+            }
         }
         scope := FocusScope {
             enabled: root.visible && !Modal.open;
@@ -116,10 +157,10 @@ component LongList inherits Rectangle {
             accessible-item-count: root.count;
             accessible-delegate-focus: root.focused-row;
             key-pressed(event) => {
-                if event.modifiers.control || event.modifiers.alt {
+                if event.modifiers.alt {
                     return reject;
                 }
-                root.key(event.text) ? accept : reject
+                root.key(event.text, event.modifiers.control, event.modifiers.shift) ? accept : reject
             }
             Rectangle {
                 y: root.origin * 1phx;
@@ -137,6 +178,21 @@ component LongList inherits Rectangle {
         position: root.position;
         visible-share: root.visible-share;
         scroll-to(position) => { root.scroll-to(position); }
+    }
+    if root.carried != "": Rectangle {
+        x: clamp(touch.mouse-x + 14px, 0px, max(0px, root.width - self.width - 4px));
+        y: clamp(touch.mouse-y + 14px, 0px, max(0px, root.height - self.height - 4px));
+        width: carried.preferred-width + 20px;
+        height: 28px;
+        border-radius: 8px;
+        background: Theme.accent;
+        carried := Text {
+            text: root.carried;
+            color: white;
+            font-size: Theme.small;
+            font-weight: 600;
+            accessible-role: none;
+        }
     }
 }
 
@@ -272,9 +328,14 @@ component Thumbnail inherits Rectangle {
     in property <image> picture;
     in property <bool> current;
     in property <bool> focused;
-    callback activated(ctrl: bool, shift: bool);
-    // The right mouse button goes down at a position in the window.
-    callback menu-wanted(x: length, y: length);
+    // Whether the mouse is in the list, and where.
+    in property <bool> has-mouse;
+    in property <length> mouse-x;
+    in property <length> mouse-y;
+    // The list takes the mouse, but not the actions of programs that read the screen.
+    callback activated;
+
+    property <bool> hovered: root.has-mouse && root.mouse-x >= root.x && root.mouse-x < root.x + root.width && root.mouse-y >= root.y && root.mouse-y < root.y + root.height;
 
     x: self.thumb.cell.x * 1phx;
     y: self.thumb.cell.y * 1phx;
@@ -286,28 +347,13 @@ component Thumbnail inherits Rectangle {
     accessible-item-index: root.thumb.page;
     accessible-item-selectable: true;
     accessible-item-selected: root.current || root.thumb.selected;
-    accessible-action-default => { root.activated(false, false); }
+    accessible-action-default => { root.activated(); }
 
-    touch := TouchArea {
-        property <bool> ctrl;
-        property <bool> shift;
-        enabled: !Modal.open;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down {
-                self.ctrl = event.modifiers.control;
-                self.shift = event.modifiers.shift;
-                if event.button == PointerEventButton.right {
-                    root.menu-wanted(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                }
-            }
-        }
-        clicked => { root.activated(self.ctrl, self.shift); }
-    }
     Rectangle {
         x: 4px;
         width: parent.width - 8px;
         border-radius: 10px;
-        background: root.thumb.selected ? Theme.selected : root.current ? Theme.soft : touch.has-hover ? Theme.soft.with-alpha(0.6) : transparent;
+        background: root.thumb.selected ? Theme.selected : root.current ? Theme.soft : root.hovered ? Theme.soft.with-alpha(0.6) : transparent;
     }
     page := Rectangle {
         property <length> frame: root.current ? 2px : 1px;
@@ -322,6 +368,7 @@ component Thumbnail inherits Rectangle {
             width: root.thumb.image.width * 1phx;
             height: root.thumb.image.height * 1phx;
             background: white;
+            opacity: root.thumb.dragged ? 0.45 : 1;
             Image {
                 width: 100%;
                 height: 100%;
@@ -371,8 +418,14 @@ export component Sidebar inherits Panel {
     // Current page, counted from 0, and which of the existing cells that is.
     in property <int> page;
     in property <int> page-cell: -1;
-    // Whether the pages can be changed.
+    // Whether the pages can be changed, and how many of them are selected.
     in property <bool> editing;
+    in property <int> selected-pages;
+    // Whether the mouse is moving these to another place, and the line that shows where they go,
+    // in device pixels from the origin of the list.
+    in property <bool> dragging-pages;
+    in property <bool> shows-drop-mark;
+    in property <Area> drop-mark;
 
     in property <[MatchRow]> match-rows;
     in property <int> match-count;
@@ -402,14 +455,21 @@ export component Sidebar inherits Panel {
     callback tab-changed;
     callback wheel(dy: length);
     callback scroll-to(position: float);
-    callback key(text: string) -> bool;
+    callback key(text: string, ctrl: bool, shift: bool) -> bool;
     callback open-entry(entry: int);
     callback toggle-entry(entry: int);
-    callback open-page(page: int, ctrl: bool, shift: bool);
+    callback open-page(page: int);
+    // The mouse on the thumbnails, see `LongList`.
+    callback press-thumbs(x: length, y: length);
+    callback drag-thumbs(x: length, y: length);
+    callback release-thumbs(x: length, y: length, ctrl: bool, shift: bool);
+    callback cancel-drag;
+    // Returns the page there, or -1.
+    callback thumb-at(x: length, y: length) -> int;
     // The context menu is about this page, or about all that are selected.
     callback point-at-page(page: int);
     callback select-pages;
-    callback rotate(clockwise: bool);
+    callback run(action: Action);
     callback open-match(row: int);
     // The mouse has come to a row, or has left it.
     callback point-at-match(row: int, is-there: bool);
@@ -419,11 +479,11 @@ export component Sidebar inherits Panel {
     property <bool> narrow: root.width < 236px;
     property <bool> lists-matches: root.open && root.tab == SidebarTab.matches && root.match-count > 0;
 
-    // Opens the menu for a page at a position in the window, if the page can be changed.
+    // Opens the menu for a page at a position in the list, if the page can be changed.
     function open-page-menu(page: int, x: length, y: length) {
-        if root.editing {
+        if root.editing && page >= 0 {
             root.point-at-page(page);
-            page-menu.show({ x: x - page-menu.absolute-position.x, y: y - page-menu.absolute-position.y });
+            page-menu.show({ x: lists.absolute-position.x + x - page-menu.absolute-position.x, y: lists.absolute-position.y + y - page-menu.absolute-position.y });
         }
     }
 
@@ -518,7 +578,7 @@ export component Sidebar inherits Panel {
                 focused-row: root.outline-cursor-row;
                 wheel(dy) => { root.wheel(dy); }
                 scroll-to(position) => { root.scroll-to(position); }
-                key(text) => { root.key(text) }
+                key(text, ctrl, shift) => { root.key(text, ctrl, shift) }
                 for row in root.outline-rows: OutlineItem {
                     x: 6px;
                     y: row.top * 1phx;
@@ -549,20 +609,36 @@ export component Sidebar inherits Panel {
                 focused-row: root.page-cell;
                 wheel(dy) => { root.wheel(dy); }
                 scroll-to(position) => { root.scroll-to(position); }
-                key(text) => {
+                key(text, ctrl, shift) => {
                     if text == Key.Menu {
-                        root.open-page-menu(root.page, lists.absolute-position.x + 24px, lists.absolute-position.y + 24px);
+                        root.open-page-menu(root.page, 24px, 24px);
                         return true;
                     }
-                    root.key(text)
+                    root.key(text, ctrl, shift)
                 }
+                carried: !root.dragging-pages ? "" : root.selected-pages == 1 ? @tr("1 page") : @tr("{} pages", root.selected-pages);
+                pressed(x, y) => { root.press-thumbs(x, y); }
+                dragged(x, y) => { root.drag-thumbs(x, y); }
+                released(x, y, ctrl, shift) => { root.release-thumbs(x, y, ctrl, shift); }
+                cancelled => { root.cancel-drag(); }
+                menu-wanted(x, y) => { root.open-page-menu(root.thumb-at(x, y), x, y); }
                 for picture[i] in root.thumb-images: Thumbnail {
                     thumb: root.thumb-cells[i];
                     picture: picture;
                     current: self.thumb.page == root.page;
                     focused: parent.has-focus && self.current;
-                    activated(ctrl, shift) => { root.open-page(self.thumb.page, ctrl, shift); }
-                    menu-wanted(x, y) => { root.open-page-menu(self.thumb.page, x, y); }
+                    has-mouse: parent.has-hover && !root.dragging-pages;
+                    mouse-x: parent.hover-x;
+                    mouse-y: parent.hover-y - root.list-origin * 1phx;
+                    activated => { root.open-page(self.thumb.page); }
+                }
+                if root.shows-drop-mark: Rectangle {
+                    x: root.drop-mark.x * 1phx;
+                    y: root.drop-mark.y * 1phx;
+                    width: root.drop-mark.width * 1phx;
+                    height: root.drop-mark.height * 1phx;
+                    border-radius: min(self.width, self.height) / 2;
+                    background: Theme.accent;
                 }
             }
             // Without a size, so that it opens only when the page is known that it is about.
@@ -574,11 +650,33 @@ export component Sidebar inherits Panel {
                 Menu {
                     MenuItem {
                         title: @tr("Rotate right");
-                        activated => { root.rotate(true); }
+                        activated => { root.run(Action.rotate-right); }
                     }
                     MenuItem {
                         title: @tr("Rotate left");
-                        activated => { root.rotate(false); }
+                        activated => { root.run(Action.rotate-left); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Move up");
+                        activated => { root.run(Action.move-pages-up); }
+                    }
+                    MenuItem {
+                        title: @tr("Move down");
+                        activated => { root.run(Action.move-pages-down); }
+                    }
+                    MenuItem {
+                        title: @tr("Move to the beginning");
+                        activated => { root.run(Action.move-pages-first); }
+                    }
+                    MenuItem {
+                        title: @tr("Move to the end");
+                        activated => { root.run(Action.move-pages-last); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: @tr("Delete");
+                        activated => { root.run(Action.delete-pages); }
                     }
                     MenuSeparator { }
                     MenuItem {
@@ -597,7 +695,7 @@ export component Sidebar inherits Panel {
                 wants-focus: root.matches-want-focus;
                 wheel(dy) => { root.wheel(dy); }
                 scroll-to(position) => { root.scroll-to(position); }
-                key(text) => { root.key(text) }
+                key(text, ctrl, shift) => { root.key(text, ctrl, shift) }
                 changed has-focus => {
                     root.matches-focused = self.has-focus;
                     root.matches-want-focus = false;
