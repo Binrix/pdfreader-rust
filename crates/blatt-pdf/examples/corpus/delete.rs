@@ -29,6 +29,9 @@ const SHORTEST: usize = 8;
 /// Data shorter than this can be the same by chance.
 const SMALLEST: usize = 24;
 
+/// The content of a page and the drawings that it lists with their names, all of them as hashes.
+type Streams = (HashSet<u64>, HashMap<u64, Vec<u8>>);
+
 struct Row {
     name: String,
     /// Which pages went, and what is wrong with the result.
@@ -240,8 +243,8 @@ fn labels_of(data: &Arc<[u8]>) -> Vec<HashSet<String>> {
     out
 }
 
-/// Returns the content of each page, and of the drawings that it lists, as hashes.
-fn streams_of(data: &Arc<[u8]>) -> Vec<(HashSet<u64>, HashMap<u64, Vec<u8>>)> {
+/// Returns the streams of each page.
+fn streams_of(data: &Arc<[u8]>) -> Vec<Streams> {
     let Ok(pdf) = Pdf::new(Arc::new(Arc::clone(data))) else {
         return Vec::new();
     };
@@ -373,7 +376,7 @@ fn left_over(
     file: &Arc<[u8]>,
     texts: &[HashSet<u64>],
     labels: &[HashSet<String>],
-    streams: &[(HashSet<u64>, HashMap<u64, Vec<u8>>)],
+    streams: &[Streams],
     deleted: &[usize],
     kept: &[usize],
 ) -> Vec<String> {
