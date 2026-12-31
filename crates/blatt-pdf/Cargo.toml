@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+blatt-crypt.workspace = true
+blatt-file.workspace = true
 hayro-syntax.workspace = true
 # Packs what is written; hayro-syntax already uses the same version to unpack.
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }

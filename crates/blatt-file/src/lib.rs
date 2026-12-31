@@ -46,6 +46,15 @@ impl PdfFile {
         }
     }
 
+    /// Returns another version of the file, which opens with the same password.
+    #[must_use]
+    pub fn with_data(&self, data: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            data: data.into(),
+            password: Arc::clone(&self.password),
+        }
+    }
+
     /// Returns the bytes as they are on disk.
     pub fn data(&self) -> &Arc<[u8]> {
         &self.data

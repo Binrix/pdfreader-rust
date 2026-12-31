@@ -19,11 +19,13 @@ mod id;
 mod missing;
 mod original;
 mod pages;
+mod protection;
 mod rewrite;
 mod signed;
 mod write;
 mod xref;
 
+pub use blatt_file::PdfFile;
 pub use changes::{Annotation, Changes, Highlight, Page, Rect};
 pub use original::{EditError, Original};
 

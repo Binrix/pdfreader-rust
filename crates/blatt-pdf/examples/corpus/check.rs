@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, Page, Rect};
-use blatt_render::{CancelToken, PdfFile, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
+use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_render_hayro::{HayroDoc, HayroRenderer};
 
-use crate::{Result, in_parallel, name};
+use crate::{Result, in_parallel, name, read};
 
 /// Where the highlight is, in shares of the page: left, top, right and bottom.
 const AREA: [f32; 4] = [0.3, 0.4, 0.7, 0.5];
@@ -150,10 +150,10 @@ pub fn run(files: &[PathBuf], is_broken: bool, out: Option<&Path>) -> Result<()>
 }
 
 fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> std::io::Result<Row> {
-    let data: Arc<[u8]> = fs::read(path)?.into();
+    let file = read(path)?;
     let name = name(path);
-    let size = data.len();
-    let original = match Original::open(Arc::clone(&data)) {
+    let size = file.data().len();
+    let original = match Original::open(&file) {
         Ok(original) => original,
         Err(e) => {
             return Ok(Row {
@@ -167,7 +167,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> std::io::Result<Ro
     };
     let count = original.page_count();
     let renderer = HayroRenderer::new();
-    let Ok(before) = renderer.open(&PdfFile::new(data)) else {
+    let Ok(before) = renderer.open(&file) else {
         return Err(std::io::Error::other(format!(
             "{name}: only the writer opens it"
         )));
@@ -234,7 +234,8 @@ impl Test {
     /// Opens a changed file, which has to have as many pages as `changes`.
     fn open(&self, changes: &Changes, file: &Arc<[u8]>) -> std::result::Result<HayroDoc, Failure> {
         self.original.check(changes, file)?;
-        let doc = self.renderer.open(&PdfFile::new(Arc::clone(file)));
+        let file = self.original.file().with_data(Arc::clone(file));
+        let doc = self.renderer.open(&file);
         doc.or_else(|e| wrong(e.to_string()))
     }
 

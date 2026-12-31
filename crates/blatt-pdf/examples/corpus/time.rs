@@ -1,16 +1,14 @@
 //! Measures both ways of writing.
 
-use std::fs;
 use std::hint::black_box;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
-use blatt_pdf::{Annotation, Changes, Highlight, Original, Rect};
-use blatt_render::{CancelToken, PdfFile, Priority, Renderer, TileGrid, TileRequest};
+use blatt_pdf::{Annotation, Changes, Highlight, Original, PdfFile, Rect};
+use blatt_render::{CancelToken, Priority, Renderer, TileGrid, TileRequest};
 use blatt_render_hayro::HayroRenderer;
 
-use crate::{Result, name};
+use crate::{Result, name, read};
 
 /// How often to append and open, to name the median.
 const RUNS: usize = 11;
@@ -25,12 +23,12 @@ pub fn run(files: &[PathBuf]) -> Result<()> {
     println!("|---|{}", "---:|".repeat(10));
     let mut rows = Vec::new();
     for path in files {
-        let data: Arc<[u8]> = fs::read(path)?.into();
-        if let Some((pages, times)) = measure(&data) {
+        let file = read(path)?;
+        if let Some((pages, times)) = measure(&file) {
             print!(
                 "| {} | {:.1} | {pages} |",
                 name(path),
-                data.len() as f64 / 1e6
+                file.data().len() as f64 / 1e6
             );
             println!(" {} |", times.map(|time| format!("{time:.2}")).join(" | "));
             rows.push(times);
@@ -49,10 +47,10 @@ pub fn run(files: &[PathBuf]) -> Result<()> {
 
 /// Returns the number of pages and the columns from the fourth on, or `None` if nothing can be
 /// appended.
-fn measure(data: &Arc<[u8]>) -> Option<(usize, [f64; 8])> {
+fn measure(source: &PdfFile) -> Option<(usize, [f64; 8])> {
     let renderer = HayroRenderer::with_raster_threads_by_priority(4, 2);
-    let read = median(FEW_RUNS, || Original::open(Arc::clone(data)));
-    let original = Original::open(Arc::clone(data)).ok()?;
+    let read = median(FEW_RUNS, || Original::open(source));
+    let original = Original::open(source).ok()?;
     let pages = original.page_count();
     let mut marked = Changes::none(pages);
     marked.pages[0].annotations = vec![Annotation::Highlight(Highlight {
@@ -64,17 +62,17 @@ fn measure(data: &Arc<[u8]>) -> Option<(usize, [f64; 8])> {
         }],
         color: [255, 230, 51],
     })];
-    let file = original.append(&marked).ok()?;
+    let file = source.with_data(original.append(&marked).ok()?);
 
     let append = median(RUNS, || original.append(&marked));
-    let open = median(RUNS, || renderer.open(&PdfFile::new(Arc::clone(&file))));
+    let open = median(RUNS, || renderer.open(&file));
     let both = median(RUNS, || {
         let file = original.append(&marked).expect("it has worked before");
-        renderer.open(&PdfFile::new(file))
+        renderer.open(&source.with_data(file))
     });
     let drawn = median(FEW_RUNS, || {
         let file = original.append(&marked).expect("it has worked before");
-        let doc = renderer.open(&PdfFile::new(file)).ok()?;
+        let doc = renderer.open(&source.with_data(file)).ok()?;
         let size = renderer.page_size(&doc, 0).ok()?;
         let request = TileRequest {
             page: 0,
@@ -94,7 +92,7 @@ fn measure(data: &Arc<[u8]>) -> Option<(usize, [f64; 8])> {
     let reorder = median(FEW_RUNS, || original.append(&reversed));
     let appended = original
         .append(&reversed)
-        .map_or(0, |file| file.len() - data.len());
+        .map_or(0, |file| file.len() - source.data().len());
     let rewrite = median(FEW_RUNS, || original.rewrite(&marked));
     let appended = appended as f64 / 1e3;
     Some((

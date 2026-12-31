@@ -32,6 +32,9 @@ pub enum SaveError {
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Edit(
+                e @ (EditError::Encrypted | EditError::WrongKey | EditError::NoRandomNumbers),
+            ) => write!(f, "The changes cannot be protected: {e}."),
             Self::Edit(e) => write!(f, "The changed document would be damaged: {e}."),
             Self::File(e) => e.fmt(f),
         }

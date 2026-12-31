@@ -1,9 +1,9 @@
 //! Writes a file anew with all the objects that are still in use, and only those.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hasher};
 
+use blatt_crypt::Cipher;
 use hayro_syntax::metadata::Metadata;
 use hayro_syntax::object::dict::keys::{INFO, LENGTH, PAGE, PAGES, TYPE};
 use hayro_syntax::object::{DateTime, Dict, Name, Object, ObjectIdentifier};
@@ -11,6 +11,7 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use crate::annotation::Objects;
 use crate::pages::{self, Heritage, Position};
+use crate::protection::{self, Protection};
 use crate::write::{self, Reference, References};
 use crate::xref::{self, PACKING, Place};
 use crate::{Changes, EditError, MAX_LEN, Original, Version, id, parse_header};
@@ -28,8 +29,12 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     let trailer = original.newest.as_ref();
     let trailer = trailer.and_then(|newest| newest.trailer(&original.data));
 
-    let mut numbers = Numbers::default();
-    let mut file = File::new(&original.data);
+    let protection = original.protection.as_ref();
+    let mut numbers = Numbers {
+        is_encrypted: protection.is_some(),
+        ..Numbers::default()
+    };
+    let mut file = File::new(&original.data, protection)?;
     let [catalog, tree] = [numbers.next(), numbers.next()];
     numbers.places.insert(old_catalog, Some(catalog));
     numbers.places.insert(old_tree, Some(tree));
@@ -59,7 +64,11 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     write::reference(&mut body, tree);
     write::entries(&mut body, &dict, &[TYPE, PAGES], &mut numbers);
     body.extend(b">>");
-    file.add(catalog, &body, &mut numbers);
+    match protection {
+        // Packed, the PDF reader of Windows does not find it in files that need a password.
+        Some(protection) => file.add_apart(protection, catalog, &body),
+        None => file.add(catalog, &body, &mut numbers),
+    }
 
     let mut body = Vec::new();
     pages::write_tree(&mut body, &kids);
@@ -114,12 +123,9 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         let mut body = Vec::new();
         match pdf.xref().get::<Object<'_>>(id) {
             Some(Object::Stream(stream)) => {
-                // Only what hayro had to decrypt is a copy.
-                let Cow::Borrowed(data) = stream.raw_data() else {
-                    return Err(EditError::Encrypted);
-                };
+                let (data, cipher) = protection::read(protection, &original.data, &stream)?;
                 write::entries(&mut body, stream.dict(), &[LENGTH], &mut numbers);
-                file.add_stream(new, &body, data);
+                file.add_stream_with(cipher, new, &body, &data);
                 if file.out.len() > MAX_LEN {
                     return Err(EditError::TooLarge);
                 }
@@ -134,7 +140,18 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     }
     file.pack(&mut numbers);
 
-    let first = trailer.as_ref().and_then(id::first);
+    let mut first = trailer.as_ref().and_then(id::first);
+    if let Some(protection) = protection {
+        let number = numbers.next();
+        file.add_open(number, &protection.dict);
+        entries.extend(b"/Encrypt");
+        write::reference(&mut entries, number);
+        // Even if there is none, since that belongs to the key as well.
+        first = Some(protection.id.clone());
+    }
+    if let Some(error) = file.error {
+        return Err(error);
+    }
     id::write(&mut entries, first.as_deref(), file.content);
     let stream = numbers.next();
     let size = numbers.count + 1;
@@ -159,6 +176,7 @@ struct Numbers {
     places: HashMap<ObjectIdentifier, Option<Reference>>,
     /// Objects that have a number but are not written yet.
     todo: VecDeque<(ObjectIdentifier, Reference)>,
+    is_encrypted: bool,
 }
 
 impl Numbers {
@@ -178,46 +196,102 @@ impl References for Numbers {
         self.todo.push_back((id, new));
         Some(new)
     }
+
+    fn is_encrypted(&self) -> bool {
+        self.is_encrypted
+    }
 }
 
 /// The new file so far.
-struct File {
+struct File<'a> {
     out: Vec<u8>,
     places: BTreeMap<u32, Place>,
     /// Numbers and bodies of objects that are waiting to be packed.
     waiting: Vec<(u32, Vec<u8>)>,
     /// All that has been written but the data of streams, which stays as it was.
     content: DefaultHasher,
+    /// Encrypts the objects before they are written, unless it is `None`.
+    protection: Option<&'a Protection>,
+    /// Why an object is missing, which makes the whole file useless.
+    error: Option<EditError>,
 }
 
-impl File {
+impl<'a> File<'a> {
     /// Starts a file that takes the place of `original`.
-    fn new(original: &[u8]) -> Self {
+    fn new(original: &[u8], protection: Option<&'a Protection>) -> Result<Self, EditError> {
         let version = parse_header(original).map_or(PACKED_SINCE, |(_, version)| version);
         let mut out = Vec::with_capacity(original.len());
         // Bytes that no text has, so that nobody takes the file for one.
         out.extend(format!("%PDF-{}\n%", version.max(PACKED_SINCE)).as_bytes());
         out.extend(b"\xE2\xE3\xCF\xD3\n");
-        Self {
+        let mut content = DefaultHasher::new();
+        if protection.is_some() {
+            // Otherwise anybody could check a guess at the content by its hash.
+            content.write(&blatt_crypt::random::<16>()?);
+        }
+        Ok(Self {
             out,
             places: BTreeMap::new(),
             waiting: Vec::new(),
-            content: DefaultHasher::new(),
-        }
+            content,
+            protection,
+            error: None,
+        })
     }
 
     /// Adds an object that is no stream; `numbers` has one for the stream it gets packed into.
     fn add(&mut self, reference: Reference, body: &[u8], numbers: &mut Numbers) {
         self.content.write(body);
+        if let Some(protection) = self.protection.filter(|p| !p.key.packs()) {
+            return self.add_apart(protection, reference, body);
+        }
         self.waiting.push((reference.number, body.to_vec()));
         if self.waiting.len() == PACKED_TOGETHER {
             self.pack(numbers);
         }
     }
 
+    /// Adds an object that is no stream and encrypts its strings, instead of packing it.
+    fn add_apart(&mut self, protection: &Protection, reference: Reference, body: &[u8]) {
+        match protection.strings(reference, body) {
+            Ok(body) => self.add_open(reference, &body),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// Adds a stream with `entries` in its dictionary, which go without the length.
     fn add_stream(&mut self, reference: Reference, entries: &[u8], data: &[u8]) {
+        let cipher = self.protection.map_or(Cipher::None, |p| p.key.streams());
+        self.add_stream_with(cipher, reference, entries, data);
+    }
+
+    /// Adds a stream whose data is encrypted with `cipher`.
+    fn add_stream_with(
+        &mut self,
+        cipher: Cipher,
+        reference: Reference,
+        entries: &[u8],
+        data: &[u8],
+    ) {
         self.content.write(entries);
+        let Some(protection) = self.protection else {
+            return self.add_written(reference, |out| write::stream(out, entries, data));
+        };
+        let entries = protection.strings(reference, entries);
+        match (entries, protection.data(cipher, reference, data)) {
+            (Ok(entries), Ok(data)) => {
+                self.add_written(reference, |out| write::stream(out, &entries, &data));
+            }
+            (Err(e), _) | (_, Err(e)) => self.error = Some(e),
+        }
+    }
+
+    /// Adds an object that is no stream, and that nobody encrypts any more.
+    fn add_open(&mut self, reference: Reference, body: &[u8]) {
+        self.add_written(reference, |out| out.extend(body));
+    }
+
+    fn add_written(&mut self, reference: Reference, body: impl FnOnce(&mut Vec<u8>)) {
         // Beyond this, the file is given up anyway.
         let position = u32::try_from(self.out.len()).unwrap_or(u32::MAX);
         let generation = reference.generation;
@@ -226,9 +300,7 @@ impl File {
             generation,
         };
         self.places.insert(reference.number, place);
-        write::indirect(&mut self.out, reference, |out| {
-            write::stream(out, entries, data);
-        });
+        write::indirect(&mut self.out, reference, body);
     }
 
     /// Packs the objects that are waiting for it into one stream.

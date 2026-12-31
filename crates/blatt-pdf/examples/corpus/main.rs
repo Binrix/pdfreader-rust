@@ -20,7 +20,14 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{fs, thread};
+use std::{fs, io, thread};
+
+use blatt_pdf::{Original, PdfFile};
+use blatt_testkit::locked;
+
+/// The passwords of the files in the corpus, and of those for the tests in `blatt-testkit`, that do
+/// not open without one.
+const PASSWORDS: [&str; 2] = ["view", locked::USER];
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -79,6 +86,19 @@ fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
         return Err("no PDF files there, see corpus/README.md".into());
     }
     Ok(files)
+}
+
+/// Reads a file, together with its password if that is one of [`PASSWORDS`].
+fn read(path: &Path) -> io::Result<PdfFile> {
+    let file = PdfFile::new(fs::read(path)?);
+    // hayro does not always say that it is the password that is missing.
+    if Original::open(&file).is_ok() {
+        return Ok(file);
+    }
+    let files = PASSWORDS.map(|password| file.with_password(password));
+    let mut files = files.into_iter();
+    let unlocked = files.find(|file| Original::open(file).is_ok());
+    Ok(unlocked.unwrap_or(file))
 }
 
 fn name(path: &Path) -> String {

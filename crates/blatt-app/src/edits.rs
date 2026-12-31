@@ -42,6 +42,10 @@ impl fmt::Display for Refusal {
             Self::Edit(EditError::Encrypted) => {
                 f.write_str("This document is encrypted, and Blatt cannot change such files yet")
             }
+            // It has opened with the password, so that is not what is wrong.
+            Self::Edit(EditError::WrongKey) => f.write_str(
+                "The encryption of this document is damaged, and Blatt could not protect the changes",
+            ),
             Self::Edit(EditError::TooLarge) => {
                 f.write_str("This document would be too large with the change")
             }
@@ -58,7 +62,7 @@ impl std::error::Error for Refusal {}
 
 /// The opened file, read once more to write changed versions of it.
 pub struct Prepared {
-    original: Original,
+    original: Arc<Original>,
     is_signed: bool,
 }
 
@@ -262,9 +266,7 @@ impl Snapshot {
     /// Returns the file as the window shows it, or is about to. This can take a while.
     pub fn file(self) -> Result<PdfFile, EditError> {
         match &self.original {
-            Some((original, changes)) if !self.is_latest => {
-                Ok(PdfFile::new(changed_file(original, changes)?))
-            }
+            Some((original, changes)) if !self.is_latest => changed_file(original, changes),
             _ => Ok(self.shown),
         }
     }
@@ -277,7 +279,7 @@ impl Snapshot {
         };
         // What has been deleted must not stay in the file.
         if original.needs_rewrite(changes) && !(self.is_latest && original.is_damaged()) {
-            return Ok(PdfFile::new(original.rewrite(changes)?));
+            return Ok(original.file().with_data(original.rewrite(changes)?));
         }
         let (original, changes) = (Arc::clone(original), changes.clone());
         let file = self.file()?;
@@ -291,7 +293,7 @@ fn read(source: &Source) -> Result<Prepared, Refusal> {
     if !source.permissions().arrange {
         return Err(Refusal::Forbidden);
     }
-    let original = Original::open(Arc::clone(source.file().data())).map_err(Refusal::Edit)?;
+    let original = Original::open(source.file()).map_err(Refusal::Edit)?;
     if original.is_damaged() {
         // Tells now whether there is enough left of it, and not only after the first edit.
         let unchanged = Changes::none(original.page_count());
@@ -299,7 +301,7 @@ fn read(source: &Source) -> Result<Prepared, Refusal> {
     }
     Ok(Prepared {
         is_signed: original.is_signed(),
-        original,
+        original: Arc::new(original),
     })
 }
 
@@ -314,13 +316,15 @@ fn changes(pages: &Pages) -> Changes {
     }
 }
 
-/// Returns the changed file as fast as possible, since the user is waiting to see it.
-fn changed_file(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
-    match original.append(changes) {
+/// Returns the changed file as fast as possible, since the user is waiting to see it. It opens with
+/// the same password as the original.
+fn changed_file(original: &Original, changes: &Changes) -> Result<PdfFile, EditError> {
+    let data = match original.append(changes) {
         // Nothing can be appended to such a file.
         Err(EditError::Damaged) => original.rewrite(changes),
         result => result,
-    }
+    };
+    Ok(original.file().with_data(data?))
 }
 
 /// An edit to be worked out.
@@ -349,7 +353,6 @@ impl Editor {
             original,
             is_signed,
         } = prepared;
-        let original = Arc::new(original);
         let requests = Arc::new(Requests::default());
         let editor = Self {
             is_signed,
@@ -401,7 +404,7 @@ fn version(
     renderer: HayroRenderer,
     threads: usize,
 ) -> Result<Version, EditError> {
-    let file = PdfFile::new(changed_file(original, &changes(pages))?);
+    let file = changed_file(original, &changes(pages))?;
     let doc = renderer.open(&file).map_err(|_| EditError::Unreadable)?;
     let (expected, found) = (pages.len(), renderer.page_count(&doc) as usize);
     if expected != found {
@@ -616,12 +619,17 @@ pub mod tests {
         let page = [("/MediaBox [0 0 200 300]", "")];
         let forbidden = refusal("ban.pdf", &pdf::protected(NO_CHANGES, page), "");
         assert_eq!(forbidden, Refusal::Forbidden);
-        // The owner may do it, but Blatt cannot yet.
-        let encrypted = Refusal::Edit(EditError::Encrypted);
-        assert_eq!(refusal("key.pdf", &pdf::protected(-4, page), ""), encrypted);
-        for (_, data) in locked::FILES {
-            assert_eq!(refusal("owner.pdf", data, locked::OWNER), encrypted);
-        }
+        // The document allows it, but there is nothing to check the key with.
+        let unproven = refusal("key.pdf", &pdf::protected(-4, page), "");
+        assert_eq!(unproven, Refusal::Edit(EditError::WrongKey));
+        // hayro takes this cipher for none at all.
+        let (_, data) = locked::FILES[2];
+        let text = b"/CFM /AESV2";
+        let at = data.windows(text.len()).position(|w| w == text).unwrap();
+        let mut unknown = data.to_vec();
+        unknown[at + 6..at + 11].copy_from_slice(b"None ");
+        let unknown = refusal("unknown.pdf", &unknown, locked::USER);
+        assert!(unknown.to_string().contains("cannot change such files yet"));
         // Without a tree, hayro takes the note for a page as well.
         let mut b = pdf::PdfBuilder::default();
         let tree = b.reserve();
@@ -647,14 +655,56 @@ pub mod tests {
             }
             let saved = desk.snapshot().file_to_save().unwrap();
             assert_eq!(sizes(&saved), [(200, 300), (220, 150)]);
-            assert!(
-                !Original::open(Arc::clone(saved.data()))
-                    .unwrap()
-                    .is_damaged()
-            );
+            assert!(!Original::open(&saved).unwrap().is_damaged());
         }
         desk.document.edits.is_warned = true;
         assert_eq!(desk.document.edits.caution(), None);
+    }
+
+    #[test]
+    fn a_protected_document_stays_so() {
+        for (name, data) in locked::FILES {
+            for password in [locked::USER, locked::OWNER] {
+                let file = TempFile::new("protected.pdf", data);
+                let mut desk = Desk::new(&file, password).expect(name);
+                assert_eq!(desk.document.edits.caution(), None);
+                let edit = desk.turn(0);
+                // Before the version of the edit is there, and then that one.
+                let early = desk.snapshot().file_to_save().unwrap();
+                desk.settle(edit);
+                let late = desk.snapshot().file_to_save().unwrap();
+                assert_eq!(late.data(), desk.document.latest.file().data());
+                for saved in [early, late, desk.snapshot().file().unwrap()] {
+                    assert!(saved.data().starts_with(data) && saved.data().len() > data.len());
+                    // Whoever opens it has to have one of the passwords again.
+                    assert!(HayroRenderer::new().open(&saved.with_password("")).is_err());
+                    for (password, may_print) in [(locked::USER, false), (locked::OWNER, true)] {
+                        let saved = saved.with_password(password);
+                        assert_eq!(sizes(&saved), [(300, 200), (200, 300)], "{name}");
+                        assert_eq!(Source::new(saved).permissions().print, may_print);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ban_on_changes_holds_for_all_but_the_owner() {
+        for (name, data) in locked::OPEN {
+            let source = |password| Source::new(PdfFile::new(data).with_password(password));
+            for password in ["", "Not this one"] {
+                let refused = read(&source(password)).err();
+                assert_eq!(refused, Some(Refusal::Forbidden), "{name}");
+            }
+            let original = read(&source(locked::OWNER)).expect(name).original;
+            let mut changes = Changes::none(original.page_count());
+            changes.pages[0].quarter_turns = 1;
+            let changed = changed_file(&original, &changes).unwrap();
+            // What the owner has saved forbids the same as before.
+            let may_change = |file| Source::new(file).permissions().arrange;
+            assert!(!may_change(changed.with_password("")), "{name}");
+            assert!(may_change(changed), "{name}");
+        }
     }
 
     #[test]

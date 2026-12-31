@@ -4,8 +4,10 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use hayro_syntax::{LoadPdfError, Pdf};
+use blatt_file::PdfFile;
+use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 
+use crate::protection::Protection;
 use crate::xref::Newest;
 use crate::{Changes, append, find, pages, rewrite, signed};
 
@@ -15,8 +17,13 @@ use crate::{Changes, append, find, pages, rewrite, signed};
 pub enum EditError {
     /// hayro cannot read the file.
     Unreadable,
-    /// The file is encrypted. Whatever would be written now would not be.
+    /// The file is encrypted in a way that is not known for certain. Whatever would be written now
+    /// could be readable for everybody, or for nobody.
     Encrypted,
+    /// The password does not lead to a key that fits the file.
+    WrongKey,
+    /// The system gives no random numbers, which it takes to encrypt.
+    NoRandomNumbers,
     /// Nothing can be appended because the cross-references are damaged. Rewriting may work.
     Damaged,
     /// The tree of pages is damaged, and what is a page can only be guessed.
@@ -33,7 +40,9 @@ impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreadable => f.write_str("cannot read the file"),
-            Self::Encrypted => f.write_str("cannot change encrypted files yet"),
+            Self::Encrypted => f.write_str("cannot encrypt anything the way the file is"),
+            Self::WrongKey => f.write_str("the password does not lead to the key of the file"),
+            Self::NoRandomNumbers => f.write_str("the system gives no random numbers"),
             Self::Damaged => f.write_str("cannot append to a file with damaged cross-references"),
             Self::NoPageTree => f.write_str("cannot tell what the pages of the damaged file are"),
             Self::InvalidChanges(what) => write!(f, "cannot write {what}"),
@@ -55,6 +64,10 @@ impl std::error::Error for EditError {}
 /// Both ways of writing take all [`Changes`] since then and return a whole file. They never
 /// change the original, and the same changes always lead to the same bytes.
 ///
+/// If the original is encrypted, so is all that is written, with the same key and the same ciphers.
+/// Its passwords and bans stay as they are. Most ciphers take random numbers, so these files are
+/// different each time.
+///
 /// | | [`append`](Self::append) | [`rewrite`](Self::rewrite) |
 /// |---|---|---|
 /// | The original | stays byte for byte | only what is still in use |
@@ -64,23 +77,27 @@ impl std::error::Error for EditError {}
 /// # Examples
 ///
 /// ```
-/// use blatt_pdf::{Changes, Original};
+/// use blatt_pdf::{Changes, Original, PdfFile};
 ///
-/// let file = blatt_testkit::pdf::a4("", "0 0 100 100 re f");
-/// let original = Original::open(file.clone())?;
+/// let file = PdfFile::new(blatt_testkit::pdf::a4("", "0 0 100 100 re f"));
+/// let original = Original::open(&file)?;
 /// let mut changes = Changes::none(original.page_count());
 /// changes.pages[0].quarter_turns = 1;
 ///
 /// let turned = original.append(&changes)?;
-/// assert!(turned.starts_with(&file));
+/// assert!(turned.starts_with(file.data()));
 /// original.check(&changes, &turned)?;
 /// # Ok::<(), blatt_pdf::EditError>(())
 /// ```
 pub struct Original {
     pub(crate) data: Arc<[u8]>,
+    /// The same bytes, with the password that opens them.
+    file: PdfFile,
     pub(crate) pdf: Pdf,
     /// The newest cross-references, or `None` if any of them are damaged.
     pub(crate) newest: Option<Newest>,
+    /// `None` if the file is not encrypted.
+    pub(crate) protection: Option<Protection>,
 }
 
 impl fmt::Debug for Original {
@@ -101,27 +118,32 @@ impl Original {
     ///
     /// # Errors
     ///
-    /// Returns [`EditError::Encrypted`] for every encrypted file, whether it needs a password or
-    /// not, and [`EditError::Unreadable`] if hayro cannot open it.
-    pub fn open(data: impl Into<Arc<[u8]>>) -> Result<Self, EditError> {
-        let data = data.into();
+    /// Returns [`EditError::Unreadable`] if hayro cannot open the file. If it is encrypted,
+    /// returns [`EditError::WrongKey`] unless the password leads to its key, and
+    /// [`EditError::Encrypted`] if it is not known how to encrypt what is new.
+    pub fn open(file: &PdfFile) -> Result<Self, EditError> {
         catch(|| {
-            let pdf = load(&data)?;
-            let newest = Newest::read(&data, &pdf);
+            let pdf = load(file)?;
+            let newest = Newest::read(file.data(), &pdf);
             let is_encrypted = match &newest {
                 Some(newest) => newest.is_encrypted,
                 // Any mention will do, since hayro does not say which trailer it has taken.
-                None => find(&data, b"/Encrypt").is_some(),
+                None => find(file.data(), b"/Encrypt").is_some(),
             };
-            if is_encrypted {
-                return Err(EditError::Encrypted);
-            }
+            let protection = is_encrypted.then(|| Protection::find(file, &pdf));
             Ok(Self {
-                data: Arc::clone(&data),
+                protection: protection.transpose()?,
+                data: Arc::clone(file.data()),
+                file: file.clone(),
                 pdf,
                 newest,
             })
         })
+    }
+
+    /// Returns the file as it was opened.
+    pub fn file(&self) -> &PdfFile {
+        &self.file
     }
 
     /// Returns the number of pages.
@@ -185,15 +207,26 @@ impl Original {
         Ok(file)
     }
 
-    /// Opens `file`, which has been written with `changes`, and counts its pages.
+    /// Opens `file`, which has been written with `changes`, and counts its pages. If the original
+    /// is encrypted, `file` has to be so with the same key.
     ///
     /// # Errors
     ///
-    /// Returns [`EditError::Unreadable`] if it does not open, and [`EditError::WrongPageCount`]
-    /// if pages are missing or there are too many. Then it must not be saved.
+    /// Returns [`EditError::Unreadable`] if it does not open, [`EditError::WrongPageCount`] if
+    /// pages are missing or there are too many, and [`EditError::Encrypted`] or
+    /// [`EditError::WrongKey`] if it is not protected like the original. Then it must not be saved.
     pub fn check(&self, changes: &Changes, file: &Arc<[u8]>) -> Result<(), EditError> {
         let expected = changes.pages.len();
-        let found = catch(|| Ok(load(file)?.pages().len()))?;
+        let found = catch(|| {
+            let file = self.file.with_data(Arc::clone(file));
+            let pdf = load(&file)?;
+            if let Some(protection) = &self.protection
+                && Protection::find(&file, &pdf)?.key != protection.key
+            {
+                return Err(EditError::Encrypted);
+            }
+            Ok(pdf.pages().len())
+        })?;
         if found == expected {
             Ok(())
         } else {
@@ -202,9 +235,11 @@ impl Original {
     }
 }
 
-fn load(data: &Arc<[u8]>) -> Result<Pdf, EditError> {
+fn load(file: &PdfFile) -> Result<Pdf, EditError> {
     // hayro takes `Arc<T>` with a sized `T`, so the shared slice is wrapped once more.
-    Pdf::new(Arc::new(Arc::clone(data))).map_err(|e| match e {
+    let data = Arc::new(Arc::clone(file.data()));
+    Pdf::new_with_password(data, file.password()).map_err(|e| match e {
+        LoadPdfError::Decryption(DecryptionError::PasswordProtected) => EditError::WrongKey,
         LoadPdfError::Decryption(_) => EditError::Encrypted,
         LoadPdfError::Invalid => EditError::Unreadable,
     })
