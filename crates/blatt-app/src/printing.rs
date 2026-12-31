@@ -184,6 +184,7 @@ mod tests {
     use super::*;
     use crate::document::tests::TempFile;
     use crate::edits::tests::Desk;
+    use crate::page_map::tests::{delete, move_to};
     use crate::page_texts::tests::{locked_sources, protected_source, source};
 
     /// A printer without paper that can be cancelled or fail at a page.
@@ -324,13 +325,15 @@ mod tests {
     #[test]
     fn what_is_in_the_window_is_printed() {
         let page = ("/MediaBox [0 0 595 842]", "0 g 99 99 99 99 re f");
-        let file = TempFile::new("print.pdf", &pdf::document([page, page]));
+        let file = TempFile::new("print.pdf", &pdf::document([page; 4]));
         let mut desk = Desk::new(&file, "").unwrap();
         // Not saved, and not even worked out for the window yet.
-        desk.turn(1);
+        desk.turn(3);
+        desk.edit(delete(&[0]));
+        desk.edit(move_to(&[2], 0));
         let original = Original {
             file: desk.snapshot().file().unwrap(),
-            ..original(2)
+            ..original(3)
         };
         let order = Order {
             printer: "Test".into(),
@@ -339,7 +342,7 @@ mod tests {
             on_both_sides: false,
         };
         let printer = TestPrinter {
-            expects_wide: Some(vec![false, true]),
+            expects_wide: Some(vec![true, false, false]),
             ..Default::default()
         };
         let sent = carry_out(
@@ -349,7 +352,7 @@ mod tests {
             &CancelToken::new(),
             &|_| {},
         );
-        assert_eq!(sent.unwrap().sides, 2);
+        assert_eq!(sent.unwrap().sides, 3);
     }
 
     #[test]

@@ -160,7 +160,8 @@ impl App {
         })
     }
 
-    /// Leaves the innermost of what is going on: a long copy, or the selection of text or pages.
+    /// Leaves the innermost of what is going on: a long copy, moving pages with the mouse, or the
+    /// selection of text or pages.
     ///
     /// Returns `false` if there is neither. With the keyboard `in_search`, its field or its list,
     /// the search is what the user wants to leave, and the selection stays.
@@ -168,6 +169,9 @@ impl App {
         if self.copying.as_ref().is_some_and(|c| c.is_announced) {
             self.stop_copying();
             self.notify("Copying was cancelled");
+            return true;
+        }
+        if self.cancel_drag() {
             return true;
         }
         if in_search {
@@ -280,7 +284,9 @@ impl App {
             if let Some(bench) = self.bench.as_mut().filter(|_| !pages.is_empty()) {
                 bench.text_wanted();
             }
-            document.page_reader.want(&pages);
+            let map = document.edits.map();
+            let sources: Vec<u32> = pages.iter().filter_map(|&page| map.in_file(page)).collect();
+            document.page_reader.want(&sources);
             self.wanted_texts = pages;
         }
     }
@@ -295,13 +301,17 @@ impl App {
         let Some(document) = self.document_of(generation) else {
             return;
         };
+        document.page_reader.arrived(page);
+        let Some(page) = document.edits.map().shown(page) else {
+            // It has been deleted meanwhile. Once it is back, somebody asks for it again.
+            return;
+        };
         let (layout, viewport) = document.layout_and_viewport();
         let mut in_view = layout.pages_in(viewport).map(|p| p.index);
         let first = in_view.next().unwrap_or(0);
         let in_view = first..in_view.last().unwrap_or(first) + 1;
         let is_in_view = in_view.contains(&page);
         document.page_texts.insert(page, text, links, in_view);
-        document.page_reader.arrived(page);
         #[cfg(feature = "bench")]
         if let Some(bench) = &mut self.bench {
             bench.text_arrived();
@@ -333,8 +343,10 @@ impl App {
         }
         let pages = span.start.page..=span.end.page;
         let known = document.page_texts.in_range(pages.clone()).collect();
-        let source = Arc::clone(&document.source);
-        let id = self.copier.copy(source, span, known, self.outbox.clone());
+        let (source, map) = (Arc::clone(&document.source), document.edits.map());
+        let id = self
+            .copier
+            .copy(source, Arc::clone(map), span, known, self.outbox.clone());
         self.copying(id, Some(span), pages.end() - pages.start() + 1);
     }
 
@@ -404,6 +416,11 @@ impl App {
 
     /// Shows a short message, for good if no time is given.
     fn show_notice(&mut self, text: &str, time: Option<Duration>) {
+        // The check of all frames does not know what is below it.
+        #[cfg(feature = "pixel-check")]
+        if self.check.is_some() {
+            return;
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_notice(text.into());
         self.notice.stop();

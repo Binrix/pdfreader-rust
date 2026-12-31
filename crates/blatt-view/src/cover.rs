@@ -190,6 +190,8 @@ fn fill<P>(
                     dst.height / fy,
                 );
                 let drawable = Drawable {
+                    page: key.page,
+                    revision: key.revision,
                     tile: Arc::clone(t),
                     src,
                     dst,

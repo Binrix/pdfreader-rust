@@ -20,9 +20,9 @@ const FEW_RUNS: usize = 3;
 pub fn run(files: &[PathBuf]) -> Result<()> {
     println!(
         "| File | MB | Pages | Read original | Append | Open again | Both | With first page | \
-         Reorder | KB appended | Rewrite |"
+         Reorder | KB appended | Rewrite | Delete a page |"
     );
-    println!("|---|{}", "---:|".repeat(10));
+    println!("|---|{}", "---:|".repeat(11));
     let mut rows = Vec::new();
     for path in files {
         let data: Arc<[u8]> = fs::read(path)?.into();
@@ -49,7 +49,7 @@ pub fn run(files: &[PathBuf]) -> Result<()> {
 
 /// Returns the number of pages and the columns from the fourth on, or `None` if nothing can be
 /// appended.
-fn measure(data: &Arc<[u8]>) -> Option<(usize, [f64; 8])> {
+fn measure(data: &Arc<[u8]>) -> Option<(usize, [f64; 9])> {
     let renderer = HayroRenderer::with_raster_threads_by_priority(4, 2);
     let read = median(FEW_RUNS, || Original::open(Arc::clone(data)));
     let original = Original::open(Arc::clone(data)).ok()?;
@@ -96,10 +96,19 @@ fn measure(data: &Arc<[u8]>) -> Option<(usize, [f64; 8])> {
         .append(&reversed)
         .map_or(0, |file| file.len() - data.len());
     let rewrite = median(FEW_RUNS, || original.rewrite(&marked));
+    let mut fewer = Changes::none(pages);
+    let is_only = pages < 2;
+    if !is_only {
+        fewer.pages.remove(pages / 2);
+    }
+    let delete = median(FEW_RUNS, || original.rewrite(&fewer));
+    let delete = if is_only { f64::NAN } else { delete };
     let appended = appended as f64 / 1e3;
     Some((
         pages,
-        [read, append, open, both, drawn, reorder, appended, rewrite],
+        [
+            read, append, open, both, drawn, reorder, appended, rewrite, delete,
+        ],
     ))
 }
 

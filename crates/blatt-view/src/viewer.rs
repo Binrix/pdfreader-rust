@@ -121,6 +121,17 @@ pub struct Revision {
     pub quarter_turns: u8,
 }
 
+/// What has become of the pages since they were shown last.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Revisions {
+    /// If pages have come, gone or moved, where each of those that are there now was before.
+    /// `None` for one that was not there.
+    pub origins: Option<Vec<Option<u32>>>,
+    /// The pages that look different, by the places they have now. Those that were not there
+    /// before belong to them, because nobody else tells their size.
+    pub pages: Vec<Revision>,
+}
+
 /// Render work after a change of the view.
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
@@ -136,6 +147,9 @@ pub struct Plan {
 /// A GPU tile to draw.
 #[derive(Debug, Clone)]
 pub struct Drawable<P> {
+    pub page: u32,
+    /// Revision of the page that the pixels show, as in [`RenderKey`].
+    pub revision: u32,
     pub tile: Arc<GpuTile<P>>,
     /// Source area in the tile's pixels.
     pub src: Rect,
@@ -182,8 +196,11 @@ impl<P> Default for Frame<P> {
 pub struct Viewer<P> {
     config: Config,
     sizes: Vec<Size>,
-    /// How often each page has changed, for those that have.
+    /// Which revision has changed each page last, for those that have been.
     revisions: HashMap<u32, u32>,
+    /// Counts the revisions. Two pages that have been in the same place never share a number, so
+    /// a tile that arrives late cannot get onto the wrong one.
+    last_revision: u32,
     /// Whether there can be tiles of older revisions in the cache.
     has_old_revisions: bool,
     arrangement: Arrangement,
@@ -229,6 +246,7 @@ impl<P> Viewer<P> {
             config,
             sizes,
             revisions: HashMap::new(),
+            last_revision: 0,
             has_old_revisions: false,
             arrangement: Arrangement::default(),
             zoom: 1.0,
@@ -320,7 +338,7 @@ impl<P> Viewer<P> {
         Some(key.at_revision(self.revision(page)))
     }
 
-    /// Returns how often a page has changed.
+    /// Returns the revision that has changed a page last, or 0 if none has.
     fn revision(&self, page: u32) -> u32 {
         self.revisions.get(&page).copied().unwrap_or_default()
     }
@@ -500,6 +518,8 @@ impl<P> Viewer<P> {
                         );
                         if dst.intersects(&vp) {
                             sharp.push(Drawable {
+                                page: want.key.page,
+                                revision: want.key.revision,
                                 tile: Arc::clone(t),
                                 src: Rect::new(0.0, 0.0, w, h),
                                 dst,
@@ -521,7 +541,7 @@ impl<P> Viewer<P> {
         let mut fallback = cover.drawables;
         // Worst first, so better stand-ins end up on top where they overlap.
         fallback.sort_by(|(a, da), (b, db)| {
-            let age = da.tile.revision.cmp(&db.tile.revision);
+            let age = da.revision.cmp(&db.revision);
             cover::compare(*b, *a)
                 .then(age)
                 .then(da.tile.id.cmp(&db.tile.id))
@@ -537,9 +557,13 @@ impl<P> Viewer<P> {
     /// Returns `true` for keys whose results are kept: tiles of the current
     /// zoom level and coarse images of the current device scale, of pages as they are now.
     fn is_current(&self, key: &RenderKey) -> bool {
-        key.revision == self.revision(key.page)
-            && key.is_level(self.scale(), self.config.render_edge)
+        self.is_latest(key) && key.is_level(self.scale(), self.config.render_edge)
             || self.coarse_key(key.page) == Some(*key)
+    }
+
+    /// Returns whether a key belongs to a page that exists, as it is now.
+    fn is_latest(&self, key: &RenderKey) -> bool {
+        (key.page as usize) < self.sizes.len() && key.revision == self.revision(key.page)
     }
 
     /// Drops the tiles that show how pages used to look, except for those that fill a gap.
@@ -776,26 +800,31 @@ impl<P> Viewer<P> {
 }
 
 impl<P: PixelBuffer> Viewer<P> {
-    /// Takes in that pages look different from now on, sets the zoom, and goes where `place`
-    /// says, all at once.
+    /// Takes in that pages look different from now on, or are in other places, sets the zoom, and
+    /// goes where `place` says, all at once.
     ///
     /// `place` gets the new layout and the old viewport, and returns it at the right place. The
     /// zoom is clamped as in [`set_view`](Self::set_view).
     ///
-    /// All other pages keep their tiles. What is in view of the revised ones is turned along and
-    /// stands in until the new tiles are there, so nothing flickers. Results of jobs from before
-    /// are dropped, and the plan asks for the new tiles at once: whoever cannot render them yet
-    /// has to hold them back, and gets them again from [`plan`](Self::plan).
+    /// All other pages keep their tiles, and take them along to their new place. What is in view
+    /// of the revised ones is turned along and stands in until the new tiles are there, so nothing
+    /// flickers. Results of jobs from before are dropped, also those for pages that have moved,
+    /// and the plan asks for the new tiles at once: whoever cannot render them yet has to hold
+    /// them back, and gets them again from [`plan`](Self::plan).
     pub fn revise(
         &mut self,
-        revised: &[Revision],
+        revised: &Revisions,
         zoom: f32,
         place: impl FnOnce(&Layout, Rect) -> Rect,
     ) -> Plan {
-        for &Revision { page, size, .. } in revised {
+        self.last_revision += 1;
+        if let Some(origins) = &revised.origins {
+            self.renumber(origins, &revised.pages);
+        }
+        for &Revision { page, size, .. } in &revised.pages {
             if let Some(old) = self.sizes.get_mut(page as usize) {
                 *old = size;
-                *self.revisions.entry(page).or_default() += 1;
+                self.revisions.insert(page, self.last_revision);
             }
         }
         self.zoom = clamp_or(zoom, MIN_ZOOM, MAX_ZOOM, self.zoom);
@@ -803,11 +832,58 @@ impl<P: PixelBuffer> Viewer<P> {
         if !self.viewport.is_empty() {
             self.viewport = place(&self.layout, self.viewport);
         }
-        for revision in revised {
+        for revision in &revised.pages {
             self.turn_tiles(revision);
         }
         self.has_old_revisions = true;
         self.replan()
+    }
+
+    /// Takes sizes, revisions and tiles of the pages from their `origins` to where they are now.
+    /// The tiles of the `revised` ones are out of date there.
+    fn renumber(&mut self, origins: &[Option<u32>], revised: &[Revision]) {
+        let nowhere = Size {
+            width: 1.0,
+            height: 1.0,
+        };
+        let size = |from: &Option<u32>| self.sizes.get((*from)? as usize).copied();
+        let sizes = origins.iter().map(|from| size(from).unwrap_or(nowhere));
+        let sizes: Vec<Size> = sizes.collect();
+        let places: HashMap<u32, u32> = (0..)
+            .zip(origins)
+            .filter_map(|(page, from)| Some(((*from)?, page)))
+            .collect();
+        let revised: HashSet<u32> = revised.iter().map(|revision| revision.page).collect();
+        let (old, last) = (std::mem::take(&mut self.revisions), self.last_revision);
+        let old_revision = |page: u32| old.get(&page).copied().unwrap_or_default();
+        self.cache.rename(|mut key| {
+            let page = *places.get(&key.page)?;
+            let is_sharp = key.revision == old_revision(key.page) && !revised.contains(&page);
+            if page != key.page && is_sharp {
+                key.revision = last;
+            }
+            key.page = page;
+            Some(key)
+        });
+        self.revisions = (0..)
+            .zip(origins)
+            .map(|(page, from)| match from {
+                Some(from) if *from == page => (page, old_revision(page)),
+                _ => (page, last),
+            })
+            .filter(|(_, revision)| *revision != 0)
+            .collect();
+        self.sizes = sizes;
+        // Without a viewport, the plan would name them again.
+        let mut issued = std::mem::take(&mut self.issued);
+        issued.retain(|key, job| {
+            let is_current = self.is_latest(key);
+            if !is_current {
+                job.cancel.cancel();
+            }
+            is_current
+        });
+        self.issued = issued;
     }
 
     /// Turns the tiles of a page that are needed to fill what is in view of it now, and drops

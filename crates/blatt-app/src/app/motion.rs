@@ -6,6 +6,7 @@ use blatt_doc::Rotation;
 use blatt_view::{Arrangement, Point, Rect};
 use slint::TimerMode;
 
+use super::pages::Way;
 use super::{App, view, with_app};
 use crate::keys::Command;
 use crate::page_turns::Wheel;
@@ -59,6 +60,11 @@ impl App {
             Command::Redo => self.redo(),
             Command::RotateRight => self.rotate(Rotation::R90),
             Command::RotateLeft => self.rotate(Rotation::R270),
+            Command::DeletePages => self.delete_pages(),
+            Command::MovePagesUp => self.move_pages(Way::Up),
+            Command::MovePagesDown => self.move_pages(Way::Down),
+            Command::MovePagesFirst => self.move_pages(Way::First),
+            Command::MovePagesLast => self.move_pages(Way::Last),
             #[cfg(windows)]
             Command::Print => self.print(false),
             #[cfg(windows)]
@@ -256,7 +262,10 @@ impl App {
 
     /// Returns whether something moves by itself from frame to frame.
     pub(super) fn is_moving(&self) -> bool {
-        self.scroller.is_active() || self.sidebar.is_active() || self.scrolls_at_edge()
+        self.scroller.is_active()
+            || self.sidebar.is_active()
+            || self.scrolls_at_edge()
+            || self.drags_past_edge()
     }
 
     pub(super) fn animate(&mut self) {
@@ -278,18 +287,22 @@ impl App {
     }
 
     pub(super) fn step(&mut self) {
-        let Some(document) = &self.document else {
+        if self.document.is_none() {
             return;
-        };
+        }
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_step);
         self.last_step = now;
         self.sidebar.advance(elapsed);
+        self.drag_on(elapsed);
         let past_end = self.edge_speed().1;
         let drags_on = self.is_paged() && past_end != 0.0 && self.is_at_end(f64::from(past_end));
         if self.page_turns.drag(drags_on.then_some(elapsed)) {
             return self.turn(past_end < 0.0);
         }
+        let Some(document) = &self.document else {
+            return;
+        };
         let mut viewport = self.scroller.advance(document.viewer.viewport(), elapsed);
         if let Some((dx, dy)) = self.edge_step(elapsed)
             && let Some(document) = &self.document

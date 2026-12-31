@@ -71,7 +71,7 @@ Text, Treffer, Links und Gliederung kommen weiter aus der Datei, wie sie geöffn
 
 Bis zum letzten Schritt ist das Original unberührt. Geht vorher etwas schief, räumt Blatt die zweite Datei weg. Nur wenn das Programm selbst mitten im Schreiben beendet wird, bleibt sie liegen und lässt sich löschen.
 
-- **Angehängt oder neu geschrieben:** Angehängt wird immer an die Datei, wie sie geöffnet wurde. Zehnmal speichern macht sie also nicht zehnmal größer. Neu geschrieben wird nur bei beschädigten Dateien, später auch nach dem Löschen.
+- **Angehängt oder neu geschrieben:** Angehängt wird immer an die Datei, wie sie geöffnet wurde. Zehnmal speichern macht sie also nicht zehnmal größer. Neu geschrieben wird bei beschädigten Dateien und nach dem [Löschen](seiten-loeschen.md#speichern).
 - **Was erhalten bleibt:** Zugriffsrechte, das Erstelldatum, Attribute wie „versteckt“ und der Vermerk, dass die Datei aus dem Internet stammt. Zeigt der Pfad auf eine Verknüpfung des Dateisystems, wird deren Ziel ersetzt.
 - **Fremde Änderungen** erkennt Blatt an Größe und Änderungszeit, beim Beginn und noch einmal direkt vor dem Austausch.
 - **Kurz belegt:** Virenscanner und Programme für die Cloud öffnen neue Dateien sofort. Dann versucht Blatt den Austausch bis zu eine Sekunde lang erneut.
@@ -101,7 +101,7 @@ Beim Öffnen einer Datei kommt nur hinzu, dass Blatt sich Größe und Änderungs
 | `app/edit`, `app/save` | Modus, Drehen, Rückgängig; Fragen und was danach weitergeht | ja |
 | `ui/edit-bar.slint`, `QuestionDialog` | die zweite Leiste, die Fragen | – |
 
-**Für die nächsten Schritte:** Eine neue Änderung braucht ein `Command` in `blatt-doc`, ihre Übersetzung in `edits::changes` und einen Aufruf von `App::edit`. Austausch, Rückgängig, Speichern und Fragen kommen dann von selbst. Ändert sich nur der Inhalt einer Seite, übergibt man `Viewer::revise` null Vierteldrehungen, und das alte Bild bleibt stehen, bis das neue da ist. Für Schritt 23 fehlt noch die Zuordnung der Seiten: `turns` geht davon aus, dass Seite 5 im Fenster auch Seite 5 der Datei ist.
+**Für die nächsten Schritte:** Eine neue Änderung braucht ein `Command` in `blatt-doc`, ihre Übersetzung in `edits::changes` und einen Aufruf von `App::edit`. Austausch, Rückgängig, Speichern und Fragen kommen dann von selbst. Ändert sich nur der Inhalt einer Seite, übergibt man `Viewer::revise` null Vierteldrehungen, und das alte Bild bleibt stehen, bis das neue da ist. Welche Seite im Fenster welche der Datei ist, sagt seit Schritt 23 `page_map`, siehe [seiten-loeschen.md](seiten-loeschen.md#seitenzuordnung).
 
 **`unsafe`** steht jetzt auch in `blatt-save`, für zwei Aufrufe, die Zugriffsrechte unter Windows kopieren. Ohne sie bekäme die neue Datei die Rechte des Ordners, und eine private Datei könnte für andere lesbar werden. Ein neues fremdes Paket gibt es nicht.
 
@@ -227,5 +227,4 @@ powershell -ExecutionPolicy Bypass -File tools\check-saved-with-windows.ps1 -Sav
 - **Harte Links** werden beim Speichern getrennt, und weitere benannte Datenströme (NTFS) sowie erweiterte Attribute unter Linux und macOS gehen verloren.
 - **Das Änderungsdatum in der PDF** bleibt das alte, siehe [pdf-schreiben.md](pdf-schreiben.md#bekannte-lücken).
 - **Viermal gedreht** gilt als geändert, obwohl die Seite wieder steht wie vorher.
-- **Mehrere Seiten mit der Tastatur auswählen** geht nicht, nur alle über das Menü.
 - **Während ein Dokument auf eine sehr langsame Platte schreibt,** sieht man das nur bei eingeschaltetem Bearbeiten („Saving…“).

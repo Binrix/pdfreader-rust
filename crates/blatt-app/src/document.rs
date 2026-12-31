@@ -39,7 +39,7 @@ use crate::versions::{Latest, Version};
 use crate::zoom::{RowSize, View, ZoomMode};
 
 /// Size used for pages whose own size cannot be read: A4.
-const FALLBACK_PAGE: Size = Size {
+pub const FALLBACK_PAGE: Size = Size {
     width: 595.0,
     height: 842.0,
 };
@@ -120,7 +120,7 @@ pub enum Message {
         generation: u64,
         navigation: Box<Navigation>,
     },
-    /// One page has been searched by the search of this number.
+    /// This page of the opened file has been searched by the search of this number.
     Searched {
         generation: u64,
         search: u64,
@@ -132,14 +132,15 @@ pub enum Message {
         generation: u64,
         search: u64,
     },
-    /// The text of a page for the list of matches; empty if it cannot be read.
+    /// The text of a page of the opened file for the list of matches; empty if it cannot be read.
     MatchedText {
         generation: u64,
         search: u64,
         page: u32,
         text: MatchedText,
     },
-    /// The text of a page for selecting and its links; empty if they cannot be read.
+    /// The text of a page of the opened file for selecting and its links; empty if they cannot be
+    /// read.
     PageText {
         generation: u64,
         page: u32,
@@ -209,9 +210,13 @@ pub struct Opened {
     pub page_reader: PageReader,
     /// What the page reader has read so far, for selecting and for following links.
     pub page_texts: PageCache,
+    /// The sizes of the pages as the opened file has them.
+    pub file_sizes: Vec<Size>,
     /// `None` until it has been read.
     pub outline: Option<Outline>,
+    /// Those of the pages in the window, and those that the opened file has.
     pub labels: Labels,
+    pub file_labels: Labels,
 }
 
 impl Opened {
@@ -236,6 +241,24 @@ impl Opened {
     fn drawable(&self, mut jobs: Vec<Job>) -> Vec<Job> {
         jobs.retain(|job| !self.edits.is_awaited(job.request.page));
         jobs
+    }
+
+    /// Brings outline and labels in line with the pages in the window.
+    pub fn arrange_navigation(&mut self) {
+        self.labels = self.file_labels.arranged(self.edits.map());
+        let Some(mut outline) = self.outline.take() else {
+            return;
+        };
+        outline.arrange(|place| {
+            let page = self.edits.map().shown(place.page)?;
+            // Without a point, the top of the page is meant, whichever side of it that is.
+            let y = place.at.map_or(0.0, |(x, y)| {
+                let turn = self.turn(page);
+                turn.shown(blatt_text::Point { x, y }).y
+            });
+            Some((page, y))
+        });
+        self.outline = Some(outline);
     }
 
     /// Returns how far a page has been turned since the document was opened.
@@ -540,6 +563,7 @@ fn start(
     let row = RowSize::of(arrangement, &sizes, spot.map_or(0, |spot| spot.page));
     let thumbs = Thumbs::new(sizes.clone());
     let edits = Edits::new(sizes.len() as u32, stamp);
+    let file_sizes = sizes.clone();
     let mut viewer = Viewer::new(sizes, Config::default());
     let zoom = row.map_or(viewer.zoom(), |row| zoom.zoom(row, view));
     let size = (view.width, view.height);
@@ -572,8 +596,10 @@ fn start(
         page_reader: PageReader::new(Arc::clone(&source), generation, outbox.clone()),
         page_texts: PageCache::new(page_texts::LIMIT),
         source,
+        file_sizes,
         outline: None,
         labels: Labels::default(),
+        file_labels: Labels::default(),
     }));
     // Sent before any tile, so the UI knows the document when the first one arrives.
     if !outbox.send(opened) {

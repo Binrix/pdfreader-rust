@@ -10,4 +10,4 @@ mod pages;
 
 pub use changelog::{ChangeLog, Entry, Recording};
 pub use history::{Change, Command, History, Moment};
-pub use pages::{DeletePage, MovePage, PageRef, Pages, RotatePages, Rotation};
+pub use pages::{DeletePages, MovePages, PageRef, Pages, RotatePages, Rotation};

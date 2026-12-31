@@ -32,7 +32,60 @@ fn files() -> Vec<Arc<[u8]>> {
     let original = Original::open(Arc::clone(&packed)).unwrap();
     let on_packed = original.append(&changes(4)).unwrap();
     let image = pdf::a4_with_image("", pdf::FULL_PAGE, (8, 8), "/I Do");
-    vec![table, packed, on_table, on_packed, image]
+    vec![table, packed, on_table, on_packed, image, full()]
+}
+
+/// A small file that tells about its pages in all the places where that is possible.
+fn full() -> Arc<[u8]> {
+    let mut b = pdf::PdfBuilder::default();
+    let tree = b.reserve();
+    let [first, second] = [(); 2].map(|()| b.reserve());
+    let form = b.add_stream_with("/Subtype /Form /BBox [0 0 9 9]", "/P /W BDC EMC");
+    let resources = b.add(format!(
+        "<< /XObject << /X {form} 0 R /Y {form} 0 R >> /Properties << /W << /ActualText (w) >> >> >>"
+    ));
+    let content = b.add_stream("/X Do");
+    let [root, element] = [(); 2].map(|()| b.reserve());
+    let [outline, one, two] = [(); 3].map(|()| b.reserve());
+    let field = b.reserve();
+    for (page, other) in [(first, second), (second, first)] {
+        let link = format!("<< /Subtype /Link /Rect [0 0 9 9] /Dest [{other} 0 R /Fit] >>");
+        let widget = b.add(format!(
+            "<< /Subtype /Widget /Rect [0 0 9 9] /P {page} 0 R /Parent {field} 0 R >>"
+        ));
+        b.set(
+            page,
+            format!(
+                "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 99 99] /StructParents 0 \
+                 /Contents {content} 0 R /Resources {resources} 0 R /Annots [{link} {widget} 0 R] >>"
+            ),
+        );
+    }
+    let widgets = format!("{} 0 R {} 0 R", field + 1, field + 2);
+    b.set(
+        field,
+        format!("<< /T (f) /FT /Tx /V (v) /Kids [{widgets}] >>"),
+    );
+    b.set(
+        outline,
+        format!("<< /First {one} 0 R /Last {one} 0 R /Count 2 >>"),
+    );
+    b.set(one, format!(
+        "<< /Title (1) /Parent {outline} 0 R /Dest [{first} 0 R /Fit] /First {two} 0 R /Last {two} 0 R /Count 1 >>"
+    ));
+    b.set(two, format!("<< /Title (2) /Parent {one} 0 R /Dest (n) >>"));
+    b.set(root, format!(
+        "<< /K {element} 0 R /ParentTree << /Nums [0 [{element} 0 R]] >> /IDTree << /Names [(i) {element} 0 R] >> >>"
+    ));
+    b.set(element, format!(
+        "<< /S /P /Alt (a) /P {root} 0 R /Pg {first} 0 R /K [0 << /MCID 1 /Pg {second} 0 R >>] >>"
+    ));
+    let extra = format!(
+        "/Outlines {outline} 0 R /StructTreeRoot {root} 0 R /AcroForm << /Fields [{field} 0 R] >> \
+         /Names << /Dests << /Names [(n) [{second} 0 R /Fit]] >> >> \
+         /PageLabels << /Nums [0 << /S /r >>] >>"
+    );
+    b.finish(tree, &[first, second], &extra)
 }
 
 /// Changes that need everything there is: a new tree, a turn and new objects.
@@ -73,6 +126,14 @@ fn write(data: Vec<u8>) -> usize {
         again
             .append(&changes)
             .expect("its cross-references are, too");
+    }
+    let mut fewer = changes;
+    fewer.pages.pop();
+    if !fewer.pages.is_empty()
+        && let Ok(file) = original.rewrite(&fewer)
+    {
+        let again = Original::open(file).expect("it is whole again");
+        assert_eq!(again.page_count(), fewer.pages.len());
     }
     usize::from(is_good) + usize::from(rewritten.is_ok())
 }

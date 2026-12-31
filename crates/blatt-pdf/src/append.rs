@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Arc;
 
+use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{
     DECODE_PARMS, FILTER, ID, INDEX, LENGTH, PREV, SIZE, TYPE, W, XREF_STM,
 };
 
 use crate::annotation::Objects;
 use crate::pages::{self, Heritage, Position};
+use crate::traces::{Entries, Traces};
+use crate::value::Value;
 use crate::write::{self, Reference, Unchanged};
 use crate::xref::{self, Form, HIGHEST_NUMBER, Newest, Place};
 use crate::{Changes, EditError, Original, id};
@@ -74,11 +77,29 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         }
         let position = position.as_ref();
         tail.add(id, |out| {
-            pages::write(out, page, change, &annotations, position, &mut Unchanged);
+            let entries = &Entries::new();
+            pages::write(
+                out,
+                page,
+                change,
+                &annotations,
+                position,
+                entries,
+                &mut Unchanged,
+            );
         })?;
     }
     if let Some((tree, _)) = tree {
         tail.add(tree, |out| pages::write_tree(out, &kids))?;
+    }
+    // Labels count the pages in their old order.
+    let entries = Traces::find_labels(pdf, changes).catalog;
+    if !entries.is_empty() {
+        let id = pdf.xref().root_id();
+        let catalog = pdf.xref().get::<Dict<'_>>(id);
+        let (catalog, id) = catalog.zip(Reference::to(id)).ok_or(EditError::Damaged)?;
+        let catalog = Value::with(&catalog, entries);
+        tail.add(id, |out| catalog.write(out, &mut Unchanged))?;
     }
     if tail.places.is_empty() {
         return Ok(Arc::clone(data));

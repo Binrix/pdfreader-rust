@@ -5,10 +5,12 @@
 //! every page passed on the way is known.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use blatt_text::Rect;
 
 use crate::counts::Counts;
+use crate::page_map::{Moves, PageMap};
 use crate::turns::Turn;
 
 /// The matches on one page, stored compactly: a letter can occur a million times.
@@ -71,7 +73,7 @@ pub struct PageResult {
     pub is_garbled: bool,
 }
 
-/// One match: its page and its place among the matches there.
+/// One match: its page in the window and its place among the matches there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub page: u32,
@@ -87,14 +89,36 @@ pub struct Anchor {
     pub turn: Turn,
 }
 
+impl Anchor {
+    /// The start of a page.
+    pub fn at_start(page: u32) -> Self {
+        Self {
+            page,
+            ..Self::default()
+        }
+    }
+
+    /// Returns where this place is after an edit has moved the pages: if its own is gone, at the
+    /// start of the next one.
+    pub fn rearranged(self, moves: &Moves) -> Self {
+        match moves.to(self.page) {
+            Some(page) => Self { page, ..self },
+            None => Self::at_start(moves.nearest(self.page)),
+        }
+    }
+}
+
 /// One search through a document.
 #[derive(Debug)]
 pub struct Search {
     /// Tells the results of this search from those of earlier ones.
     pub id: u64,
     anchor: Anchor,
-    /// `None` for pages not searched yet.
-    pages: Vec<Option<PageMatches>>,
+    /// For all pages of the file, also those that have been deleted and can come back. `None`
+    /// for pages not searched yet.
+    results: Vec<Option<PageResult>>,
+    map: Arc<PageMap>,
+    /// How many pages of the window have been searched. What follows is about them as well.
     searched: usize,
     counts: Counts,
     has_text: bool,
@@ -115,14 +139,16 @@ enum Seek {
 }
 
 impl Search {
-    /// Creates a search whose first match is the first one at or below `anchor`.
-    pub fn new(id: u64, page_count: usize, anchor: Anchor) -> Self {
+    /// Creates a search through the pages of `map`, whose first match is the first one at or
+    /// below `anchor`.
+    pub fn new(id: u64, map: Arc<PageMap>, anchor: Anchor) -> Self {
         Self {
             id,
             anchor,
-            pages: vec![None; page_count],
+            results: vec![None; map.file_len()],
             searched: 0,
-            counts: Counts::new(page_count),
+            counts: Counts::new(map.len()),
+            map,
             has_text: false,
             is_garbled: false,
             unreadable: false,
@@ -132,14 +158,48 @@ impl Search {
         }
     }
 
-    /// Takes in the result for one page.
-    pub fn add(&mut self, page: u32, result: PageResult) {
-        if let Some(slot @ None) = self.pages.get_mut(page as usize) {
+    /// Takes in the result for this page of the file.
+    pub fn add(&mut self, source: u32, result: PageResult) {
+        if let Some(slot @ None) = self.results.get_mut(source as usize) {
+            *slot = Some(result);
+            if let Some(page) = self.map.shown(source) {
+                self.count(page);
+            }
+        }
+    }
+
+    /// Adds the result for a page of the window to what is known about all of them.
+    fn count(&mut self, page: u32) {
+        let result = self.map.in_file(page).map(|page| page as usize);
+        if let Some(result) = result.and_then(|page| self.results[page].as_ref()) {
             self.searched += 1;
             self.counts.add(page as usize, result.matches.len());
             self.has_text |= result.has_text;
             self.is_garbled |= result.is_garbled;
-            *slot = Some(result.matches);
+        }
+    }
+
+    /// Goes along with the pages to where an edit has moved them.
+    ///
+    /// Matches on deleted pages are left out until these come back. If the current one is among
+    /// them, the next one after it takes its place.
+    pub fn rearrange(&mut self, map: Arc<PageMap>, moves: &Moves) {
+        self.map = map;
+        self.searched = 0;
+        self.counts = Counts::new(self.map.len());
+        (self.has_text, self.is_garbled) = (false, false);
+        for page in 0..self.map.len() as u32 {
+            self.count(page);
+        }
+        self.anchor = self.anchor.rearranged(moves);
+        if let Some(hit) = self.current {
+            self.current = moves.to(hit.page).map(|page| Hit { page, ..hit });
+            if self.current.is_none() {
+                self.anchor = Anchor::at_start(moves.nearest(hit.page));
+                self.steps = 0;
+                // The user has not asked to go there.
+                self.settle();
+            }
         }
     }
 
@@ -241,12 +301,14 @@ impl Search {
 
     /// Returns the matches on a page, or `None` if it has not been searched yet.
     pub fn matches(&self, page: u32) -> Option<&PageMatches> {
-        self.pages.get(page as usize)?.as_ref()
+        let source = self.map.in_file(page)?;
+        let result = self.results.get(source as usize)?.as_ref()?;
+        Some(&result.matches)
     }
 
     /// Returns whether every page has been searched.
     pub fn is_finished(&self) -> bool {
-        self.searched == self.pages.len()
+        self.searched == self.map.len()
     }
 
     /// Describes the result so far for the user.
@@ -282,7 +344,7 @@ impl Search {
     }
 
     fn first(&self) -> Seek {
-        let Some(Some(matches)) = self.pages.get(self.anchor.page as usize) else {
+        let Some(matches) = self.matches(self.anchor.page) else {
             return if self.is_finished() {
                 Seek::Nothing
             } else {
@@ -299,11 +361,10 @@ impl Search {
 
     /// Looks for the first match from `index` on, wrapping around at the end.
     fn after(&self, page: u32, index: usize) -> Seek {
-        let at = page as usize;
-        if self.pages[at].as_ref().is_some_and(|m| index < m.len()) {
+        if self.matches(page).is_some_and(|m| index < m.len()) {
             return Seek::Found(Hit { page, index });
         }
-        let others = (at + 1..self.pages.len()).chain(0..=at);
+        let others = (page + 1..self.map.len() as u32).chain(0..=page);
         self.search(others, |_| 0)
     }
 
@@ -312,20 +373,18 @@ impl Search {
         if let Some(index) = hit.index.checked_sub(1) {
             return Seek::Found(Hit { index, ..hit });
         }
-        let at = hit.page as usize;
-        let others = (0..at).rev().chain((at..self.pages.len()).rev());
+        let pages = hit.page..self.map.len() as u32;
+        let others = (0..hit.page).rev().chain(pages.rev());
         self.search(others, |count| count - 1)
     }
 
-    fn search(&self, pages: impl Iterator<Item = usize>, pick: impl Fn(usize) -> usize) -> Seek {
+    fn search(&self, pages: impl Iterator<Item = u32>, pick: impl Fn(usize) -> usize) -> Seek {
         for page in pages {
-            match &self.pages[page] {
+            match self.matches(page) {
                 None => return Seek::Unknown,
                 Some(m) if m.len() > 0 => {
-                    return Seek::Found(Hit {
-                        page: page as u32,
-                        index: pick(m.len()),
-                    });
+                    let index = pick(m.len());
+                    return Seek::Found(Hit { page, index });
                 }
                 Some(_) => {}
             }
@@ -350,6 +409,7 @@ fn counted(number: usize, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_map::tests::{after, back, delete, move_to, unchanged};
 
     /// A place on a page that nobody has turned.
     fn anchor(page: u32, y: f32) -> Anchor {
@@ -382,8 +442,8 @@ mod tests {
         Some(Hit { page, index })
     }
 
-    fn search(pages: usize, page: u32, y: f32) -> Search {
-        Search::new(1, pages, anchor(page, y))
+    fn search(pages: u32, page: u32, y: f32) -> Search {
+        Search::new(1, Arc::new(unchanged(pages)), anchor(page, y))
     }
 
     #[test]
@@ -570,6 +630,81 @@ mod tests {
             s.add(0, page(ys));
             assert_eq!(s.summary(), summary);
         }
+    }
+
+    /// A search in five pages, with as many matches on each as its number.
+    fn found() -> Search {
+        let mut s = search(5, 0, 0.0);
+        for number in 0..5u16 {
+            let ys: Vec<f32> = (0..number).map(f32::from).collect();
+            s.add(number.into(), page(&ys));
+        }
+        assert!(s.settle());
+        s
+    }
+
+    #[test]
+    fn matches_go_along_with_their_pages() {
+        let mut s = found();
+        s.select(Hit { page: 3, index: 1 });
+        assert_eq!(s.status(), "5 of 10");
+        let (map, moves) = after(5, vec![move_to(&[3], 0)]);
+        s.rearrange(Arc::new(map), &moves);
+        assert_eq!((s.current(), s.status().as_str()), (at(0, 1), "2 of 10"));
+        let counts: Vec<usize> = (0..5).map(|page| s.matches(page).unwrap().len()).collect();
+        assert_eq!(counts, [3, 0, 1, 2, 4]);
+        // The order in which they follow each other is another one, too.
+        s.step(2);
+        assert!(s.settle());
+        assert_eq!(s.current(), at(2, 0));
+        s.step(-1);
+        s.settle();
+        assert_eq!(s.current(), at(0, 2));
+        assert_eq!(s.hit_at(4), at(3, 0));
+    }
+
+    #[test]
+    fn matches_on_deleted_pages_wait_for_them_to_come_back() {
+        let mut s = found();
+        s.select(Hit { page: 3, index: 1 });
+        let (map, moves) = after(5, vec![delete(&[2, 3])]);
+        s.rearrange(Arc::new(map), &moves);
+        // The next one after it is the current one now, and nobody has to go there.
+        assert_eq!((s.current(), s.status().as_str()), (at(2, 0), "2 of 5"));
+        assert!(!s.settle());
+        assert_eq!(s.summary(), "5 matches on 2 pages");
+        s.rearrange(Arc::new(unchanged(5)), &back(&moves));
+        assert_eq!((s.current(), s.status().as_str()), (at(4, 0), "7 of 10"));
+    }
+
+    #[test]
+    fn a_search_goes_on_while_pages_are_deleted() {
+        let mut s = search(4, 1, 5.0);
+        s.add(1, page(&[]));
+        s.add(3, page(&[1.0]));
+        let (map, moves) = after(4, vec![delete(&[1, 2])]);
+        s.rearrange(Arc::new(map), &moves);
+        // It began on a page that is gone. Nobody has to wait for the other one.
+        assert!(s.settle() && !s.is_finished());
+        assert_eq!(s.current(), at(1, 0));
+        s.add(2, page(&[1.0, 2.0]));
+        assert_eq!((s.total(), s.is_finished()), (1, false));
+        s.add(0, page(&[]));
+        assert!(s.is_finished());
+        s.rearrange(Arc::new(unchanged(4)), &back(&moves));
+        assert!(s.is_finished());
+        assert_eq!((s.total(), s.current()), (3, at(3, 0)));
+    }
+
+    #[test]
+    fn pages_that_are_left_decide_whether_there_is_text() {
+        let mut s = search(2, 0, 0.0);
+        s.add(0, page(&[]));
+        s.add(1, PageResult::default());
+        assert_eq!(s.status(), "No matches");
+        let (map, moves) = after(2, vec![delete(&[0])]);
+        s.rearrange(Arc::new(map), &moves);
+        assert_eq!(s.status(), "This document has no searchable text");
     }
 
     #[test]

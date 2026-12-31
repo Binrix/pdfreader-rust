@@ -6,10 +6,10 @@ use blatt_view::{PagePoint, Point, Rect};
 
 use super::App;
 use crate::address::{self, Address};
-use crate::links::{Goal, PageLinks};
+use crate::links::{Goal, PageLinks, page_after};
 use crate::outline::Place;
 use crate::spot::Spot;
-use crate::trail::Trail;
+use crate::trail::{Stop, Trail};
 use crate::{MainWindow, PointedAt};
 
 /// How long a click waits for the links of its page. They take some milliseconds; after
@@ -55,6 +55,8 @@ impl Links {
     pub(super) fn forget_positions(&mut self) {
         self.click = None;
         self.jumped = None;
+        // The next look at what is under the mouse finds it again.
+        self.hovered = None;
     }
 }
 
@@ -78,10 +80,18 @@ impl App {
     }
 
     fn link_on_page(&self, point: PagePoint) -> Option<LinkId> {
-        let link = self.links_of(point.page)?.at(blatt_text::Point {
+        let map = self.document.as_ref()?.edits.map();
+        // One to a page that has been deleted is none.
+        let leads = |goal: &Goal| match goal {
+            Goal::Place(place) => map.shown(place.page).is_some(),
+            Goal::Step(step) => page_after(*step, point.page, map.len()).is_some(),
+            Goal::Address(_) | Goal::Blocked(_) => true,
+        };
+        let at = blatt_text::Point {
             x: point.x as f32,
             y: point.y as f32,
-        })?;
+        };
+        let link = self.links_of(point.page)?.at(at, leads)?;
         Some((point.page, link))
     }
 
@@ -190,24 +200,29 @@ impl App {
         if let Some((page, link)) = link
             && let Some(goal) = self.links_of(page).and_then(|links| links.goal(link))
         {
-            self.follow(goal.clone());
+            self.follow(goal.clone(), page);
         }
     }
 
-    fn follow(&mut self, goal: Goal) {
+    /// Does what a link on `page` asks for.
+    fn follow(&mut self, goal: Goal, page: u32) {
+        let trail = self.links.trail.clone();
+        let from = self.here();
         match goal {
-            Goal::Place(place) => {
-                let trail = self.links.trail.clone();
-                let from = self.here();
-                self.jump_to(place, None);
-                let to = self.document.as_ref().map(|d| d.viewer.viewport());
-                self.links.jumped = from.zip(to).map(|(from, to)| Jumped { from, to, trail });
+            Goal::Place(place) => self.jump_to_place(place, None),
+            Goal::Step(step) => {
+                let count = self.document.as_ref().map_or(0, |d| d.viewer.sizes().len());
+                if let Some(page) = page_after(step, page, count) {
+                    self.jump_to_page(page);
+                }
             }
             Goal::Address(address) => {
-                address::open(address, &self.opener, self.outbox.clone());
+                return address::open(address, &self.opener, self.outbox.clone());
             }
-            Goal::Blocked(blocked) => self.notify(&blocked.reason()),
+            Goal::Blocked(blocked) => return self.notify(&blocked.reason()),
         }
+        let to = self.document.as_ref().map(|d| d.viewer.viewport());
+        self.links.jumped = from.zip(to).map(|(from, to)| Jumped { from, to, trail });
     }
 
     /// Settles what the last click has begun, because the mouse button goes down again.
@@ -224,23 +239,32 @@ impl App {
         }
     }
 
-    /// Goes to a place and remembers the one it leaves; `entry` is the one of the outline that
-    /// leads there.
-    pub(super) fn jump_to(&mut self, place: Place, entry: Option<u32>) {
+    /// Goes to a place in the opened file, unless its page has been deleted; `entry` is the one of
+    /// the outline that leads there.
+    pub(super) fn jump_to_place(&mut self, place: Place, entry: Option<u32>) {
+        let map = self.document.as_ref().map(|document| document.edits.map());
+        if let Some(page) = map.and_then(|map| map.shown(place.page)) {
+            self.jump_to(page, place.at, entry);
+        }
+    }
+
+    /// Goes to a page, or to a point on it as the opened file has it, and remembers the place it
+    /// leaves.
+    fn jump_to(&mut self, page: u32, at: Option<(f32, f32)>, entry: Option<u32>) {
         let here = self.here();
-        let fitted = self.fit_row(place.page);
+        let fitted = self.fit_row(page);
         let Some(document) = &self.document else {
             return;
         };
         let (layout, viewport) = document.layout_and_viewport();
-        let turn = document.turn(place.page);
-        let at = place.at.map(|(x, y)| {
+        let turn = document.turn(page);
+        let at = at.map(|(x, y)| {
             let shown = turn.shown(blatt_text::Point { x, y });
             (shown.x, shown.y)
         });
-        let moved = self.scroller.go_to_place(layout, viewport, place.page, at);
+        let moved = self.scroller.go_to_place(layout, viewport, page, at);
         if let Some(here) = here.filter(|_| fitted || moved.is_some()) {
-            self.links.trail.leave(here);
+            self.leave_behind(here);
         }
         self.sidebar.pin(entry);
         self.search_from = None;
@@ -249,7 +273,15 @@ impl App {
 
     /// Jumps to the top of a page.
     pub fn jump_to_page(&mut self, page: u32) {
-        self.jump_to(Place { page, at: None }, None);
+        self.jump_to(page, None, None);
+    }
+
+    /// Remembers a place, to come back to it.
+    pub(super) fn leave_behind(&mut self, here: Spot) {
+        let map = self.document.as_ref().map(|document| document.edits.map());
+        if let Some(stop) = map.and_then(|map| Stop::new(here, map)) {
+            self.links.trail.leave(stop);
+        }
     }
 
     /// Goes back to where the last jump began.
@@ -262,8 +294,9 @@ impl App {
         self.travel(Trail::forward);
     }
 
-    fn travel(&mut self, step: fn(&mut Trail, Spot) -> Option<Spot>) {
-        let here = self.here();
+    fn travel(&mut self, step: fn(&mut Trail, Stop) -> Option<Spot>) {
+        let map = self.document.as_ref().map(|document| document.edits.map());
+        let here = map.and_then(|map| Stop::new(self.here()?, map));
         if let Some(to) = here.and_then(|here| step(&mut self.links.trail, here)) {
             self.go_back_to(to);
         }

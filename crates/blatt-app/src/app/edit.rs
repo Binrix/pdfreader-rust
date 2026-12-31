@@ -1,18 +1,24 @@
-//! Changing the document: turning pages, and taking that back.
+//! Changing the document: turning pages, and taking an edit back. Those that delete and move pages
+//! are in [`pages`](super::pages).
 //!
 //! The window shows every edit at once, with the pictures it already has. Meanwhile the changed
 //! file is worked out, see [`edits`](crate::edits), and the pages are drawn anew from it.
 
-use blatt_doc::{Pages, RotatePages, Rotation};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use blatt_doc::{PageRef, Pages, RotatePages, Rotation};
 use blatt_pdf::EditError;
-use blatt_view::{Layout, PagePoint, Point, Rect, Revision};
+use blatt_render::Size;
+use blatt_view::{Layout, PagePoint, Point, Rect, Revision, Revisions};
 
 use super::{App, free};
 use crate::document;
-use crate::edits::{Prepared, Refusal};
-use crate::outline::Outline;
+use crate::edits::{Edits, Prepared, Refusal};
+use crate::page_map::Moves;
 use crate::settings::Settings;
 use crate::spot::Spot;
+use crate::thumbs::Thumbs;
 use crate::turns::{Turn, turned};
 use crate::versions::Version;
 use crate::zoom::RowSize;
@@ -50,13 +56,6 @@ impl Editing {
         }
         out
     }
-}
-
-/// A page as it was shown before an edit, and as it is now.
-struct Changed {
-    revision: Revision,
-    /// How far the page has been turned with this edit.
-    turn: Turn,
 }
 
 impl App {
@@ -130,6 +129,7 @@ impl App {
             return;
         }
         self.selected_pages.clear();
+        self.drag = None;
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_editing(false);
         if let Some((is_open, tab)) = self.editing.before.take()
@@ -152,87 +152,42 @@ impl App {
         page.unwrap_or(0)
     }
 
-    /// Takes in a click on a thumbnail. While editing, Ctrl and Shift select pages.
-    pub(super) fn click_thumb(&mut self, page: u32, ctrl: bool, shift: bool) {
-        let current = self.current_page();
-        if self.is_editing() && (ctrl || shift) {
-            if shift {
-                self.selected_pages.extend(page, current);
-            } else {
-                self.selected_pages.toggle(page, current);
-            }
-            self.show_edits();
-            return self.show();
-        }
-        self.selected_pages.click(page);
-        self.show_edits();
-        self.jump_to_page(page);
-    }
-
-    /// Notes which thumbnail the context menu is about.
-    pub(super) fn point_at_thumb(&mut self, page: u32) {
-        if self.is_editing() {
-            self.selected_pages.point_at(page);
-            self.show_edits();
-            self.show();
-        }
-    }
-
-    pub fn select_all_pages(&mut self) {
-        if let Some(document) = self.document.as_ref().filter(|_| self.editing.is_on) {
-            let count = document.viewer.sizes().len() as u32;
-            self.selected_pages.select_all(count);
-            self.show_edits();
-            self.show();
-        }
-    }
-
-    /// Selects no page any more. Returns `false` if none was selected.
-    pub(super) fn deselect_pages(&mut self) -> bool {
-        let has_changed = self.selected_pages.clear();
-        if has_changed {
-            self.show_edits();
-            self.show();
-        }
-        has_changed
-    }
-
     /// Turns the selected pages clockwise, or the current one if none is selected.
     pub(super) fn rotate(&mut self, by: Rotation) {
         if !self.is_editing() {
             return;
         }
-        let pages = self.selected_pages.or_current(self.current_page());
-        let command = RotatePages::new(pages.into_iter().map(|page| page as usize), by);
+        let pages = self.chosen_pages().into_iter();
+        let command = RotatePages::new(pages.map(|page| page as usize), by);
         self.edit(|edits| edits.execute(Box::new(command)));
     }
 
     pub(super) fn undo(&mut self) {
-        let changed = self.edit(|edits| edits.undo());
-        self.go_to_change(&changed);
+        let pages = self.edit(|edits| edits.undo());
+        self.go_to_change(&pages);
     }
 
     pub(super) fn redo(&mut self) {
-        let changed = self.edit(|edits| edits.redo());
-        self.go_to_change(&changed);
+        let pages = self.edit(|edits| edits.redo());
+        self.go_to_change(&pages);
     }
 
-    /// Goes to the first of the pages that have changed, unless one of them is in view: nobody
-    /// should take something back without noticing.
-    fn go_to_change(&mut self, changed: &[u32]) {
+    /// Goes to the first of the `pages` that an edit was about, unless one of them is in view:
+    /// nobody should take something back without noticing.
+    fn go_to_change(&mut self, pages: &[u32]) {
         let is_seen = self.document.as_ref().is_some_and(|document| {
             let (layout, viewport) = document.layout_and_viewport();
             let mut in_view = layout.pages_in(viewport);
-            in_view.any(|page| changed.contains(&page.index))
+            in_view.any(|page| pages.contains(&page.index))
         });
-        if let Some(&first) = changed.first().filter(|_| !is_seen) {
+        if let Some(&first) = pages.first().filter(|_| !is_seen) {
             self.jump_to_page(first);
         }
     }
 
     /// Carries out an edit, which returns `false` if it has no effect, and shows what it does.
-    /// Returns the pages that have changed.
-    fn edit(&mut self, edit: impl FnOnce(&mut crate::edits::Edits) -> bool) -> Vec<u32> {
+    /// Returns the pages that it is about.
+    pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Edits) -> bool) -> Vec<u32> {
         let Some(document) = &mut self.document else {
             return Vec::new();
         };
@@ -245,81 +200,129 @@ impl App {
     }
 
     /// Brings everything in line with the pages, which were like `before` until now. Returns
-    /// those that have changed.
+    /// those that the edit is about.
     fn show_changes(&mut self, before: &Pages) -> Vec<u32> {
         let Some(document) = &mut self.document else {
             return Vec::new();
         };
-        let changed = changes(before, document.edits.pages(), document.viewer.sizes());
-        let is_changed = |page: u32| changed.iter().any(|c| c.revision.page == page);
-        let revised: Vec<Revision> = changed.iter().map(|c| c.revision).collect();
-        document.edits.revise(revised.iter().map(|r| r.page));
+        let after = document.edits.pages().clone();
+        let moves = Moves::between(before, &after);
+        let moves = moves.as_ref();
+        let revisions = revisions(before, &after, moves, &document.file_sizes);
+        let changed: BTreeSet<u32> = revisions
+            .pages
+            .iter()
+            .map(|revision| revision.page)
+            .chain(moves.into_iter().flat_map(Moves::changed))
+            .collect();
+        document.edits.revise(changed.iter().copied());
 
-        // What is in the middle of the view stays there, also if its page turns around it.
         let viewer = &mut document.viewer;
         let (layout, viewport) = (viewer.layout(), viewer.viewport());
-        let current = self.scroller.current_page(layout, viewport).unwrap_or(0);
+        let old = self.scroller.current_page(layout, viewport).unwrap_or(0);
         let spot = self.scroller.spot(layout, viewport);
-        let middle = layout.to_page(viewport.center()).map(|middle| {
-            let changed = changed.iter().find(|c| c.revision.page == middle.page);
-            changed.map_or(middle, |c| c.shown(middle))
-        });
-        let mut sizes = viewer.sizes().to_vec();
-        for revision in &revised {
-            sizes[revision.page as usize] = revision.size;
-        }
+        let is_there = moves.is_none_or(|moves| moves.to(old).is_some());
+        let current = moves.map_or(old, |moves| moves.nearest(old));
+        // What is in the middle of the view stays there, also if its page turns around it.
+        let held = spot
+            .filter(|spot| is_there && spot.corner.is_some())
+            .and_then(|_| Held::find(layout, viewport, old, moves))
+            .map(|held| held.revised(&revisions));
         // Fitted pages are to fit again, but nothing happens to them because of others.
-        let row = viewer.arrangement().row(current, sizes.len());
-        let zoom = RowSize::of(viewer.arrangement(), &sizes, current)
-            .filter(|_| row.into_iter().any(is_changed))
-            .map_or(viewer.zoom(), |row| self.zoom.zoom(row, self.view));
-        let plan = viewer.revise(&revised, zoom, |layout, old| {
-            place(layout, old, spot, middle).unwrap_or(old)
+        let arrangement = viewer.arrangement();
+        let row = |page: u32, pages: &Pages| -> Vec<Option<PageRef>> {
+            let row = arrangement.row(page, pages.len());
+            row.map(|page| pages.get(page as usize).copied()).collect()
+        };
+        let zoom = if row(old, before) == row(current, &after) {
+            viewer.zoom()
+        } else {
+            let sizes = sizes(&after, &document.file_sizes);
+            let row = RowSize::of(arrangement, &sizes, current);
+            row.map_or(viewer.zoom(), |row| self.zoom.zoom(row, self.view))
+        };
+        let plan = viewer.revise(&revisions, zoom, |layout, old| {
+            place(layout, old, current, held).unwrap_or(old)
         });
         document.render(plan);
+        document.arrange_navigation();
 
         let (layout, viewport) = document.layout_and_viewport();
         self.scroller.stay_on(layout, viewport, current);
         self.origin = Point::new(viewport.x, viewport.y);
         self.arranged = None;
+        self.forget_resuming();
         self.links.forget_positions();
-        self.links.trail.forget_corners(is_changed);
         self.highlights.forget_positions();
-        self.place_headings();
-
-        // The thumbnail at the top of the list stays there as well.
-        if let Some(document) = &mut self.document {
-            let thumbs = &mut document.thumbs;
-            let offset = self.sidebar.thumb_offset();
-            let first = thumbs.pages_in(offset, offset + 1.0).start;
-            let top = |thumbs: &crate::thumbs::Thumbs| thumbs.cell(first).map(|c| c.area.y);
-            let old = top(thumbs);
-            thumbs.revise(&revised);
-            if let (Some(old), Some(new)) = (old, top(thumbs)) {
-                self.sidebar.follow_thumbs(new - old);
-            }
+        if let Some(moves) = moves {
+            self.rearrange_pages(moves);
         }
+        let is_turned = |page| {
+            revisions
+                .pages
+                .iter()
+                .any(|r| r.page == page && r.quarter_turns != 0)
+        };
+        self.links.trail.forget_corners(is_turned);
+        let subjects = moves.map_or_else(
+            || {
+                revisions
+                    .pages
+                    .iter()
+                    .map(|revision| revision.page)
+                    .collect()
+            },
+            Moves::subjects,
+        );
+        self.revise_thumbs(&revisions, moves, &subjects);
+        self.show_labels();
         self.show_edits();
         self.show();
-        revised.iter().map(|revision| revision.page).collect()
+        subjects
     }
 
-    /// Brings the headings of the outline in line with how the pages are turned.
-    pub(super) fn place_headings(&mut self) {
+    /// Takes everything that the window remembers about its pages to where they are now.
+    fn rearrange_pages(&mut self, moves: &Moves) {
         let Some(document) = &mut self.document else {
             return;
         };
-        let mut outline: Option<Outline> = document.outline.take();
-        if let Some(outline) = &mut outline {
-            outline.place_headings(|place| {
-                let turn = document.turn(place.page);
-                // Without a point, the top of the page is meant, whichever that is.
-                let (x, y) = place.at?;
-                let shown = turn.shown(blatt_text::Point { x, y });
-                Some((shown.x, shown.y))
-            });
+        document.page_texts.rearrange(moves);
+        let map = document.edits.map();
+        if let Some(search) = &mut self.search {
+            search.rearrange(Arc::clone(map), moves);
         }
-        document.outline = outline;
+        self.search_from = self.search_from.map(|anchor| anchor.rearranged(moves));
+        self.links.trail.rearrange(moves, map);
+        self.sidebar.rearrange(moves, self.search.as_ref());
+        self.selected_pages.rearrange(moves);
+        self.selector.rearrange(moves);
+        self.marked.clear();
+        self.mouse = None;
+        self.drag = None;
+        // Those that are still missing are asked for by their new places.
+        self.wanted_texts.clear();
+    }
+
+    /// Brings the thumbnails in line with an edit about the pages `subjects`. The uppermost one of
+    /// the others in view stays where it is.
+    fn revise_thumbs(&mut self, revisions: &Revisions, moves: Option<&Moves>, subjects: &[u32]) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        let thumbs = &mut document.thumbs;
+        let offset = self.sidebar.thumb_offset();
+        let place = |page: u32| moves.map_or(Some(page), |moves| moves.to(page));
+        let in_view = thumbs.pages_in(offset, offset + self.sidebar.view().height);
+        let mut others = in_view.filter_map(|page| Some((page, place(page)?)));
+        let is_other = |page: &u32| moves.is_none() || !subjects.contains(page);
+        let kept = others.find(|(_, page)| is_other(page));
+        let top = |thumbs: &Thumbs, page| thumbs.cell(page).map(|cell| cell.area.y);
+        let old = kept.and_then(|(page, _)| top(thumbs, page));
+        thumbs.revise(revisions);
+        let new = kept.and_then(|(_, page)| top(thumbs, page));
+        if let (Some(old), Some(new)) = (old, new) {
+            self.sidebar.follow_thumbs(new - old);
+        }
     }
 
     /// Draws from the changed file from now on.
@@ -370,72 +373,119 @@ impl App {
     }
 }
 
-impl Changed {
-    /// Returns where a place on the page is shown after the edit.
-    fn shown(&self, place: PagePoint) -> PagePoint {
-        let p = self.turn.shown(blatt_text::Point {
-            x: place.x as f32,
-            y: place.y as f32,
+/// A point of a page that keeps its place in the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Held {
+    at: PagePoint,
+    /// Where that is, from the upper left corner of the view.
+    in_view: Point,
+}
+
+impl Held {
+    /// Chooses what is in the middle of the view, or what is closest to it on the `current` page
+    /// if the page in the middle goes. The result has the page where `moves` takes it.
+    fn find(layout: &Layout, view: Rect, current: u32, moves: Option<&Moves>) -> Option<Self> {
+        let place = |page: u32| moves.map_or(Some(page), |moves| moves.to(page));
+        let mut point = view.center();
+        let mut at = layout.to_page(point)?;
+        if place(at.page).is_none() {
+            let slot = layout.page(current)?;
+            point.y = point.y.clamp(slot.rect.y, slot.rect.bottom());
+            at = PagePoint {
+                page: current,
+                x: (point.x - slot.rect.x) / slot.scale_x,
+                y: (point.y - slot.rect.y) / slot.scale_y,
+            };
+        }
+        at.page = place(at.page)?;
+        Some(Self {
+            at,
+            in_view: Point::new(point.x - view.x, point.y - view.y),
+        })
+    }
+
+    /// Returns the same point of the page after that has been turned.
+    fn revised(self, revisions: &Revisions) -> Self {
+        let is_same = |revision: &&Revision| revision.page == self.at.page;
+        let Some(revision) = revisions.pages.iter().find(is_same) else {
+            return self;
+        };
+        let turn = Turn::new(
+            Rotation::from_quarters(revision.quarter_turns),
+            revision.size,
+        );
+        let p = turn.shown(blatt_text::Point {
+            x: self.at.x as f32,
+            y: self.at.y as f32,
         });
-        PagePoint {
+        let at = PagePoint {
             x: f64::from(p.x),
             y: f64::from(p.y),
-            ..place
-        }
+            ..self.at
+        };
+        Self { at, ..self }
     }
 }
 
-/// Returns the pages that look different, `sizes` being those of the pages `before`.
-fn changes(before: &Pages, after: &Pages, sizes: &[blatt_render::Size]) -> Vec<Changed> {
-    let pages = before.iter().zip(after.iter()).zip(sizes).zip(0..);
-    pages
-        .filter(|(((old, new), _), _)| old != new)
-        .map(|(((old, new), &size), page)| {
-            let by: Rotation = new.rotation.then(old.rotation.inverse());
-            let size = turned(size, by);
-            Changed {
-                revision: Revision {
-                    page,
-                    size,
-                    quarter_turns: by.quarters(),
-                },
-                turn: Turn::new(by, size),
-            }
+/// Returns the sizes of `pages`; `in_file` has those of the opened file.
+fn sizes(pages: &Pages, in_file: &[Size]) -> Vec<Size> {
+    pages.iter().map(|page| size(page, in_file)).collect()
+}
+
+fn size(page: &PageRef, in_file: &[Size]) -> Size {
+    let size = in_file.get(page.source as usize).copied();
+    turned(size.unwrap_or(document::FALLBACK_PAGE), page.rotation)
+}
+
+/// Compares the pages before and after an edit, `moves` being where they have gone.
+fn revisions(before: &Pages, after: &Pages, moves: Option<&Moves>, in_file: &[Size]) -> Revisions {
+    let revision = |(page, new): (u32, &PageRef)| {
+        let from = moves.map_or(Some(page), |moves| moves.origin(page));
+        let old = from.and_then(|from| before.get(from as usize));
+        let by = old.map_or(Rotation::R0, |old| {
+            new.rotation.then(old.rotation.inverse())
+        });
+        // Of a page that comes back, nobody knows the size.
+        (old != Some(new)).then(|| Revision {
+            page,
+            size: size(new, in_file),
+            quarter_turns: by.quarters(),
         })
-        .collect()
+    };
+    Revisions {
+        origins: moves.map(|moves| moves.origins().to_vec()),
+        pages: (0..).zip(after.iter()).filter_map(revision).collect(),
+    }
 }
 
-/// Returns the viewport for pages that have changed: at the start of a page if it was there, and
-/// otherwise with the same `middle`.
-fn place(
-    layout: &Layout,
-    old: Rect,
-    spot: Option<Spot>,
-    middle: Option<PagePoint>,
-) -> Option<Rect> {
-    let spot = spot?;
-    if spot.corner.is_none() {
-        return spot.viewport(layout, old);
-    }
-    let middle = middle?;
-    let there = layout.from_page(middle)?;
-    let row = layout.row_of(middle.page)?.rect;
+/// Returns the viewport for pages that have changed: with the same point where it was, or at the
+/// start of the `current` page if there is none to hold.
+fn place(layout: &Layout, old: Rect, current: u32, held: Option<Held>) -> Option<Rect> {
+    let Some(Held { at, in_view }) = held else {
+        let start = Spot {
+            page: current,
+            corner: None,
+        };
+        return start.viewport(layout, old);
+    };
+    let there = layout.from_page(at)?;
+    let row = layout.row_of(at.page)?.rect;
     let fits = row.width + 2.0 * layout.spacing().gap <= old.width;
     let x = if fits {
-        scroll::page_origin(layout, old, middle.page)?.x
+        scroll::page_origin(layout, old, at.page)?.x
     } else {
-        there.x - old.width / 2.0
+        there.x - in_view.x
     };
-    let y = there.y - old.height / 2.0;
-    Some(layout.clamp_to(Rect { x, y, ..old }, middle.page))
+    let y = there.y - in_view.y;
+    Some(layout.clamp_to(Rect { x, y, ..old }, at.page))
 }
 
 #[cfg(test)]
 mod tests {
-    use blatt_doc::History;
-    use blatt_render::Size;
+    use blatt_doc::{DeletePages, History, MovePages};
 
     use super::*;
+    use crate::page_map::tests::{after, delete, move_to};
 
     #[test]
     fn the_next_start_begins_without_the_tools() {
@@ -473,29 +523,56 @@ mod tests {
         height: 800.0,
     };
 
+    const LANDSCAPE: Size = Size {
+        width: 800.0,
+        height: 600.0,
+    };
+
+    /// Compares two states of a file with four pages, one of which is lying on its side.
+    fn compared(before: &Pages, after: &Pages) -> Revisions {
+        let sizes = [PORTRAIT, LANDSCAPE, PORTRAIT, PORTRAIT];
+        let moves = Moves::between(before, after);
+        revisions(before, after, moves.as_ref(), &sizes)
+    }
+
+    fn summary(revisions: &Revisions) -> Vec<(u32, u8, Size)> {
+        let pages = revisions.pages.iter();
+        pages.map(|r| (r.page, r.quarter_turns, r.size)).collect()
+    }
+
     #[test]
-    fn only_pages_that_differ_are_changed() {
+    fn only_pages_that_differ_are_revised() {
         let mut history = History::new(Pages::from_count(4));
         history.execute(Box::new(RotatePages::new([1, 2], Rotation::R270)));
         let before = history.state().clone();
         history.execute(Box::new(RotatePages::new([2, 3], Rotation::R180)));
-        let landscape = turned(PORTRAIT, Rotation::R90);
-        let sizes = [PORTRAIT, landscape, landscape, PORTRAIT];
-        let forth = changes(&before, history.state(), &sizes);
-        let all: Vec<_> = forth.iter().map(|c| c.revision.page).collect();
-        assert_eq!(all, [2, 3]);
-        assert!(forth.iter().all(|c| c.revision.quarter_turns == 2));
-        assert_eq!(forth[0].revision.size, landscape);
-
-        let back = changes(history.state(), &Pages::from_count(4), &sizes);
-        let turns: Vec<_> = back
-            .iter()
-            .map(|c| (c.revision.page, c.revision.quarter_turns, c.revision.size))
-            .collect();
+        let forth = compared(&before, history.state());
+        assert_eq!(forth.origins, None);
+        assert_eq!(summary(&forth), [(2, 2, LANDSCAPE), (3, 2, PORTRAIT)]);
+        let back = compared(history.state(), &Pages::from_count(4));
         assert_eq!(
-            turns,
-            [(1, 1, PORTRAIT), (2, 3, PORTRAIT), (3, 2, PORTRAIT)]
+            summary(&back),
+            [(1, 1, LANDSCAPE), (2, 3, PORTRAIT), (3, 2, PORTRAIT)]
         );
+    }
+
+    #[test]
+    fn a_page_that_has_moved_looks_the_same() {
+        let mut history = History::new(Pages::from_count(4));
+        history.execute(Box::new(RotatePages::new([1], Rotation::R90)));
+        let before = history.state().clone();
+        history.execute(Box::new(MovePages::new([1], 0)));
+        history.execute(Box::new(DeletePages::new([2])));
+        let forth = compared(&before, history.state());
+        assert_eq!(forth.origins, Some(vec![Some(1), Some(0), Some(3)]));
+        assert_eq!(forth.pages, []);
+        // A page that comes back has a size, as it was turned.
+        let back = compared(history.state(), &before);
+        assert_eq!(back.origins, Some(vec![Some(1), Some(0), None, Some(2)]));
+        assert_eq!(summary(&back), [(2, 0, PORTRAIT)]);
+        // Taking everything back at once turns it as well.
+        let all = compared(history.state(), &Pages::from_count(4));
+        assert_eq!(summary(&all), [(1, 3, LANDSCAPE), (2, 0, PORTRAIT)]);
     }
 
     #[test]
@@ -504,33 +581,50 @@ mod tests {
         let old = Layout::new(&sizes, 1.0, 16.0);
         let top = old.page(2).unwrap().rect.y;
         let viewport = old.clamp_viewport(Rect::new(0.0, top + 100.0, 1000.0, 600.0));
-        let middle = old.to_page(viewport.center()).unwrap();
-        assert_eq!((middle.page, middle.x, middle.y), (2, 300.0, 400.0));
+        let held = Held::find(&old, viewport, 2, None).unwrap();
+        assert_eq!((held.at.page, held.at.x, held.at.y), (2, 300.0, 400.0));
 
         let mut turned_sizes = sizes;
-        turned_sizes[2] = turned(PORTRAIT, Rotation::R90);
-        let turn = Turn::new(Rotation::R90, turned_sizes[2]);
+        turned_sizes[2] = LANDSCAPE;
         let new = Layout::new(&turned_sizes, 1.0, 16.0);
-        let spot = Spot::of(&old, viewport, 2);
-        let shown = Changed {
-            revision: Revision {
+        let held = held.revised(&Revisions {
+            origins: None,
+            pages: vec![Revision {
                 page: 2,
-                size: turned_sizes[2],
+                size: LANDSCAPE,
                 quarter_turns: 1,
-            },
-            turn,
-        }
-        .shown(middle);
-        let now = place(&new, viewport, Some(spot), Some(shown)).unwrap();
+            }],
+        });
+        let now = place(&new, viewport, 2, Some(held)).unwrap();
         // The middle of the page was there, and it still is.
         assert_eq!(now.center(), new.page(2).unwrap().rect.center());
 
         // At its start, a page stays at its start.
-        let start = Spot {
-            page: 2,
-            corner: None,
-        };
-        let now = place(&new, viewport, Some(start), Some(shown)).unwrap();
+        let now = place(&new, viewport, 2, None).unwrap();
         assert_eq!(now.y, new.page(2).unwrap().rect.y - 16.0);
+    }
+
+    #[test]
+    fn what_is_read_stays_where_it_is_when_other_pages_go() {
+        let layout = |count| Layout::new(&vec![PORTRAIT; count], 1.0, 16.0);
+        let old = layout(6);
+        // The upper part of page 3 is at the bottom, and page 2 in the middle.
+        let bottom = old.page(3).unwrap().rect.y + 100.0;
+        let viewport = Rect::new(0.0, bottom - 600.0, 1000.0, 600.0);
+        let top = |layout: &Layout, page, view: Rect| layout.page(page).unwrap().rect.y - view.y;
+        let shown = |commands, current: u32, new: u32| {
+            let (map, moves) = after(6, commands);
+            let new_layout = layout(map.len());
+            let held = Held::find(&old, viewport, current, Some(&moves));
+            let now = place(&new_layout, viewport, new, held).unwrap();
+            (top(&old, current, viewport), top(&new_layout, new, now))
+        };
+        let (before, now) = shown(vec![delete(&[0])], 2, 1);
+        assert_eq!(before, now);
+        // The one in the middle goes, and the user has been on the one below it.
+        let (before, now) = shown(vec![delete(&[2])], 3, 2);
+        assert_eq!(before, now);
+        let (before, now) = shown(vec![move_to(&[2], 5)], 2, 4);
+        assert_eq!(before, now);
     }
 }

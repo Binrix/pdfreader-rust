@@ -282,13 +282,14 @@ fn paint(marks: &[Rect], area: Rect, color: Color) -> Pixels {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
+    use std::sync::{Arc, LazyLock};
 
     use blatt_render::Size;
     use blatt_view::Layout;
     use slint::Model;
 
     use super::*;
+    use crate::page_map::tests::unchanged;
     use crate::search::{Anchor, PageResult, Search};
     use crate::selection::MarkedPages;
 
@@ -311,7 +312,8 @@ mod tests {
 
     /// A finished search with these matches on each page, the first one being current.
     fn search(pages: &[&[blatt_text::Rect]]) -> Search {
-        let mut out = Search::new(1, pages.len(), Anchor::default());
+        let map = Arc::new(unchanged(pages.len() as u32));
+        let mut out = Search::new(1, map, Anchor::default());
         for (page, matches) in pages.iter().enumerate() {
             let result = PageResult {
                 matches: matches.iter().map(|&r| [r]).collect(),

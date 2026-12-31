@@ -12,6 +12,7 @@ use std::thread;
 use blatt_text::{Excerpt, SelectableText};
 
 use crate::document::{Message, Outbox};
+use crate::page_map::PageMap;
 use crate::selection::Span;
 use crate::text::{Source, search_threads};
 
@@ -22,7 +23,7 @@ const LIMIT: usize = 256 << 20;
 /// Puts a text into the clipboard, or tells why that failed.
 pub type Clipboard = Arc<Mutex<dyn FnMut(String) -> Result<(), String> + Send>>;
 
-/// The text of a page that has been read already.
+/// The text of a page that has been read already, and its place in the window.
 pub type KnownPage = (u32, Arc<SelectableText>);
 
 /// What has been copied.
@@ -117,19 +118,21 @@ impl Copier {
         }
     }
 
-    /// Starts copying `span` and gives up the previous copy if it is not done.
+    /// Starts copying `span` and gives up the previous copy if it is not done. `map` tells which
+    /// pages of the file it goes through.
     ///
     /// `known` are pages of it that need not be read. Returns the number of the
     /// copy; its end is reported as [`Message::Copied`], unless it is given up.
     pub fn copy(
         &mut self,
         source: Arc<Source>,
+        map: Arc<PageMap>,
         span: Span,
         known: Vec<KnownPage>,
         outbox: Outbox,
     ) -> u64 {
         self.start(outbox, move |is_wanted| {
-            gather(&source, span, &known, LIMIT, is_wanted)
+            gather(&source, &map, span, &known, LIMIT, is_wanted)
         })
     }
 
@@ -193,6 +196,7 @@ impl Copier {
 /// the clipboard comes through here, so this is where a document can forbid it.
 fn gather(
     source: &Source,
+    map: &PageMap,
     span: Span,
     known: &[KnownPage],
     limit: usize,
@@ -232,14 +236,15 @@ fn gather(
             let pages = std::iter::from_fn(|| {
                 let nth = taken.fetch_add(1, Ordering::Relaxed);
                 let page = unread.get(nth).filter(|_| is_wanted())?;
-                Some(*page as usize)
+                Some(map.in_file(*page)? as usize)
             });
             doc.for_each_page_text(pages, |page, text| {
                 if text.is_err() {
                     failed.fetch_add(1, Ordering::Relaxed);
                 }
                 let text = SelectableText::new(text.unwrap_or_default());
-                if keep(page as u32, &text) {
+                let page = map.shown(page as u32);
+                if page.is_some_and(|page| keep(page, &text)) {
                     ControlFlow::Continue(())
                 } else {
                     // The other threads need not go on either.
@@ -304,6 +309,7 @@ mod tests {
 
     use super::*;
     use crate::document::{self, Inbox};
+    use crate::page_map::tests::{after, delete, move_to, unchanged};
     use crate::page_texts::tests::{cache, locked_sources, protected_source, source};
     use crate::selection::Place;
 
@@ -319,8 +325,13 @@ mod tests {
         span((0, 0), (pages - 1, usize::MAX))
     }
 
+    /// A map for more pages than any of these documents has.
+    fn map() -> Arc<PageMap> {
+        Arc::new(unchanged(300))
+    }
+
     fn text(source: &Source, span: Span, known: &[KnownPage]) -> Result<String, CopyError> {
-        let result = gather(source, span, known, LIMIT, &|| true);
+        let result = gather(source, &map(), span, known, LIMIT, &|| true);
         result.map(|text| text.expect("nobody gave it up").0)
     }
 
@@ -364,6 +375,21 @@ mod tests {
     }
 
     #[test]
+    fn text_comes_in_the_order_of_the_window() {
+        let source = source(&["one", "two", "three", "four"]);
+        // The window has three, one, four.
+        let (map, _) = after(4, vec![delete(&[1]), move_to(&[1], 0)]);
+        let copy = |span, known: &[KnownPage]| {
+            let result = gather(&source, &map, span, known, LIMIT, &|| true);
+            result.unwrap().unwrap().0
+        };
+        assert_eq!(copy(all(3), &[]), "three\none\nfour");
+        assert_eq!(copy(span((0, 2), (1, 2)), &[]), "ree\non");
+        let known: Vec<KnownPage> = cache(&["", "planted"]).in_range(1..=1).collect();
+        assert_eq!(copy(all(3), &known), "three\nplanted\nfour");
+    }
+
+    #[test]
     fn known_pages_are_not_read_again() {
         let known: Vec<KnownPage> = cache(&["planted"]).in_range(0..=0).collect();
         let source = source(&["one", "two"]);
@@ -388,7 +414,7 @@ mod tests {
                 let (clipboard, written) = clipboard();
                 let (outbox, inbox) = document::channel(|| {});
                 let mut copier = Copier::new(clipboard);
-                let id = copier.copy(Arc::clone(&source), span, known, outbox);
+                let id = copier.copy(Arc::clone(&source), map(), span, known, outbox);
                 assert_eq!(answer(&inbox), Some((id, Err(CopyError::Forbidden))));
                 assert!(written.lock().unwrap().is_empty());
             }
@@ -423,7 +449,7 @@ mod tests {
     #[test]
     fn too_much_text_is_refused() {
         let source = source(&["word"; 50]);
-        let result = gather(&source, all(50), &[], 100, &|| true);
+        let result = gather(&source, &map(), all(50), &[], 100, &|| true);
         assert_eq!(result, Err(CopyError::TooLong));
     }
 
@@ -443,7 +469,10 @@ mod tests {
         let source = source(&["word"; 300]);
         let read = AtomicUsize::new(0);
         let is_wanted = || read.fetch_add(1, Ordering::Relaxed) < 40;
-        assert_eq!(gather(&source, all(300), &[], LIMIT, &is_wanted), Ok(None));
+        assert_eq!(
+            gather(&source, &map(), all(300), &[], LIMIT, &is_wanted),
+            Ok(None)
+        );
         let checks = read.into_inner();
         assert!(checks < 100, "went on for {checks} checks");
     }
@@ -456,8 +485,14 @@ mod tests {
         let source = source(&["word"; 300]);
         // Holds back the first copy even if it is done before the second one begins.
         let held = clipboard.lock().unwrap();
-        let old = copier.copy(Arc::clone(&source), all(300), Vec::new(), outbox.clone());
-        let new = copier.copy(source, span((0, 0), (0, 2)), Vec::new(), outbox);
+        let old = copier.copy(
+            Arc::clone(&source),
+            map(),
+            all(300),
+            Vec::new(),
+            outbox.clone(),
+        );
+        let new = copier.copy(source, map(), span((0, 0), (0, 2)), Vec::new(), outbox);
         drop(held);
         assert_ne!(old, new);
         let (id, result) = answer(&inbox).unwrap();
@@ -472,7 +507,7 @@ mod tests {
         let (outbox, inbox) = document::channel(|| {});
         let mut copier = Copier::new(Arc::clone(&clipboard));
         let held = clipboard.lock().unwrap();
-        copier.copy(source(&["word"; 100]), all(100), Vec::new(), outbox);
+        copier.copy(source(&["word"; 100]), map(), all(100), Vec::new(), outbox);
         copier.cancel();
         drop(held);
         assert_eq!(answer(&inbox), None);
@@ -495,7 +530,7 @@ mod tests {
         let clipboard = Arc::new(Mutex::new(|_| Err("it is in use".to_owned())));
         let (outbox, inbox) = document::channel(|| {});
         let mut copier = Copier::new(clipboard);
-        copier.copy(source(&["word"]), all(1), Vec::new(), outbox);
+        copier.copy(source(&["word"]), map(), all(1), Vec::new(), outbox);
         let (_, result) = answer(&inbox).unwrap();
         assert_eq!(
             result.unwrap_err().to_string(),

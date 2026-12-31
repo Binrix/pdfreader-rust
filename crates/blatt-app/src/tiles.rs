@@ -137,14 +137,14 @@ fn place<'a>(frame: &'a Frame, rows: &HashMap<u64, usize>) -> Vec<Placed<'a>> {
     let mut seen = HashSet::new();
     let mut out: Vec<(usize, usize, Placed)> = Vec::new();
     for d in &frame.tiles {
-        let level = (d.sharp, d.tile.scale, d.tile.revision);
+        let level = (d.sharp, d.tile.scale, d.revision);
         let rank = levels.iter().position(|&l| l == level).unwrap_or_else(|| {
             levels.push(level);
             levels.len() - 1
         });
         if seen.insert(d.tile.id) {
             let row = rows.get(&d.tile.id).copied().unwrap_or(usize::MAX);
-            let page = frame.pages.iter().find(|p| p.index == d.tile.page);
+            let page = frame.pages.iter().find(|p| p.index == d.page);
             let area = whole(d, page);
             out.push((
                 rank,
@@ -220,8 +220,6 @@ mod tests {
     fn tile(id: u64, scale: f32) -> Arc<GpuTile> {
         Arc::new(GpuTile {
             id,
-            page: 0,
-            revision: 0,
             scale,
             x: 0,
             y: 0,
@@ -233,6 +231,8 @@ mod tests {
 
     fn drawable(id: u64, scale: f32, sharp: bool, dst: Rect) -> Drawable {
         Drawable {
+            page: 0,
+            revision: 0,
             tile: tile(id, scale),
             src: Rect::new(0.0, 0.0, 4.0, 4.0),
             dst,
@@ -346,6 +346,8 @@ mod tests {
     fn pieces_of_a_stand_in_become_one_whole_tile() {
         let t = tile(1, 1.0);
         let piece = |sx: f64, dx: f64| Drawable {
+            page: 0,
+            revision: 0,
             tile: Arc::clone(&t),
             src: Rect::new(sx, 1.0, 1.0, 1.0),
             dst: Rect::new(dx, 102.0, 2.0, 2.0),
@@ -362,6 +364,8 @@ mod tests {
     fn stand_ins_leave_no_hairline_gaps() {
         let t = tile(1, 1.0);
         let d = Drawable {
+            page: 0,
+            revision: 0,
             tile: t,
             src: Rect::new(0.0, 0.0, 4.0, 4.0),
             dst: Rect::new(10.3, 10.0, 5.0, 5.0),

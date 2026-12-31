@@ -42,6 +42,25 @@ impl Spot {
         self
     }
 
+    /// Returns the same spot in a document where the pages have other places, which `place`
+    /// returns, or `None` if its page is not there.
+    ///
+    /// If the pages in view are not the same any more, it is the start of the page.
+    pub fn rearranged(self, place: impl Fn(u32) -> Option<u32>) -> Option<Self> {
+        let page = place(self.page)?;
+        let is_same = |corner: &PagePoint| {
+            (corner.page..self.page).all(|above| {
+                let distance = self.page - above;
+                place(above).is_some_and(|above| above + distance == page)
+            })
+        };
+        let corner = self.corner.filter(is_same).map(|corner| PagePoint {
+            page: page - (self.page - corner.page),
+            ..corner
+        });
+        Some(Self { page, corner })
+    }
+
     /// Returns the viewport that shows this spot, of the same size as `viewport`.
     ///
     /// Pages that fit into its width are centered. Returns `None` if the document has no such
@@ -381,5 +400,40 @@ mod tests {
         let viewport = single.clamp_viewport(Rect::new(0.0, top(&single) - 200.0, 1300.0, 500.0));
         let now = Spot::of(&single, viewport, 5).viewport(&pairs, viewport);
         assert_eq!(now.unwrap().y, top(&pairs) - 200.0);
+    }
+
+    #[test]
+    fn a_spot_goes_along_with_its_pages() {
+        let spot = |page, corner: Option<u32>| Spot {
+            page,
+            corner: corner.map(|page| PagePoint {
+                page,
+                x: 1.0,
+                y: 2.0,
+            }),
+        };
+        let two_before = |page: u32| page.checked_sub(2);
+        assert_eq!(
+            spot(5, Some(4)).rearranged(two_before),
+            Some(spot(3, Some(2)))
+        );
+        assert_eq!(spot(5, None).rearranged(two_before), Some(spot(3, None)));
+        assert_eq!(spot(1, Some(0)).rearranged(two_before), None);
+        // The page above it is another one.
+        assert_eq!(spot(2, Some(1)).rearranged(two_before), Some(spot(0, None)));
+        let without_4 = |page| match page {
+            4 => None,
+            5.. => Some(page - 1),
+            _ => Some(page),
+        };
+        assert_eq!(spot(6, Some(3)).rearranged(without_4), Some(spot(5, None)));
+        assert_eq!(
+            spot(6, Some(5)).rearranged(without_4),
+            Some(spot(5, Some(4)))
+        );
+        assert_eq!(
+            spot(6, Some(6)).rearranged(without_4),
+            Some(spot(5, Some(5)))
+        );
     }
 }

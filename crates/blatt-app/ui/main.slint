@@ -116,6 +116,9 @@ export component MainWindow inherits Window {
     in property <[ThumbCell]> thumb-cells <=> sidebar.thumb-cells;
     in property <[image]> thumb-images <=> sidebar.thumb-images;
     in property <int> page-cell <=> sidebar.page-cell;
+    in property <bool> dragging-pages <=> sidebar.dragging-pages;
+    in property <bool> shows-drop-mark <=> sidebar.shows-drop-mark;
+    in property <Area> drop-mark <=> sidebar.drop-mark;
     in property <[MatchRow]> match-rows <=> sidebar.match-rows;
     in property <int> match-count <=> sidebar.match-count;
     in property <string> match-summary <=> sidebar.match-summary;
@@ -172,6 +175,11 @@ export component MainWindow inherits Window {
     callback open-entry <=> sidebar.open-entry;
     callback toggle-entry <=> sidebar.toggle-entry;
     callback open-page <=> sidebar.open-page;
+    callback press-thumbs <=> sidebar.press-thumbs;
+    callback drag-thumbs <=> sidebar.drag-thumbs;
+    callback release-thumbs <=> sidebar.release-thumbs;
+    callback cancel-drag <=> sidebar.cancel-drag;
+    callback thumb-at <=> sidebar.thumb-at;
     callback point-at-page <=> sidebar.point-at-page;
     callback select-pages <=> sidebar.select-pages;
     callback open-match <=> sidebar.open-match;
@@ -343,7 +351,8 @@ export component MainWindow inherits Window {
                     page: root.page - 1;
                     page-count: root.page-count;
                     editing: root.editing;
-                    rotate(clockwise) => { root.run(clockwise ? Action.rotate-right : Action.rotate-left); }
+                    selected-pages: root.selected-pages;
+                    run(action) => { root.run(action); }
                     tab-changed => { root.sidebar-changed(); }
                     focus-lost => { root.focus-content(); }
                 }

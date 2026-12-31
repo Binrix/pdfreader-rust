@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use blatt_testkit::pdf::{self, PdfBuilder, letter_page};
-use blatt_text::{Destination, Fit, Link, PdfFile, Point, Rect, Target, TextDocument};
+use blatt_text::{Destination, Fit, Link, PdfFile, Point, Rect, Step, Target, TextDocument};
 
 /// Four empty pages with an outline, named destinations, page labels and links.
 fn sample() -> Arc<[u8]> {
@@ -270,16 +270,16 @@ fn links_tell_what_they_ask_for() {
     let expected = ["Launch", "GoToR", "JavaScript", "Print"].map(action);
     assert_eq!(found, expected);
 
-    let page = |page| dest(page, None, Fit::Xyz { zoom: None }).unwrap();
     let found = targets(&[
         "/A << /S /Named /N /NextPage >>",
-        "/A << /S /Named /N /LastPage >>",
+        "/A << /S /Named /N /PrevPage >>",
         "/A << /S /Named /N /FirstPage >>",
+        "/A << /S /Named /N /LastPage >>",
     ]);
-    assert_eq!(found, [page(1), page(2), page(0)]);
+    let steps = [Step::Next, Step::Previous, Step::First, Step::Last];
+    assert_eq!(found, steps.map(Target::Step));
 
     let nowhere = targets(&[
-        "/A << /S /Named /N /PrevPage >>",
         "/A << /S /Named >>",
         "/Dest [3 /Fit]",
         "/Dest (missing)",

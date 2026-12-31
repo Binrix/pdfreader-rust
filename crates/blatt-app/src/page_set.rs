@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::page_map::Moves;
+
 /// The selected pages, counted from 0.
 #[derive(Debug, Default)]
 pub struct PageSet {
@@ -52,6 +54,12 @@ impl PageSet {
         self.pages = (0..count).collect();
     }
 
+    /// Goes along with the pages to where an edit has moved them, and forgets the deleted ones.
+    pub fn rearrange(&mut self, moves: &Moves) {
+        self.pages = self.pages.iter().filter_map(|&p| moves.to(p)).collect();
+        self.anchor = self.anchor.and_then(|page| moves.to(page));
+    }
+
     /// Selects nothing. Returns `false` if nothing was selected.
     pub fn clear(&mut self) -> bool {
         self.anchor = None;
@@ -82,6 +90,7 @@ impl PageSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_map::tests::{after, delete, move_to};
 
     #[test]
     fn without_a_selection_the_current_page_is_meant() {
@@ -121,6 +130,22 @@ mod tests {
         set.click(8);
         set.extend(6, 8);
         assert_eq!(set.or_current(8), [6, 7, 8]);
+    }
+
+    #[test]
+    fn the_selection_goes_along_with_its_pages() {
+        let mut set = PageSet::default();
+        set.click(1);
+        set.toggle(4, 1);
+        set.rearrange(&after(6, vec![move_to(&[1, 4], 6)]).1);
+        assert_eq!(set.or_current(0), [4, 5]);
+        // From the one that was clicked last.
+        set.extend(3, 0);
+        assert_eq!(set.or_current(0), [3, 4, 5]);
+        set.rearrange(&after(6, vec![delete(&[4, 5])]).1);
+        assert_eq!(set.or_current(0), [3]);
+        set.rearrange(&after(6, vec![delete(&[3])]).1);
+        assert_eq!((set.len(), set.or_current(0)), (0, vec![0]));
     }
 
     #[test]

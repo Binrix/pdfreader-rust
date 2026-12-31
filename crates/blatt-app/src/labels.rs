@@ -1,5 +1,7 @@
 //! Page labels: what a document calls its pages, such as “iv” or “A-3”.
 
+use crate::page_map::PageMap;
+
 /// The labels of a document's pages; plain numbers if it defines none.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Labels(Vec<String>);
@@ -15,6 +17,24 @@ impl Labels {
             .enumerate()
             .all(|(i, label)| *label == (i + 1).to_string());
         Self(if plain { Vec::new() } else { labels })
+    }
+
+    /// Returns the labels in the order in which the window shows the pages.
+    ///
+    /// A page keeps its label wherever it goes, because that is what is printed on it. Plain
+    /// numbers count the pages anew.
+    pub fn arranged(&self, map: &PageMap) -> Self {
+        if self.is_plain() {
+            return Self::default();
+        }
+        let label = |page| {
+            let source = map.in_file(page)?;
+            self.0.get(source as usize).cloned()
+        };
+        let pages = 0..map.len() as u32;
+        Self::new(Some(
+            pages.map(|page| label(page).unwrap_or_default()).collect(),
+        ))
     }
 
     /// Returns whether the pages are simply numbered.
@@ -60,6 +80,7 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_map::tests::{after, delete, move_to};
 
     fn book() -> Labels {
         let labels = ["i", "ii", "1", "2", "", "A-1", "a-1"];
@@ -90,6 +111,21 @@ mod tests {
     fn case_decides_only_between_labels_that_differ_in_nothing_else() {
         assert_eq!(book().find("a-1", 7), Some(6));
         assert_eq!(book().find("A-1", 7), Some(5));
+    }
+
+    #[test]
+    fn labels_go_along_with_their_pages() {
+        let (map, _) = after(7, vec![delete(&[0, 3]), move_to(&[1], 0)]);
+        let labels = book().arranged(&map);
+        let all: Vec<String> = (0..5).map(|page| labels.of(page)).collect();
+        assert_eq!(all, ["1", "ii", "3", "A-1", "a-1"], "an empty one counts");
+        assert_eq!(labels.find("ii", 5), Some(1));
+        assert_eq!(labels.find("i", 5), None);
+        // Numbers count what is there.
+        assert_eq!(Labels::default().arranged(&map).of(3), "4");
+        // What is left can be as good as none.
+        let (map, _) = after(7, vec![delete(&[0, 1, 4, 5, 6])]);
+        assert!(book().arranged(&map).is_plain());
     }
 
     #[test]

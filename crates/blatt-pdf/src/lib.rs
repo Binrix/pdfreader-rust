@@ -21,6 +21,8 @@ mod original;
 mod pages;
 mod rewrite;
 mod signed;
+mod traces;
+mod value;
 mod write;
 mod xref;
 

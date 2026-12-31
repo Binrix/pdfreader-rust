@@ -81,10 +81,15 @@ fn write_all(data: Arc<[u8]>) -> Vec<String> {
     let appended = original.append(&changes);
     let checked = appended.and_then(|file| original.check(&changes, &file));
     let rewritten = original.rewrite(&changes).map(|_| ());
+    // Without a page, everything that could tell about it is looked at.
+    let deleted = changes.pages.pop().filter(|_| !changes.pages.is_empty());
+    let deleted = deleted.map(|_| original.rewrite(&changes).map(|_| ()));
     let show = |what: &str, result: std::result::Result<(), blatt_pdf::EditError>| match result {
         Ok(()) => format!("{what}: ok"),
         Err(blatt_pdf::EditError::WrongPageCount { .. }) => format!("{what}: WrongPageCount"),
         Err(e) => format!("{what}: {e:?}"),
     };
-    vec![show("append", checked), show("rewrite", rewritten)]
+    let mut shown = vec![show("append", checked), show("rewrite", rewritten)];
+    shown.extend(deleted.map(|result| show("delete", result)));
+    shown
 }

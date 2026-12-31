@@ -17,8 +17,8 @@
 //! page that nothing in the cache covers first gets a coarse whole-page image
 //! ([`Config::coarse_zoom`]), which stays valid at every zoom.
 //!
-//! Pages can change while they are open. [`Viewer::revise`] keeps the tiles of all others, and
-//! shows the old ones of the revised pages until the new ones are there.
+//! Pages can change while they are open, and come, go and move. [`Viewer::revise`] keeps the tiles
+//! of all others, and shows the old ones of the revised pages until the new ones are there.
 //!
 //! [`Viewer::set_view`] plans before the window exists, with the geometry
 //! saved from the last run; the real values later keep whatever still fits.
@@ -65,5 +65,5 @@ pub use layout::{Arrangement, Layout, PagePoint, PageSlot, Row, Spacing};
 pub use queue::JobQueue;
 pub use viewer::{
     COARSE_MAX_EDGE, Config, Drawable, Frame, Job, MAX_DEVICE_SCALE, MAX_ZOOM, MIN_DEVICE_SCALE,
-    MIN_ZOOM, Outcome, Plan, Revision, Viewer,
+    MIN_ZOOM, Outcome, Plan, Revision, Revisions, Viewer,
 };

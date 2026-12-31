@@ -4,12 +4,11 @@ use std::fmt;
 use std::path::PathBuf;
 use std::thread;
 
-use blatt_doc::Moment;
 use blatt_pdf::EditError;
 use blatt_save::Stamp;
 
 use crate::document::{Message, Outbox};
-use crate::edits::Snapshot;
+use crate::edits::{Snapshot, Time};
 
 /// Where to save a document.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,20 +49,20 @@ impl From<std::io::Error> for SaveError {
 pub struct Saved {
     pub target: Target,
     /// What the document was like when it began.
-    pub moment: Moment,
+    pub time: Time,
     pub result: Result<Stamp, SaveError>,
 }
 
 /// Saves the document that is opened as number `generation`. What has come of it arrives as
 /// [`Message::Saved`].
 pub fn start(snapshot: Snapshot, target: Target, generation: u64, outbox: Outbox) {
-    let moment = snapshot.moment.clone();
+    let time = snapshot.time.clone();
     let answer = {
         let (target, outbox) = (target.clone(), outbox.clone());
         move |result| {
             let saved = Saved {
                 target,
-                moment,
+                time,
                 result,
             };
             outbox.send(Message::Saved { generation, saved });
@@ -92,6 +91,7 @@ mod tests {
     use super::*;
     use crate::document::tests::TempFile;
     use crate::edits::tests::{Desk, sizes};
+    use crate::page_map::tests::{delete, move_to};
 
     fn page() -> Vec<u8> {
         pdf::document([("/MediaBox [0 0 200 300]", "")]).to_vec()
@@ -155,8 +155,34 @@ mod tests {
     #[test]
     #[ignore = "needs the test corpus and a folder for the results"]
     fn the_first_page_of_every_file_can_be_turned_and_saved() {
+        save_all(|desk| {
+            desk.turn(0);
+            true
+        });
+    }
+
+    /// Does the same, but deletes the first page and moves the next one to the end. The tool needs
+    /// `-Moved` for that.
+    #[test]
+    #[ignore = "needs the test corpus and a folder for the results"]
+    fn pages_of_every_file_can_be_deleted_moved_and_saved() {
+        save_all(|desk| {
+            let count = desk.document.edits.pages().len();
+            if count > 1 {
+                desk.edit(delete(&[0]));
+            }
+            if count > 2 {
+                desk.edit(move_to(&[0], count - 1));
+            }
+            count > 1
+        });
+    }
+
+    /// Changes a copy of every file with `edit`, unless that returns `false`, and saves it.
+    fn save_all(edit: impl Fn(&mut Desk) -> bool) {
         let folder = |name| PathBuf::from(std::env::var_os(name).expect(name));
         let (corpus, results) = (folder("BLATT_CORPUS"), folder("BLATT_SAVED"));
+        std::fs::create_dir_all(&results).unwrap();
         let mut outcomes = std::collections::BTreeMap::<String, Vec<String>>::new();
         for entry in std::fs::read_dir(corpus).unwrap() {
             let path = entry.unwrap().path();
@@ -172,9 +198,12 @@ mod tests {
                 Some(Err(refusal)) => refusal.to_string(),
                 Some(Ok(mut desk)) => {
                     let caution = desk.document.edits.caution();
-                    desk.turn(0);
-                    let saved = desk.save(Some(desk.document.edits.stamp));
-                    saved.map_or_else(|e| e.to_string(), |_| format!("saved, {caution:?}"))
+                    if edit(&mut desk) {
+                        let saved = desk.save(Some(desk.document.edits.stamp));
+                        saved.map_or_else(|e| e.to_string(), |_| format!("saved, {caution:?}"))
+                    } else {
+                        "nothing to change".into()
+                    }
                 }
             };
             if !outcome.starts_with("saved") {

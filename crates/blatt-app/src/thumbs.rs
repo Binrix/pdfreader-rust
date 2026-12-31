@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use blatt_render::{CancelToken, Priority, Size, TileGrid, TileRequest};
-use blatt_view::{Job, Rect, Revision};
+use blatt_view::{Job, Rect, Revisions};
 
 use crate::pixels::{GpuTile, Outcome};
 
@@ -18,6 +18,8 @@ const BOX: (f64, f64) = (120.0, 168.0);
 const PADDING: f64 = 8.0;
 /// Height of the label below a thumbnail in logical pixels.
 const LABEL: f64 = 24.0;
+/// Width of the line that shows where pages go, in logical pixels.
+const MARK: f64 = 3.0;
 /// Upper bound for the pixels of all thumbnails; about 250 at 125 % scaling.
 const BUDGET: usize = 32 << 20;
 /// Sets the ids of thumbnail jobs apart from those of the viewer core, which count up from 1.
@@ -32,6 +34,15 @@ pub struct Cell {
     pub image: Rect,
 }
 
+/// A place between two pages, or before the first or behind the last one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gap {
+    /// The page behind it, or the number of pages if there is none.
+    pub before: u32,
+    /// The line that shows it.
+    pub mark: Rect,
+}
+
 struct Thumb {
     tile: Arc<GpuTile>,
     used: u64,
@@ -42,8 +53,10 @@ struct Thumb {
 /// The thumbnails of one document.
 pub struct Thumbs {
     sizes: Vec<Size>,
-    /// How often each page has changed, for those that have.
+    /// Which revision has changed each page last, for those that have been. As in the viewer core,
+    /// two pages that have been in the same place never share a number.
     revisions: HashMap<u32, u32>,
+    last_revision: u32,
     scale: f64,
     width: f64,
     columns: usize,
@@ -70,6 +83,7 @@ impl Thumbs {
         Self {
             sizes,
             revisions: HashMap::new(),
+            last_revision: 0,
             scale: 1.0,
             width: 0.0,
             columns: 1,
@@ -119,16 +133,22 @@ impl Thumbs {
         }
     }
 
-    /// Takes in that pages look different from now on. Those in view are turned along until they
-    /// have been rendered anew.
-    pub fn revise(&mut self, revised: &[Revision]) {
-        for revision in revised {
+    /// Takes in that pages look different from now on, or are in other places. Those in view are
+    /// turned along until they have been rendered anew.
+    pub fn revise(&mut self, revised: &Revisions) {
+        self.last_revision += 1;
+        // Of a page that comes from elsewhere, nobody knows whether it is in view.
+        let was_visible: HashSet<u32> = match &revised.origins {
+            Some(origins) => self.renumber(origins),
+            None => self.visible.clone().collect(),
+        };
+        for revision in &revised.pages {
             let page = revision.page;
             let Some(size) = self.sizes.get_mut(page as usize) else {
                 continue;
             };
             *size = revision.size;
-            *self.revisions.entry(page).or_default() += 1;
+            self.revisions.insert(page, self.last_revision);
             self.failed.remove(&page);
             if let Some(job) = self.issued.remove(&page) {
                 job.cancel.cancel();
@@ -137,7 +157,7 @@ impl Thumbs {
                 continue;
             };
             self.bytes -= thumb.tile.bytes();
-            if self.visible.contains(&page) {
+            if was_visible.contains(&page) {
                 let size = (thumb.tile.width, thumb.tile.height);
                 thumb.tile = Arc::new(thumb.tile.turned(revision.quarter_turns, size));
                 thumb.is_old = true;
@@ -149,6 +169,55 @@ impl Thumbs {
         if self.width > 0.0 {
             self.place_rows();
         }
+    }
+
+    /// Takes everything that is known about the pages from their `origins` to where they are now.
+    /// Returns the new places of those that have been in view.
+    fn renumber(&mut self, origins: &[Option<u32>]) -> HashSet<u32> {
+        let nowhere = Size {
+            width: 1.0,
+            height: 1.0,
+        };
+        let size = |from: &Option<u32>| self.sizes.get((*from)? as usize).copied();
+        let sizes = origins.iter().map(|from| size(from).unwrap_or(nowhere));
+        self.sizes = sizes.collect();
+        let mut cache = std::mem::take(&mut self.cache);
+        let failed = std::mem::take(&mut self.failed);
+        let revisions = std::mem::take(&mut self.revisions);
+        let mut visible = HashSet::new();
+        self.bytes = 0;
+        for (page, from) in (0..).zip(origins) {
+            let Some(from) = from else {
+                self.revisions.insert(page, self.last_revision);
+                continue;
+            };
+            if let Some(thumb) = cache.remove(from) {
+                self.bytes += thumb.tile.bytes();
+                self.cache.insert(page, thumb);
+            }
+            if failed.contains(from) {
+                self.failed.insert(page);
+            }
+            if self.visible.contains(from) {
+                visible.insert(page);
+            }
+            let revision = match revisions.get(from) {
+                _ if *from != page => Some(self.last_revision),
+                revision => revision.copied(),
+            };
+            self.revisions
+                .extend(revision.map(|revision| (page, revision)));
+        }
+        let mut issued = std::mem::take(&mut self.issued);
+        issued.retain(|&page, job| {
+            let is_same = origins.get(page as usize) == Some(&Some(page));
+            if !is_same {
+                job.cancel.cancel();
+            }
+            is_same
+        });
+        self.issued = issued;
+        visible
     }
 
     fn revision(&self, page: u32) -> u32 {
@@ -194,6 +263,61 @@ impl Thumbs {
                 bottom - height,
                 width,
                 height,
+            ),
+        })
+    }
+
+    /// Returns the page whose cell is at this position.
+    pub fn page_at(&self, x: f64, y: f64) -> Option<u32> {
+        let is_there = |page: &u32| {
+            let area = self.cell(*page).map(|cell| cell.area);
+            area.is_some_and(|area| (area.x..area.right()).contains(&x))
+        };
+        self.pages_in(y, y).find(is_there)
+    }
+
+    /// Returns the place between pages that is closest to this position.
+    ///
+    /// `None` if there are no pages, or if the list has not been laid out yet.
+    pub fn gap_at(&self, x: f64, y: f64) -> Option<Gap> {
+        let rows = self.tops.len() - 1;
+        if rows == 0 || self.width <= 0.0 {
+            return None;
+        }
+        let thickness = self.px(MARK).max(1.0);
+        let start =
+            |edge: f64, end: f64| (edge - (thickness / 2.0).floor()).clamp(0.0, end - thickness);
+        let padding = self.px(PADDING);
+        if self.columns == 1 {
+            let is_above = |row: &usize| (self.tops[*row] + self.tops[*row + 1]) / 2.0 < y;
+            let row = (0..rows).take_while(is_above).count();
+            return Some(Gap {
+                before: row as u32,
+                mark: Rect::new(
+                    padding,
+                    start(self.tops[row], self.height()),
+                    self.width - 2.0 * padding,
+                    thickness,
+                ),
+            });
+        }
+        let row = self.tops[1..rows].partition_point(|&end| end <= y);
+        let first = row * self.columns;
+        let pages = first..(first + self.columns).min(self.sizes.len());
+        let area = |page: usize| self.cell(page as u32).map(|cell| cell.area);
+        let is_before = |page: &usize| area(*page).is_some_and(|area| area.center().x < x);
+        let before = first + pages.clone().take_while(is_before).count();
+        let edge = match area(before).filter(|_| before < pages.end) {
+            Some(area) => area.x,
+            None => area(pages.end - 1)?.right(),
+        };
+        Some(Gap {
+            before: before as u32,
+            mark: Rect::new(
+                start(edge, self.width),
+                self.tops[row] + padding,
+                thickness,
+                self.tops[row + 1] - self.tops[row] - 2.0 * padding,
             ),
         })
     }
@@ -365,6 +489,7 @@ impl Thumbs {
 #[cfg(test)]
 mod tests {
     use blatt_render::Tile;
+    use blatt_view::Revision;
 
     use super::*;
 
@@ -542,7 +667,10 @@ mod tests {
             size: WIDE,
             quarter_turns: 1,
         };
-        t.revise(&[turn(0), turn(1), turn(2), turn(500)]);
+        t.revise(&Revisions {
+            origins: None,
+            pages: vec![turn(0), turn(1), turn(2), turn(500)],
+        });
         assert!(before[1].cancel.is_cancelled());
 
         // The rows are lower now, and the picture has the shape of its place.
@@ -564,6 +692,105 @@ mod tests {
         assert!(t.finish(&again[0], render(&again[0])));
         assert!(!pages(&t.plan(0.0, ROW)).contains(&0));
         assert_eq!(t.bytes, t.cache.values().map(|c| c.tile.bytes()).sum());
+    }
+
+    #[test]
+    fn pictures_go_along_with_their_pages() {
+        let mut t = thumbs(5, 150.0);
+        let jobs = t.plan(0.0, 3.0 * ROW);
+        for job in &jobs[..3] {
+            assert!(t.finish(job, render(job)));
+        }
+        t.finish(&jobs[3], Outcome::Failed("broken".into()));
+        let ids = |t: &Thumbs| -> Vec<Option<u64>> {
+            (0..5).map(|page| t.picture(page).map(|p| p.id)).collect()
+        };
+        let [first, second, third] = [0, 1, 2].map(|page| ids(&t)[page]);
+        // The second page goes, the last one comes to the front, and one is turned.
+        let wide = Revision {
+            page: 2,
+            size: WIDE,
+            quarter_turns: 1,
+        };
+        t.revise(&Revisions {
+            origins: Some(vec![Some(4), Some(0), Some(2), Some(3)]),
+            pages: vec![wide],
+        });
+        assert!(second.is_some() && t.cell(4).is_none());
+        assert_eq!(ids(&t)[..2], [None, first]);
+        // The picture of the turned page is turned along.
+        assert!(ids(&t)[2].is_some() && ids(&t)[2] != third);
+        assert_eq!(t.bytes, t.cache.values().map(|c| c.tile.bytes()).sum());
+        // The page that could not be rendered is still the same.
+        let again = t.plan(0.0, 3.0 * ROW);
+        assert_eq!(pages(&again), [0, 2]);
+
+        // It comes back. What is on its way for the page that was there is of no use for it.
+        let new = Revision {
+            page: 1,
+            size: A4,
+            quarter_turns: 0,
+        };
+        let late = render(&again[0]);
+        t.revise(&Revisions {
+            origins: Some(vec![Some(1), None, Some(2), Some(3), Some(0)]),
+            pages: vec![new],
+        });
+        assert!(again[0].cancel.is_cancelled());
+        assert!(!t.finish(&again[0], late));
+        assert_eq!(ids(&t)[..2], [first, None]);
+        assert_eq!(pages(&t.plan(0.0, 2.0 * ROW)), [1, 2, 4]);
+    }
+
+    #[test]
+    fn a_page_is_found_by_its_place() {
+        let t = thumbs(3, 272.0);
+        assert_eq!(t.page_at(10.0, 10.0), Some(0));
+        assert_eq!(t.page_at(140.0, 10.0), Some(1));
+        assert_eq!(t.page_at(10.0, ROW + 1.0), Some(2));
+        // The last row is not full, and nothing is around the list.
+        for (x, y) in [
+            (140.0, ROW + 1.0),
+            (10.0, 2.0 * ROW),
+            (-1.0, 5.0),
+            (5.0, -1.0),
+        ] {
+            assert_eq!(t.page_at(x, y), None);
+        }
+    }
+
+    #[test]
+    fn a_gap_is_beside_the_closest_page() {
+        let t = thumbs(3, 150.0);
+        let gap = |y| t.gap_at(70.0, y).unwrap();
+        assert_eq!((gap(-50.0).before, gap(ROW * 0.4).before), (0, 0));
+        assert_eq!((gap(ROW * 0.6).before, gap(ROW * 1.4).before), (1, 1));
+        assert_eq!((gap(ROW * 2.6).before, gap(9e9).before), (3, 3));
+        // The line lies across the list, and all of it is inside.
+        assert_eq!(gap(ROW).mark, Rect::new(8.0, ROW - 1.0, 134.0, 3.0));
+        assert_eq!(gap(0.0).mark.y, 0.0);
+        assert_eq!(gap(9e9).mark.bottom(), 3.0 * ROW);
+
+        // With two of them side by side, it stands between them.
+        let t = thumbs(3, 272.0);
+        let gap = |x, y| t.gap_at(x, y).unwrap();
+        assert_eq!(gap(10.0, 10.0).before, 0);
+        assert_eq!(gap(100.0, 10.0).before, 1);
+        assert_eq!(
+            gap(100.0, 10.0).mark,
+            Rect::new(135.0, 8.0, 3.0, ROW - 16.0)
+        );
+        // Behind the last one of a row and before the first of the next one is the same.
+        assert_eq!((gap(271.0, 10.0).before, gap(0.0, ROW).before), (2, 2));
+        assert_eq!(
+            (gap(271.0, 10.0).mark.y, gap(0.0, ROW).mark.y),
+            (8.0, ROW + 8.0)
+        );
+        assert_eq!(gap(271.0, 10.0).mark.right(), 272.0);
+        // The last row is not full.
+        assert_eq!((gap(270.0, 9e9).before, gap(270.0, 9e9).mark.x), (3, 135.0));
+        assert_eq!(thumbs(0, 150.0).gap_at(0.0, 0.0), None);
+        assert_eq!(Thumbs::new(vec![A4]).gap_at(0.0, 0.0), None);
     }
 
     #[test]

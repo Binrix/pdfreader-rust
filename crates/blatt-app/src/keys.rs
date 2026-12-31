@@ -34,15 +34,18 @@ pub enum ListKey {
     PageDown,
     /// Go to the selected row.
     Activate,
+    /// Select all rows.
+    All,
 }
 
 impl ListKey {
-    /// Returns the meaning of a key without modifiers, or `None` if it has none.
-    pub fn from_key(text: &str) -> Option<Self> {
+    /// Returns the meaning of a key, with or without Ctrl, or `None` if it has none.
+    pub fn from_key(text: &str, ctrl: bool) -> Option<Self> {
         let key = single_char(text)?;
         let is = |k: Key| key == char::from(k);
         Some(match key {
             ' ' => Self::Activate,
+            'a' | 'A' if ctrl => Self::All,
             _ if is(Key::Return) => Self::Activate,
             _ if is(Key::UpArrow) => Self::Up,
             _ if is(Key::DownArrow) => Self::Down,
@@ -70,6 +73,12 @@ pub enum Command {
     /// Turn the selected pages clockwise; only while the tools are there.
     RotateRight,
     RotateLeft,
+    /// The same for deleting them, and for moving them by one place or all the way.
+    DeletePages,
+    MovePagesUp,
+    MovePagesDown,
+    MovePagesFirst,
+    MovePagesLast,
     Print,
     /// The same, but the dialog begins with the current page.
     PrintPage,
@@ -125,6 +134,10 @@ impl Command {
                 _ if ctrl || shift => None,
                 _ if is(Key::LeftArrow) => Some(Self::Back),
                 _ if is(Key::RightArrow) => Some(Self::Forward),
+                _ if is(Key::UpArrow) => Some(Self::MovePagesUp),
+                _ if is(Key::DownArrow) => Some(Self::MovePagesDown),
+                _ if is(Key::Home) => Some(Self::MovePagesFirst),
+                _ if is(Key::End) => Some(Self::MovePagesLast),
                 _ => None,
             };
         }
@@ -165,6 +178,9 @@ impl Command {
             ' ' if shift => Self::ScreenUp,
             ' ' => Self::ScreenDown,
             _ if is(Key::Escape) => Self::Leave,
+            _ if is(Key::Delete) && !shift => Self::DeletePages,
+            // The only key of that name on most keyboards for the Mac.
+            _ if is(Key::Backspace) && cfg!(target_os = "macos") => Self::DeletePages,
             _ if is(Key::F3) && shift => Self::FindPrevious,
             _ if is(Key::F3) => Self::FindNext,
             _ if is(Key::F4) => Self::ToggleSidebar,
@@ -192,6 +208,11 @@ impl From<Action> for Command {
             Action::Redo => Self::Redo,
             Action::RotateRight => Self::RotateRight,
             Action::RotateLeft => Self::RotateLeft,
+            Action::DeletePages => Self::DeletePages,
+            Action::MovePagesUp => Self::MovePagesUp,
+            Action::MovePagesDown => Self::MovePagesDown,
+            Action::MovePagesFirst => Self::MovePagesFirst,
+            Action::MovePagesLast => Self::MovePagesLast,
             Action::Print => Self::Print,
             Action::PrintPage => Self::PrintPage,
             Action::Copy => Self::Copy,
@@ -275,12 +296,14 @@ mod tests {
 
     #[test]
     fn lists_leave_other_keys_to_the_document() {
-        let key = |k: Key| ListKey::from_key(&char::from(k).to_string());
+        let key = |k: Key| ListKey::from_key(&char::from(k).to_string(), false);
         assert_eq!(key(Key::DownArrow), Some(ListKey::Down));
         assert_eq!(key(Key::Return), Some(ListKey::Activate));
         assert_eq!(key(Key::PageDown), Some(ListKey::PageDown));
         assert_eq!(key(Key::F3), None);
-        assert_eq!(ListKey::from_key(""), None);
+        assert_eq!(ListKey::from_key("", false), None);
+        assert_eq!(ListKey::from_key("a", false), None);
+        assert_eq!(ListKey::from_key("a", true), Some(ListKey::All));
     }
 
     #[test]
@@ -323,6 +346,30 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_deleted_and_moved_with_keys_that_do_nothing_else() {
+        let key = |key: Key, alt, shift| {
+            let modifiers = Modifiers {
+                ctrl: false,
+                shift,
+                alt,
+            };
+            Command::from_key(&char::from(key).to_string(), modifiers)
+        };
+        assert_eq!(plain(Key::Delete), Some(Command::DeletePages));
+        assert_eq!(key(Key::Delete, false, true), None);
+        let is_mac = cfg!(target_os = "macos");
+        assert_eq!(plain(Key::Backspace).is_some(), is_mac);
+        assert_eq!(key(Key::UpArrow, true, false), Some(Command::MovePagesUp));
+        assert_eq!(
+            key(Key::DownArrow, true, false),
+            Some(Command::MovePagesDown)
+        );
+        assert_eq!(key(Key::Home, true, false), Some(Command::MovePagesFirst));
+        assert_eq!(key(Key::End, true, false), Some(Command::MovePagesLast));
+        assert_eq!(key(Key::End, true, true), None);
+    }
+
+    #[test]
     fn printing_has_a_key_only_where_it_works() {
         assert_eq!(ctrl('p'), cfg!(windows).then_some(Command::Print));
         assert_eq!(plain('p'), None);
@@ -338,7 +385,7 @@ mod tests {
         let key = |key: Key, modifiers| Command::from_key(&char::from(key).to_string(), modifiers);
         assert_eq!(key(Key::LeftArrow, ALT), Some(Command::Back));
         assert_eq!(key(Key::RightArrow, ALT), Some(Command::Forward));
-        assert_eq!(key(Key::UpArrow, ALT), None);
+        assert_eq!(key(Key::PageUp, ALT), None);
         assert_eq!(key(Key::LeftArrow, Modifiers { ctrl: true, ..ALT }), None);
     }
 

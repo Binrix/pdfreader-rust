@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hasher};
 
 use hayro_syntax::metadata::Metadata;
-use hayro_syntax::object::dict::keys::{INFO, LENGTH, PAGE, PAGES, TYPE};
+use hayro_syntax::object::dict::keys::{INFO, LENGTH, PAGE, PAGES, PIECE_INFO, TYPE};
 use hayro_syntax::object::{DateTime, Dict, Name, Object, ObjectIdentifier};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use crate::annotation::Objects;
 use crate::pages::{self, Heritage, Position};
+use crate::traces::{Entries, Traces};
+use crate::value::Value;
 use crate::write::{self, Reference, References};
 use crate::xref::{self, PACKING, Place};
 use crate::{Changes, EditError, MAX_LEN, Original, Version, id, parse_header};
@@ -42,6 +44,10 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     numbers
         .places
         .extend(ids.iter().flatten().map(|id| (*id, None)));
+    let traces = Traces::find(pdf, &heritage, changes);
+    numbers
+        .places
+        .extend(traces.gone.iter().map(|id| (*id, None)));
     let mut kids = Vec::with_capacity(changes.pages.len());
     for page in &changes.pages {
         let kid = numbers.next();
@@ -57,7 +63,9 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         .ok_or(EditError::Unreadable)?;
     let mut body = b"<</Type/Catalog/Pages".to_vec();
     write::reference(&mut body, tree);
-    write::entries(&mut body, &dict, &[TYPE, PAGES], &mut numbers);
+    let mut entries = traces.catalog;
+    entries.extend([(TYPE, None), (PAGES, None)]);
+    Value::with(&dict, entries).write_entries(&mut body, &mut numbers);
     body.extend(b">>");
     file.add(catalog, &body, &mut numbers);
 
@@ -65,6 +73,7 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     pages::write_tree(&mut body, &kids);
     file.add(tree, &body, &mut numbers);
 
+    let unchanged = Entries::new();
     for (change, kid) in changes.pages.iter().zip(kids) {
         let page = &pdf.pages()[change.source];
         let mut annotations = Vec::new();
@@ -79,6 +88,7 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         }
         let heritage = &heritage[change.source];
         let position = Some(&Position { tree, heritage });
+        let entries = traces.pages.get(&change.source).unwrap_or(&unchanged);
         let mut body = Vec::new();
         pages::write(
             &mut body,
@@ -86,6 +96,7 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
             change,
             &annotations,
             position,
+            entries,
             &mut numbers,
         );
         file.add(kid, &body, &mut numbers);
@@ -109,16 +120,30 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         write::reference(&mut entries, number);
     }
 
+    let has_deleted = changes.pages.len() < pdf.pages().len();
     // Each object names others, until all that can be reached are written.
     while let Some((id, new)) = numbers.todo.pop_front() {
         let mut body = Vec::new();
+        if let Some(value) = traces.changed.get(&id) {
+            value.write(&mut body, &mut numbers);
+            match value {
+                Value::Stream { data, .. } => file.add_stream(new, &body, data),
+                _ => file.add(new, &body, &mut numbers),
+            }
+            continue;
+        }
         match pdf.xref().get::<Object<'_>>(id) {
             Some(Object::Stream(stream)) => {
                 // Only what hayro had to decrypt is a copy.
                 let Cow::Borrowed(data) = stream.raw_data() else {
                     return Err(EditError::Encrypted);
                 };
-                write::entries(&mut body, stream.dict(), &[LENGTH], &mut numbers);
+                // What programs keep for themselves can tell about deleted pages.
+                let except: &[&[u8]] = match has_deleted {
+                    true => &[LENGTH, PIECE_INFO],
+                    false => &[LENGTH],
+                };
+                write::entries(&mut body, stream.dict(), except, &mut numbers);
                 file.add_stream(new, &body, data);
                 if file.out.len() > MAX_LEN {
                     return Err(EditError::TooLarge);

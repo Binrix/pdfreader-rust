@@ -13,6 +13,7 @@ use crate::keys::ListKey;
 use crate::labels::Labels;
 use crate::list::{Extent, ListScroll};
 use crate::near_pages::NearPages;
+use crate::page_map::Moves;
 use crate::rows::{self, Change};
 use crate::search::{Hit, Search};
 use crate::sidebar::{origin, position_in};
@@ -127,6 +128,30 @@ impl MatchList {
         }
     }
 
+    /// Goes along with the pages to where an edit has moved them, and with it `search` already.
+    ///
+    /// The row under the mouse stays where it is, or else the first one that is left.
+    pub fn rearrange(&mut self, moves: &Moves, search: Option<&Search>, view: View) {
+        let moved = |hit: Hit| moves.to(hit.page).map(|page| Hit { page, ..hit });
+        self.texts.rearrange(moves);
+        if let Some(search) = search.filter(|search| Some(search.id) == self.search) {
+            let pointed = self
+                .pointed
+                .and_then(|hit| self.hits.binary_search(&hit).ok());
+            let mut rows = pointed.into_iter().chain(0..self.hits.len());
+            if let Some((row, hit)) = rows.find_map(|row| Some((row, moved(self.hits[row])?))) {
+                let distance = search.row_of(hit) as f64 - (self.first + row) as f64;
+                self.scroll.shift(distance * view.row_height());
+            }
+        }
+        for hit in [&mut self.cursor, &mut self.pointed, &mut self.current] {
+            *hit = hit.and_then(moved);
+        }
+        self.hits.clear();
+        self.model.clear();
+        self.wanted.clear();
+    }
+
     /// Notes that the mouse has come to a row of the window, or has left it.
     pub fn point(&mut self, row: i32, is_there: bool) {
         let hit = self.hit_in_window(row);
@@ -178,7 +203,7 @@ impl MatchList {
         let page = ((view.height / view.row_height()) as usize).max(2) - 1;
         let next = match (key, row) {
             (ListKey::Activate, row) => return search.hit_at(row?),
-            (ListKey::Left | ListKey::Right, _) => return None,
+            (ListKey::Left | ListKey::Right | ListKey::All, _) => return None,
             (ListKey::First, _) | (_, None) => 0,
             (ListKey::Last, _) => last,
             (ListKey::Up, Some(row)) => row.saturating_sub(1),
@@ -343,9 +368,13 @@ impl MatchList {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use blatt_doc::Pages;
     use blatt_text::Rect;
 
     use super::*;
+    use crate::page_map::tests::{delete, edit, move_to, unchanged};
     use crate::search::{Anchor, PageResult};
 
     /// Six rows and a half are in view.
@@ -374,7 +403,7 @@ mod tests {
     }
 
     fn search(id: u64, counts: &[(u32, usize)]) -> Search {
-        let mut out = Search::new(id, 20, Anchor::default());
+        let mut out = Search::new(id, Arc::new(unchanged(20)), Anchor::default());
         for &(page, count) in counts {
             add(&mut out, page, count);
         }
@@ -435,6 +464,29 @@ mod tests {
         assert_eq!(l.pointed, Some(hit(9, 2)));
         l.point(row(hit(9, 2)), false);
         assert_eq!(l.pointed, None);
+    }
+
+    #[test]
+    fn rows_stay_in_place_when_pages_go() {
+        let mut s = search(1, &[(1, 10), (3, 4), (9, 30)]);
+        let mut l = list();
+        l.scroll
+            .scroll_to(20.0 * ROW, MatchList::extent(Some(&s), VIEW), false);
+        l.search = Some(1);
+        assert_eq!(show(&mut l, &s), 20..27);
+        assert_eq!(l.hits[0], hit(9, 6));
+        let mut pages = Pages::from_count(20);
+        let mut change = |l: &mut MatchList, command| {
+            let (map, moves) = edit(&mut pages, 20, command);
+            s.rearrange(Arc::new(map), &moves);
+            l.rearrange(&moves, Some(&s), VIEW);
+            (show(l, &s), l.hits[0])
+        };
+        assert_eq!(change(&mut l, delete(&[0, 1])), (10..17, hit(7, 6)));
+        // The page with four matches above it goes to the end.
+        assert_eq!(change(&mut l, move_to(&[1], 18)), (6..13, hit(6, 6)));
+        // Now the page is gone, and so are all rows in view.
+        assert_eq!(change(&mut l, delete(&[6])), (0..4, hit(16, 0)));
     }
 
     #[test]

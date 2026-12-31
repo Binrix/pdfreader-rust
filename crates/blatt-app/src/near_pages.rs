@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
+use crate::page_map::Moves;
+
 /// Keeps something for each page near the view, up to a limit of memory.
 pub struct NearPages<T> {
     /// With the bytes each takes.
@@ -58,6 +60,18 @@ impl<T> NearPages<T> {
         }
     }
 
+    /// Goes along with the pages to where an edit has moved them, and forgets the deleted ones.
+    pub fn rearrange(&mut self, moves: &Moves) {
+        for (page, value) in std::mem::take(&mut self.pages) {
+            match moves.to(page) {
+                Some(page) => {
+                    self.pages.insert(page, value);
+                }
+                None => self.size -= value.1,
+            }
+        }
+    }
+
     /// Returns whether there is room for pages that are not in view.
     pub fn has_room(&self) -> bool {
         self.size < self.limit / 2
@@ -73,6 +87,7 @@ impl<T> NearPages<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_map::tests::{after, delete, move_to};
 
     fn kept(pages: &NearPages<()>) -> Vec<u32> {
         pages.pages.keys().copied().collect()
@@ -90,6 +105,22 @@ mod tests {
         assert_eq!(kept(&pages), [10, 11, 500]);
         assert_eq!(pages.size(), 30);
         pages.insert(500, (), 10, 499..502);
+        assert_eq!(pages.size(), 30);
+    }
+
+    #[test]
+    fn what_has_been_read_goes_along_with_its_page() {
+        let mut pages = NearPages::new(90);
+        for page in 0..5 {
+            pages.insert(page, page, 10, 0..5);
+        }
+        let read = |pages: &NearPages<u32>| -> Vec<Option<u32>> {
+            (0..5).map(|page| pages.get(page).copied()).collect()
+        };
+        pages.rearrange(&after(5, vec![move_to(&[4], 1)]).1);
+        assert_eq!(read(&pages), [0, 4, 1, 2, 3].map(Some));
+        pages.rearrange(&after(5, vec![delete(&[1, 2])]).1);
+        assert_eq!(read(&pages), [Some(0), Some(2), Some(3), None, None]);
         assert_eq!(pages.size(), 30);
     }
 

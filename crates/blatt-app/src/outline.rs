@@ -1,8 +1,11 @@
 //! The outline as a flat list of rows, with branches to open and close.
+//!
+//! An entry that leads to a deleted page is left out, and the entries below it take its place.
+//! `blatt-pdf` does the same when it saves the document.
 
 use blatt_text::{Destination, OutlineItem, Target};
 
-/// Where an entry leads.
+/// Where an entry leads in the opened file.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     pub page: u32,
@@ -25,17 +28,21 @@ impl Place {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub title: String,
-    /// 0 for the top level.
+    /// 0 for the top level. Entries that are left out do not count.
     pub depth: u32,
     /// `None` if the entry leads nowhere in this document.
     pub place: Option<Place>,
     pub expanded: bool,
+    /// Whether it is left out, because the page is not there any more.
+    is_gone: bool,
+    /// Whether there are others below it that are not left out.
+    is_branch: bool,
     parent: Option<u32>,
     /// Index after the last entry below this one.
     end: u32,
 }
 
-/// Where a section starts.
+/// Where a section starts in the window.
 #[derive(Debug)]
 struct Heading {
     page: u32,
@@ -48,6 +55,8 @@ struct Heading {
 #[derive(Debug, Default)]
 pub struct Outline {
     entries: Vec<Entry>,
+    /// How many of them are not left out.
+    count: usize,
     /// Entries whose parents are all open.
     rows: Vec<u32>,
     /// In reading order.
@@ -61,40 +70,55 @@ impl Outline {
         flatten(items, 0, None, page_count, &mut entries);
         let mut out = Self {
             entries,
+            count: 0,
             rows: Vec::new(),
             headings: Vec::new(),
         };
-        out.place_headings(|place| place.at);
-        out.update_rows();
+        out.arrange(|place| Some((place.page, place.at.map_or(0.0, |(_, y)| y))));
         out
     }
 
-    /// Brings the headings into the order in which the pages show them; `shown` returns where a
-    /// place is on its page.
+    /// Brings the outline in line with the pages in the window; `shown` returns the page there
+    /// that a place is on and its distance from the top, or `None` if the page has been deleted.
     ///
-    /// Whoever turns a page changes that. What [`entry`](Self::entry) returns stays the same.
-    pub fn place_headings(&mut self, shown: impl Fn(Place) -> Option<(f32, f32)>) {
-        self.headings = self
-            .entries
-            .iter()
-            .zip(0..)
-            .filter_map(|(e, entry)| {
-                let place = e.place?;
-                Some(Heading {
-                    page: place.page,
-                    y: shown(place).map_or(0.0, |(_, y)| y),
-                    entry,
-                })
-            })
-            .collect();
+    /// Places stay those in the opened file.
+    pub fn arrange(&mut self, shown: impl Fn(Place) -> Option<(u32, f32)>) {
+        self.headings.clear();
+        for (e, entry) in self.entries.iter_mut().zip(0..) {
+            let heading = e.place.map(&shown);
+            e.is_gone = heading == Some(None);
+            e.is_branch = false;
+            if let Some((page, y)) = heading.flatten() {
+                self.headings.push(Heading { page, y, entry });
+            }
+        }
         // Entries that lead to the same place stay in their order.
         self.headings
             .sort_by(|a, b| a.page.cmp(&b.page).then(a.y.total_cmp(&b.y)));
+
+        for entry in (0..self.entries.len()).rev() {
+            let e = &mut self.entries[entry];
+            // It has only been there to hold others together.
+            let is_empty = e.end as usize > entry + 1 && !e.is_branch;
+            e.is_gone |= is_empty && e.place.is_none();
+            let has_any = e.is_branch || !e.is_gone;
+            if let Some(parent) = e.parent {
+                self.entries[parent as usize].is_branch |= has_any;
+            }
+        }
+        for entry in 0..self.entries.len() {
+            let parent = self.entries[entry].parent;
+            let parent = parent.map(|parent| &self.entries[parent as usize]);
+            let depth = parent.map_or(0, |parent| parent.depth + u32::from(!parent.is_gone));
+            self.entries[entry].depth = depth;
+        }
+        self.count = self.entries.iter().filter(|e| !e.is_gone).count();
+        self.update_rows();
     }
 
-    /// Returns the number of entries.
+    /// Returns the number of entries that are not left out.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.count
     }
 
     /// Returns the entries to show, from top to bottom.
@@ -109,7 +133,7 @@ impl Outline {
 
     /// Returns whether an entry has others below it.
     pub fn has_children(&self, entry: u32) -> bool {
-        self.entry(entry).is_some_and(|e| e.end > entry + 1)
+        self.entry(entry).is_some_and(|e| e.is_branch)
     }
 
     /// Opens or closes a branch. Returns `true` if that changed the rows.
@@ -128,7 +152,11 @@ impl Outline {
 
     /// Returns the entry one level up.
     pub fn parent(&self, entry: u32) -> Option<u32> {
-        self.entry(entry)?.parent
+        let mut parent = self.entry(entry)?.parent?;
+        while self.entry(parent)?.is_gone {
+            parent = self.entry(parent)?.parent?;
+        }
+        Some(parent)
     }
 
     /// Returns the row that shows `entry`, or its closest parent if that is closed.
@@ -155,8 +183,15 @@ impl Outline {
         self.rows.clear();
         let mut next = 0;
         while let Some(e) = self.entries.get(next as usize) {
-            self.rows.push(next);
-            next = if e.expanded { next + 1 } else { e.end };
+            if !e.is_gone {
+                self.rows.push(next);
+            }
+            // Those below an entry that is left out are where it would be.
+            next = if e.expanded || e.is_gone {
+                next + 1
+            } else {
+                e.end
+            };
         }
     }
 }
@@ -185,6 +220,8 @@ fn flatten(
             depth,
             place,
             expanded: item.open,
+            is_gone: false,
+            is_branch: false,
             parent,
             end: 0,
         });
@@ -281,6 +318,66 @@ mod tests {
         let e = o.entry(0).unwrap();
         assert_eq!((e.title.as_str(), e.place), ("Untitled", None));
         assert_eq!(outline().entry(4).unwrap().title, "Two words");
+    }
+
+    /// Leaves out the entries that lead to these pages, and returns the others with their depth.
+    fn without(o: &mut Outline, deleted: &[u32]) -> Vec<(u32, u32)> {
+        o.arrange(|place| {
+            let is_there = !deleted.contains(&place.page);
+            is_there.then_some((place.page, place.at.map_or(0.0, |(_, y)| y)))
+        });
+        let depth = |&entry: &u32| (entry, o.entry(entry).unwrap().depth);
+        o.rows().iter().map(depth).collect()
+    }
+
+    #[test]
+    fn entries_of_deleted_pages_leave_their_children_behind() {
+        let mut o = outline();
+        // Although it was closed.
+        assert_eq!(without(&mut o, &[0]), [(1, 0), (2, 0), (4, 0)]);
+        assert_eq!((o.len(), o.parent(1), o.parent(3)), (4, None, Some(2)));
+        assert!(o.has_children(2) && !o.has_children(1));
+        // What begins on the page before belongs to none of them.
+        assert_eq!(
+            (o.section_at(1, 0.0), o.section_at(1, 60.0)),
+            (None, Some(1))
+        );
+
+        assert_eq!(without(&mut o, &[2]), [(0, 0), (4, 0)]);
+        o.set_expanded(0, true);
+        assert_eq!(without(&mut o, &[2]), [(0, 0), (1, 1), (4, 0)]);
+        assert_eq!(without(&mut o, &[0, 1, 2]), [(4, 0)]);
+        assert_eq!(without(&mut o, &[1, 2]), [(0, 0), (4, 0)]);
+        assert!(!o.has_children(0));
+        assert_eq!(without(&mut o, &[]), [(0, 0), (1, 1), (2, 1), (4, 0)]);
+    }
+
+    #[test]
+    fn an_entry_that_leads_nowhere_goes_with_all_below_it() {
+        let mut part = item(
+            "Part",
+            0,
+            0.0,
+            vec![item("a", 1, 0.0, vec![]), item("b", 2, 0.0, vec![])],
+        );
+        part.target = None;
+        part.open = true;
+        let mut note = item("Note", 0, 0.0, vec![]);
+        note.target = None;
+        let mut o = Outline::new(vec![part, note], 3);
+        assert_eq!(without(&mut o, &[1]), [(0, 0), (2, 1), (3, 0)]);
+        assert_eq!(without(&mut o, &[1, 2]), [(3, 0)]);
+        assert_eq!(without(&mut o, &[]), [(0, 0), (1, 1), (2, 1), (3, 0)]);
+    }
+
+    #[test]
+    fn sections_follow_the_pages() {
+        let mut o = outline();
+        // The last page comes first.
+        o.arrange(|place| Some(((place.page + 1) % 6, place.at?.1)));
+        assert_eq!(o.section_at(0, 0.0), Some(4));
+        assert_eq!(o.section_at(1, 0.0), Some(0));
+        assert_eq!(o.section_at(5, 0.0), Some(3));
     }
 
     #[test]

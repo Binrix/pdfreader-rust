@@ -54,7 +54,7 @@ git config core.hooksPath .githooks
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
-Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md)
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md), Seiten löschen und verschieben: [docs/seiten-loeschen.md](docs/seiten-loeschen.md)
 
 Wie Blatt PDFs schreibt, und wie sich das am Korpus prüfen lässt: [docs/pdf-schreiben.md](docs/pdf-schreiben.md)
 
@@ -98,7 +98,7 @@ Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro s
 
 ## Nächste Schritte
 
-Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Gerade lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)), Seiten drehen und speichern geht schon; alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
+Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Gerade lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)), Seiten drehen, löschen, verschieben und speichern geht schon; alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
 
 ## Lizenz
 

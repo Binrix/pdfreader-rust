@@ -106,7 +106,7 @@ impl App {
         if self.scroll_to_match()
             && let Some(here) = here
         {
-            self.links.trail.leave(here);
+            self.leave_behind(here);
         }
     }
 
@@ -136,6 +136,9 @@ impl App {
             return;
         };
         document.match_reader.arrived(search, page);
-        self.news |= self.sidebar.matches.text_arrived(search, page, text);
+        // Nobody needs it if the page has been deleted meanwhile.
+        if let Some(page) = document.edits.map().shown(page) {
+            self.news |= self.sidebar.matches.text_arrived(search, page, text);
+        }
     }
 }

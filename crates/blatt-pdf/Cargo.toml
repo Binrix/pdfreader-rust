@@ -16,6 +16,7 @@ miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-a
 blatt-render.workspace = true
 blatt-render-hayro.workspace = true
 blatt-testkit.workspace = true
+blatt-text.workspace = true
 
 [lints]
 workspace = true

@@ -9,6 +9,8 @@ use hayro_syntax::object::dict::keys::{
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect};
 use hayro_syntax::page;
 
+use crate::traces::Entries;
+use crate::value::Value;
 use crate::write::{self, Reference, References};
 use crate::{Changes, EditError, Page};
 
@@ -121,6 +123,11 @@ impl<'a> Heritage<'a> {
         heritage
     }
 
+    /// Returns the resources that a page inherits.
+    pub fn resources(&self) -> Option<MaybeRef<Object<'a>>> {
+        self.0[0].as_ref()?.get_raw(RESOURCES)
+    }
+
     /// Returns the entries that `page` does not have itself.
     fn missing_in<'s>(
         &'s self,
@@ -158,7 +165,8 @@ impl Position<'_> {
     }
 }
 
-/// Writes the dictionary of a page with its changes; `annotations` are the new ones.
+/// Writes the dictionary of a page with its changes; `annotations` are the new ones, and
+/// `entries` are different from those of the page.
 ///
 /// Without a `position`, the page stays where it is in the tree.
 pub fn write(
@@ -167,16 +175,21 @@ pub fn write(
     change: &Page,
     annotations: &[Reference],
     position: Option<&Position<'_>>,
+    entries: &Entries<'_>,
     references: &mut impl References,
 ) {
     let dict = page.raw();
     let missing: Vec<_> = position.map_or_else(Vec::new, |position| {
-        position.heritage.missing_in(dict).collect()
+        let missing = position.heritage.missing_in(dict);
+        missing
+            .filter(|(key, _)| !entries.contains_key(key))
+            .collect()
     });
     let turns = i64::from(change.quarter_turns % 4);
 
     // Whatever is written below replaces the entry of the page.
     let mut except: Vec<&[u8]> = missing.iter().map(|(key, _)| *key).collect();
+    except.extend(entries.keys());
     if turns != 0 {
         except.push(ROTATE);
     }
@@ -193,6 +206,16 @@ pub fn write(
         write::reference(out, position.tree);
     }
     write::entries(out, dict, &except, references);
+    let mut changed: Vec<_> = entries.iter().collect();
+    // The same changes always have to give the same file.
+    changed.sort_unstable_by_key(|(key, _)| **key);
+    for (key, value) in changed {
+        let is_written_below = *key == ANNOTS && !annotations.is_empty();
+        if let Some(value) = value.as_ref().filter(|_| !is_written_below) {
+            write::name(out, key);
+            value.write(out, references);
+        }
+    }
     for (key, value) in &missing {
         if turns == 0 || *key != ROTATE {
             write::name(out, key);
@@ -211,9 +234,18 @@ pub fn write(
     }
     if !annotations.is_empty() {
         out.extend(b"/Annots[");
-        if let Some(old) = dict.get::<Array<'_>>(ANNOTS) {
-            for item in old.raw_iter() {
-                write::value(out, &item, references);
+        match entries.get(ANNOTS) {
+            Some(Some(Value::Array(left))) => {
+                left.iter().for_each(|item| item.write(out, references));
+            }
+            _ => {
+                for item in dict
+                    .get::<Array<'_>>(ANNOTS)
+                    .iter()
+                    .flat_map(Array::raw_iter)
+                {
+                    write::value(out, &item, references);
+                }
             }
         }
         for new in annotations {
