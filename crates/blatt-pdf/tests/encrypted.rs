@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use blatt_crypt::Encryption;
-use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, PdfFile, Rect};
+use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, Page, PdfFile, Rect};
 use blatt_testkit::{locked, pdf};
+use blatt_text::TextDocument;
 use hayro_syntax::Pdf;
 use hayro_syntax::object::dict::keys::CONTENTS;
 use hayro_syntax::object::{
@@ -425,6 +426,67 @@ fn only_the_attachment_is_encrypted_if_the_file_wants_it_so() {
     original
         .check(&changes, &original.append(&changes).unwrap())
         .unwrap();
+}
+
+/// Reorders the pages of the book, and leaves out those that are not in `sources`.
+fn order(sources: &[usize]) -> Changes {
+    Changes {
+        pages: sources.iter().copied().map(Page::new).collect(),
+    }
+}
+
+/// Returns the places in the book that `texts` have for a page.
+fn told(texts: &[Vec<u8>], page: usize) -> Vec<&'static str> {
+    let is_there = |place: &&str| contains(texts, &format!("{place} {page}"));
+    locked::PLACES.into_iter().filter(is_there).collect()
+}
+
+#[test]
+fn nothing_is_left_of_pages_deleted_from_a_protected_file() {
+    let source = locked(locked::BOOK, locked::USER);
+    let original = Original::open(&source).unwrap();
+    for (sources, labels) in [
+        (&[2, 0][..], &["Sheet 3", "Sheet 1"][..]),
+        (&[1], &["Sheet 2"]),
+        (&[0, 1], &["Sheet 1", "Sheet 2"]),
+    ] {
+        assert!(original.needs_rewrite(&order(sources)));
+        let new = original.rewrite(&order(sources)).unwrap();
+        for password in [locked::USER, locked::OWNER] {
+            let texts = texts(&open(&new, password));
+            for page in 0..3 {
+                let expected: &[&str] = match sources.contains(&page) {
+                    true => &locked::PLACES,
+                    false => &[],
+                };
+                assert_eq!(told(&texts, page), expected, "{page} of {sources:?}");
+            }
+            assert!(contains(&texts, "For everybody") && !contains(&texts, "Picture"));
+            let text = TextDocument::open(&locked(&new, password)).unwrap();
+            assert_eq!(text.page_labels().unwrap(), labels);
+        }
+        // What could be read without a password still can, and nothing else.
+        let open = readable(&new, 0, locked::USER);
+        assert!(contains(&open, "For everybody") && !contains(&open, "Sheet"));
+        assert!((0..3).all(|page| told(&open, page).is_empty()));
+        assert!(Pdf::new_with_password(Arc::new(new), "").is_err());
+    }
+}
+
+#[test]
+fn moved_pages_of_a_protected_file_keep_their_names_secret() {
+    let original = Original::open(&locked(locked::BOOK, locked::OWNER)).unwrap();
+    let changes = order(&[2, 0, 1]);
+    assert!(!original.needs_rewrite(&changes));
+    let new = original.append(&changes).unwrap();
+    original.check(&changes, &new).unwrap();
+    let text = TextDocument::open(&locked(&new, locked::USER)).unwrap();
+    let labels = ["Sheet 3", "Sheet 1", "Sheet 2"];
+    assert_eq!(text.page_labels().unwrap(), labels);
+    // The catalog has been written once more, with the names of the pages and of all places.
+    let open = readable(&new, locked::BOOK.len(), locked::USER);
+    assert!(contains(&open, "/PageLabels") && !contains(&open, "Sheet"));
+    assert!((0..3).all(|page| told(&open, page).is_empty()));
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! Encrypted PDF files that need a password.
 //!
 //! `tools/make-locked-pdfs.ps1` has written them, with the hashes and ciphers of .NET and Windows.
-//! They forbid printing and copying, and all but [`ATTACHMENT`] and [`MIXED`] have two pages with
-//! text, an outline, page labels and links.
+//! They forbid printing and copying, and all but [`ATTACHMENT`], [`MIXED`] and [`BOOK`] have two
+//! pages with text, an outline, page labels and links.
 
 /// The password for users of all files, which leaves the bans in place.
 pub const USER: &str = "Schlüssel";
@@ -48,3 +48,10 @@ pub const ATTACHED: &str = "What is attached";
 /// and of its page, the signature, and the stream `/Open` of the catalog. The stream `/Old` there
 /// is encrypted with RC4.
 pub const MIXED: &[u8] = include_bytes!("locked/mixed.pdf");
+
+/// A file with AES and three pages, which tells about each of them in all of [`PLACES`]. Everybody
+/// can read the metadata, which say `For everybody` and have a picture of the first page.
+pub const BOOK: &[u8] = include_bytes!("locked/book.pdf");
+/// The words in [`BOOK`] that have the number of a page after them, counted from 0: on the page, and
+/// in its bookmark, the name that leads to it, the structure, and the name and value of its field.
+pub const PLACES: [&str; 6] = ["Content", "Chapter", "Place", "Figure", "Field", "Value"];

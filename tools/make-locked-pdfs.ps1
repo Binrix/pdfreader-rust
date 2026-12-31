@@ -238,6 +238,52 @@ function New-MixedPdf([string]$name, $kind) {
     ) (Get-IdEntry $id)
 }
 
+# Writes three pages, and tells about each of them in all the places outside of it where that is
+# possible. Everybody can read the metadata, which have a picture of the first page.
+function New-BookPdf([string]$name, $kind) {
+    $id = Get-Fixed "$name id" 16
+    $lock = New-Lock $name $kind $user $owner $id
+    $string = { param([int]$number, [string]$text) Get-String $lock $kind $number $text }
+    # 1 catalog, 2 page tree, 3 font, 4 outline, 5 form, 6 encryption, 7 metadata, 8 structure, and
+    # then for each page the page, its content, its bookmark, its field and its link.
+    $first = { param([int]$index) 9 + 5 * $index }
+    $all = { param([scriptblock]$each) (0..2 | ForEach-Object $each) -join ' ' }
+    $objects = New-Object Collections.Generic.List[object]
+    $names = & $all { "$(& $string 1 "Place $_") [$(& $first $_) 0 R /Fit]" }
+    $objects.Add('<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R /AcroForm 5 0 R /Metadata 7 0 R ' +
+        "/StructTreeRoot 8 0 R /Names << /Dests << /Names [$names] >> >> " +
+        "/PageLabels << /Nums [0 << /S /D /P $(& $string 1 'Sheet ') >>] >> >>")
+    $objects.Add("<< /Type /Pages /Kids [$(& $all { "$(& $first $_) 0 R" })] /Count 3 >>")
+    $objects.Add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
+    $objects.Add("<< /Type /Outlines /First $((& $first 0) + 2) 0 R /Last $((& $first 2) + 2) 0 R /Count 3 >>")
+    $objects.Add("<< /Fields [$(& $all { "$((& $first $_) + 3) 0 R" })] >>")
+    $objects.Add($lock.Dict)
+    $objects.Add((Get-Stream $latin.GetBytes('<rdf:RDF><a:Title>For everybody</a:Title>' +
+        '<a:Thumbnails>Picture 0</a:Thumbnails></rdf:RDF>') '/Type /Metadata /Subtype /XML '))
+    $elements = & $all {
+        "<< /S /Figure /Alt $(& $string 8 "Figure $_") /Pg $(& $first $_) 0 R /K 0 >>"
+    }
+    $objects.Add("<< /Type /StructTreeRoot /K [$elements] >>")
+    foreach ($index in 0..2) {
+        $page = & $first $index
+        $objects.Add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] ' +
+            "/Resources << /Font << /F 3 0 R >> >> /Contents $($page + 1) 0 R " +
+            "/Annots [$($page + 3) 0 R $($page + 4) 0 R] >>")
+        $content = "0 g 20 $(250 - 40 * $index) 160 30 re f BT /F 12 Tf 20 20 Td (Content $index) Tj ET"
+        $objects.Add((Get-Stream (Protect-Bytes $lock $kind ($page + 1) $latin.GetBytes($content))))
+        $beside = if ($index -gt 0) { "/Prev $($page - 3) 0 R " }
+        if ($index -lt 2) { $beside += "/Next $($page + 7) 0 R " }
+        $objects.Add("<< /Title $(& $string ($page + 2) "Chapter $index") /Parent 4 0 R $beside" +
+            "/Dest $(& $string ($page + 2) "Place $index") >>")
+        $objects.Add('<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [20 100 180 120] ' +
+            "/T $(& $string ($page + 3) "Field $index") /V $(& $string ($page + 3) "Value $index") >>")
+        # Leads to the next page, and from the last one to the first.
+        $objects.Add('<< /Type /Annot /Subtype /Link /Rect [20 60 180 80] ' +
+            "/Dest $(& $string ($page + 4) "Place $(($index + 1) % 3)") >>")
+    }
+    Write-Pdf $name $objects.ToArray() (Get-IdEntry $id)
+}
+
 $filters = '/CF << /StdCF << /CFM /{0} /AuthEvent /DocOpen /Length {1} >> >> /StmF /StdCF /StrF /StdCF'
 $rc4Short = @{ V = 1; R = 2; Bytes = 5 }
 $rc4      = @{ V = 2; R = 3; Bytes = 16 }
@@ -247,6 +293,8 @@ $aesLong5 = @{ V = 5; R = 5; Bytes = 32; Aes = $true; Filters = $filters -f 'AES
 $aesLong  = @{ V = 5; R = 6; Bytes = 32; Aes = $true; Filters = $filters -f 'AESV3', 32 }
 $attached = @{ V = 4; R = 4; Bytes = 16; Aes = $true; Filters = '/CF << /StdCF << /CFM /AESV2 ' +
     '/AuthEvent /EFOpen /Length 16 >> >> /StmF /Identity /StrF /Identity /EFF /StdCF' }
+$open     = @{ V = 4; R = 4; Bytes = 16; Aes = $true; OpenMetadata = $true
+    Filters = ($filters -f 'AESV2', 16) + ' /EncryptMetadata false' }
 $mixed    = @{ V = 4; R = 4; Bytes = 16; Aes = $true; OpenMetadata = $true
     Filters = '/CF << /StdCF << /CFM /AESV2 >> /Old << /CFM /V2 >> >> /StmF /StdCF /StrF /Old ' +
         '/EncryptMetadata false' }
@@ -260,6 +308,7 @@ New-LockedPdf 'aes-256' $aesLong $user $owner
 New-LockedPdf 'aes-128-short-key' $aesShort $user $owner
 New-AttachmentPdf 'attachment' $attached
 New-MixedPdf 'mixed' $mixed
+New-BookPdf 'book' $open
 # Programs do this if nobody has given them a password for the owner.
 New-LockedPdf 'rc4-128-same' $rc4 $user $user
 New-LockedPdf 'aes-256-same' $aesLong $user $user
