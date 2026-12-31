@@ -163,12 +163,14 @@ impl<S> History<S> {
 
     /// Reverts the most recent command for good, because it has turned out to be impossible.
     ///
-    /// Unlike after [`undo`](Self::undo), it cannot be redone. Returns `false` if there is none.
+    /// Unlike after [`undo`](Self::undo), it cannot be redone, and neither can those that came
+    /// after it: they only fit the state that it has led to. Returns `false` if there is none.
     pub fn withdraw(&mut self) -> bool {
         let Some(mut done) = self.undo.pop_back() else {
             return false;
         };
         done.cmd.revert(&mut self.state);
+        self.redo.clear();
         true
     }
 
