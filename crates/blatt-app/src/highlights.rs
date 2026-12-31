@@ -142,11 +142,13 @@ impl Highlights {
         out
     }
 
-    /// Forgets where highlights are on their pages, because pages have been turned.
+    /// Forgets where highlights are, because pages have been turned, moved or deleted.
     pub fn forget_positions(&mut self) {
         self.hits.clear();
         self.selected.clear();
         self.current = None;
+        // There can be no other one that would take its place.
+        self.current_hits.clear();
     }
 
     /// Highlights the selected text in `scene`.

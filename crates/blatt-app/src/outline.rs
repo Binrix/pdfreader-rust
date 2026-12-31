@@ -55,6 +55,8 @@ struct Heading {
 #[derive(Debug, Default)]
 pub struct Outline {
     entries: Vec<Entry>,
+    /// How many of them are not left out.
+    count: usize,
     /// Entries whose parents are all open.
     rows: Vec<u32>,
     /// In reading order.
@@ -68,6 +70,7 @@ impl Outline {
         flatten(items, 0, None, page_count, &mut entries);
         let mut out = Self {
             entries,
+            count: 0,
             rows: Vec::new(),
             headings: Vec::new(),
         };
@@ -109,12 +112,13 @@ impl Outline {
             let depth = parent.map_or(0, |parent| parent.depth + u32::from(!parent.is_gone));
             self.entries[entry].depth = depth;
         }
+        self.count = self.entries.iter().filter(|e| !e.is_gone).count();
         self.update_rows();
     }
 
     /// Returns the number of entries that are not left out.
     pub fn len(&self) -> usize {
-        self.entries.iter().filter(|e| !e.is_gone).count()
+        self.count
     }
 
     /// Returns the entries to show, from top to bottom.
