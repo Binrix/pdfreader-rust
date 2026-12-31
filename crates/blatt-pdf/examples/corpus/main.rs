@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p blatt-pdf --example corpus -- check [--break] [--out FOLDER] CORPUS
+//! cargo run --release -p blatt-pdf --example corpus -- delete [--break] [--out FOLDER] CORPUS
 //! cargo run --release -p blatt-pdf --example corpus -- time CORPUS
 //! cargo run --release -p blatt-pdf --example corpus -- damage [--rounds N] CORPUS
 //! ```
@@ -9,11 +10,14 @@
 //! - `check` compares the pages of the changed files with those of the originals, pixel by pixel.
 //!   With `--break` the changes are wrong on purpose, and the comparison has to find that. With
 //!   `--out` it keeps the files, for `tools/check-with-windows.ps1`.
+//! - `delete` leaves out pages and looks for what is left of them anywhere in the new file. With
+//!   `--break` it leaves out other ones than it looks for.
 //! - `time` measures both ways of writing, one file after the other.
 //! - `damage` changes random bytes before opening the files. Nothing may crash or hang.
 
 mod check;
 mod damage;
+mod delete;
 mod time;
 
 use std::error::Error;
@@ -41,11 +45,12 @@ fn main() -> Result<()> {
     let out = take_value(&mut args, "--out")?.map(PathBuf::from);
     let rounds = take_value(&mut args, "--rounds")?.map_or(Ok(20), |n| n.parse())?;
     let [mode, folder] = &args[..] else {
-        return Err("usage: corpus check|time|damage [options] FOLDER".into());
+        return Err("usage: corpus check|delete|time|damage [options] FOLDER".into());
     };
     let files = files_in(Path::new(folder))?;
     match mode.as_str() {
         "check" => check::run(&files, is_broken, out.as_deref()),
+        "delete" => delete::run(&files, is_broken, out.as_deref()),
         "time" => time::run(&files),
         "damage" => damage::run(&files, rounds),
         _ => Err(format!("unknown mode {mode}").into()),

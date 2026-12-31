@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hayro_syntax::{LoadPdfError, Pdf};
 
+use crate::traces::Traces;
 use crate::xref::Newest;
 use crate::{Changes, append, find, pages, rewrite, signed};
 
@@ -147,9 +148,14 @@ impl Original {
     /// Returns whether these changes have to be saved with [`rewrite`](Self::rewrite).
     ///
     /// That is so if a page has been left out, because it would stay in the file otherwise, and
-    /// if nothing can be appended to the file.
+    /// if nothing can be appended to the file. It is also so if pages have moved in a file whose
+    /// links count them instead of naming their objects. To find that out takes a while.
     pub fn needs_rewrite(&self, changes: &Changes) -> bool {
-        self.is_damaged() || changes.pages.len() < self.page_count()
+        if self.is_damaged() || changes.pages.len() < self.page_count() {
+            return true;
+        }
+        let traces = || Ok(Traces::find(&self.pdf, &[], changes).goes_beyond_the_catalog());
+        catch(traces).unwrap_or(true)
     }
 
     /// Appends what is different to the original, in the form that it already uses.
@@ -170,9 +176,9 @@ impl Original {
 
     /// Writes the file anew with nothing but the objects that are still in use, and checks it.
     ///
-    /// Links and bookmarks to a page that has been left out lead nowhere afterwards. Whatever
-    /// else tells about that page stays as it is, such as its form fields in the list of the
-    /// whole form.
+    /// Nothing is left of a page that has been left out: neither links, bookmarks and names that
+    /// lead to it, nor its form fields, nor what the structure for screen readers says about it.
+    /// The title of the file, its other properties and attached files stay as they are.
     ///
     /// # Errors
     ///

@@ -409,6 +409,38 @@ impl Test {
     }
 }
 
+/// Compares the pages of a file with those of versions of it.
+pub struct Pictures {
+    test: Option<Test>,
+}
+
+impl Pictures {
+    pub fn new(data: &Arc<[u8]>) -> Self {
+        let renderer = HayroRenderer::new();
+        let original = Original::open(Arc::clone(data)).ok();
+        let before = renderer.open(&PdfFile::new(Arc::clone(data))).ok();
+        let test = original.zip(before).map(|(original, before)| Test {
+            original,
+            renderer,
+            before,
+            is_broken: false,
+        });
+        Self { test }
+    }
+
+    /// Tells what is wrong with `file`, which has the pages `sources`.
+    pub fn differences(&self, sources: &[usize], file: &Arc<[u8]>) -> Option<String> {
+        let test = self.test.as_ref()?;
+        let Ok(after) = test.renderer.open(&PdfFile::new(Arc::clone(file))) else {
+            return Some("does not open".into());
+        };
+        match test.compare(sources, &after) {
+            Err(Failure::Wrong(what)) => Some(what),
+            _ => None,
+        }
+    }
+}
+
 /// Returns the scale at which a page is large enough to compare it.
 fn scale(page: Size) -> f32 {
     (SMALLEST_PICTURE / page.width.min(page.height))

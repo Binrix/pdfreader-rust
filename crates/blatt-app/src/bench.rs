@@ -898,7 +898,10 @@ fn check_script() -> VecDeque<Act> {
     }
     // The pages take their pictures, matches and selected text along to other places.
     for zoom in [100, 33, 67] {
-        script.extend([Act::Zoom("with pages that come and go", zoom), Act::Wait(0.1)]);
+        script.extend([
+            Act::Zoom("with pages that come and go", zoom),
+            Act::Wait(0.1),
+        ]);
         for command in [
             Command::DeletePages,
             Command::MovePagesDown,
@@ -917,7 +920,10 @@ fn check_script() -> VecDeque<Act> {
             ]);
         }
         script.extend([Act::Hold(Command::Undo, 0.4), Act::Hold(Command::Redo, 0.2)]);
-        script.extend([Act::Hold(Command::DeletePages, 0.2), wheel(-250.0, 0.04, 0.3)]);
+        script.extend([
+            Act::Hold(Command::DeletePages, 0.2),
+            wheel(-250.0, 0.04, 0.3),
+        ]);
         script.extend([Act::Hold(Command::Undo, 0.5), Act::Wait(0.1)]);
     }
     script.push_back(Act::SelectPages);

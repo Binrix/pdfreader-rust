@@ -8,7 +8,7 @@ use blatt_render_hayro::HayroRenderer;
 use blatt_testkit::backend::{BLACK_CORNER, a4_with_black_corner, pixel, render, whole_page};
 use blatt_testkit::{locked, pdf};
 use hayro_syntax::Pdf;
-use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
+use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier};
 
 const WHITE: [u8; 4] = [255; 4];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -383,12 +383,12 @@ fn a_removed_page_leaves_the_file_when_it_is_rewritten() {
     let written = original.rewrite(&changes).unwrap();
     assert!(!everything(&written).contains("secret"));
 
-    // Whatever led to the page now leads nowhere.
+    // Whatever has led to the page is gone as well.
     let pdf = parse(&written);
     let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
-    let action = catalog.get::<Array<'_>>("OpenAction").unwrap();
-    let target = action.raw_iter().next().unwrap();
-    assert!(matches!(target, MaybeRef::NotRef(Object::Null(_))));
+    assert!(!catalog.contains_key("OpenAction"));
+    let links = pdf.pages()[1].raw().get::<Array<'_>>("Annots").unwrap();
+    assert_eq!(links.raw_iter().count(), 0);
 }
 
 #[test]
