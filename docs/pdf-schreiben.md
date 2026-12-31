@@ -76,7 +76,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 - **Hinein kommt,** was vom Katalog und von den verbliebenen Seiten aus erreichbar ist. Alles bekommt neue Nummern.
 - **Gelöschte Seiten** bleiben draußen, und mit ihnen alles, was sonst von ihnen erzählt: Links, Lesezeichen und Namen, die zu ihnen führen, ihre Formularfelder, ihr Text für Screenreader und Bilder, die nur sie benutzt haben. Einzelheiten stehen in [seiten-loeschen.md](seiten-loeschen.md#speichern).
 - **Gepackt** werden je 200 Objekte zusammen, die Querverweise ebenso. Die Datei braucht deshalb mindestens PDF 1.5.
-- **Titel, Autor und Datum** bleiben auch bei beschädigten Dateien erhalten, eigene Zusatzfelder dort nicht.
+- **Titel, Autor, Datum und eigene Zusatzfelder** der Dokumentinfo bleiben erhalten. Bei beschädigten Dateien ist nicht sicher, welche Dokumentinfo gilt; dort bleiben nur die Felder, die der PDF-Standard nennt.
 - **Beschädigte Dateien** sind danach wieder heil. Drei Testdateien öffnet Windows erst in der neuen Fassung.
 
 ### Markierung

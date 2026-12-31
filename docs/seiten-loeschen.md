@@ -76,7 +76,7 @@ Nach dem Verschieben hängt Blatt nur an. Nach dem Löschen schreibt es die Date
 | Seitennamen | neu geschrieben für die neue Reihenfolge, auch beim Anhängen |
 | Private Daten anderer Programme, Artikel-Fäden, Vorschaubilder in den Metadaten | Illustrator legt dort zum Beispiel die ganze Datei noch einmal ab |
 
-**Was bleibt:** Titel, Autor und Stichwörter des Dokuments, angehängte Dateien und Skripte. Sie gehören zum ganzen Dokument. Heißt der Titel wie die Überschrift einer gelöschten Seite, steht er weiter in der Datei.
+**Was bleibt:** Titel, Autor, Stichwörter und eigene Zusatzfelder des Dokuments, angehängte Dateien und Skripte. Sie gehören zum ganzen Dokument. Heißt der Titel wie die Überschrift einer gelöschten Seite, steht er weiter in der Datei.
 
 **Links, die ihre Seite nur mit einer Nummer nennen,** würden nach dem Verschieben falsch führen. Blatt findet sie beim Speichern und schreibt solche Dateien neu. Im Testkorpus gibt es keine.
 

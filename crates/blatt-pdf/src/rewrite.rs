@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hasher};
 
 use blatt_crypt::Cipher;
+use hayro_syntax::Pdf;
 use hayro_syntax::metadata::Metadata;
 use hayro_syntax::object::dict::keys::{INFO, LENGTH, PAGE, PAGES, PIECE_INFO, TYPE};
-use hayro_syntax::object::{DateTime, Dict, Name, Object, ObjectIdentifier};
+use hayro_syntax::object::{DateTime, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use crate::annotation::Objects;
@@ -114,10 +115,7 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     let mut entries = b"/Root".to_vec();
     write::reference(&mut entries, catalog);
     let mut info = Vec::new();
-    match trailer
-        .as_ref()
-        .and_then(|trailer| trailer.get::<Dict<'_>>(INFO))
-    {
+    match trailer.as_ref().and_then(|trailer| about(pdf, trailer)) {
         Some(dict) => write::entries(&mut info, &dict, &[], &mut numbers),
         // hayro does not tell which trailer it has found, but what that says about the file.
         None => describe(&mut info, pdf.metadata()),
@@ -189,6 +187,15 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         .filter(|()| out.len() <= MAX_LEN)
         .ok_or(EditError::TooLarge)?;
     Ok(out)
+}
+
+/// Returns what the file says about itself, for example its title.
+fn about<'a>(pdf: &'a Pdf, trailer: &Dict<'a>) -> Option<Dict<'a>> {
+    match trailer.get_raw::<Dict<'_>>(INFO)? {
+        // The trailer has been read on its own, so it does not find any objects.
+        MaybeRef::Ref(id) => pdf.xref().get::<Dict<'_>>(id.into()),
+        MaybeRef::NotRef(dict) => Some(dict),
+    }
 }
 
 fn is_page_or_tree(dict: &Dict<'_>) -> bool {

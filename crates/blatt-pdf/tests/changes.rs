@@ -812,3 +812,41 @@ fn signatures_are_told_from_fields_for_one() {
     assert!(!is_signed("", "/Perms << /UR3 6 0 R >>"));
     assert!(!open(pages(1)).unwrap().is_signed());
 }
+
+#[test]
+fn a_rewritten_file_says_everything_about_itself_that_it_has_said() {
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>";
+    let info = "<< /Title (Own) /Trapped /False /Company (Of the author) /Banner 6 0 R >>";
+    let written = |info: &str, end: &str| {
+        let objects = [
+            (1, 0, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, 0, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+            (3, 0, page),
+            (4, 0, page),
+            (5, 0, info),
+            (6, 0, "(More)"),
+        ];
+        let original = open(file(&objects, &format!("/Size 7 /Root 1 0 R {end}"))).unwrap();
+        let mut changes = Changes::none(2);
+        changes.pages.remove(0);
+        original.rewrite(&changes).unwrap()
+    };
+    // Nearly all files have it as an object of its own, but the standard does not ask for that.
+    for new in [
+        written(info, "/Info 5 0 R"),
+        written("null", &format!("/Info {info}")),
+    ] {
+        let pdf = Pdf::new(Arc::new(new)).unwrap();
+        let mut dicts = pdf.objects().into_iter().filter_map(Object::into_dict);
+        let info = dicts.find(|dict| dict.contains_key("Title")).unwrap();
+        for (key, text) in [
+            ("Title", "Own"),
+            ("Company", "Of the author"),
+            ("Banner", "More"),
+        ] {
+            let value = info.get::<hayro_syntax::object::String<'_>>(key);
+            assert_eq!(value.expect(key).as_bytes(), text.as_bytes());
+        }
+        assert!(info.contains_key("Trapped"));
+    }
+}
