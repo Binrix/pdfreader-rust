@@ -30,6 +30,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 /// Reads the objects of a file from its start to its end, without the cross-references.
 public class Pdf {
@@ -217,6 +218,13 @@ public class Pdf {
         return ((Name)value).Text;
     }
 
+    /// Whether everybody can read the metadata of the document, given the value of /Encrypt.
+    public static bool HasOpenMetadata(Dictionary<string, object> encryption) {
+        object value;
+        encryption.TryGetValue("EncryptMetadata", out value);
+        return value is Word && ((Word)value).Text == "false";
+    }
+
     public object Follow(object value) {
         var reference = value as Reference;
         return reference == null ? value : Items[reference.Number].Value;
@@ -227,12 +235,20 @@ public class Pdf {
     public List<string> Decrypt(byte[] key, string cipher) {
         var encryption = Trailer["Encrypt"] as Reference;
         var texts = new List<string>();
+        bool isOpen = HasOpenMetadata((Dictionary<string, object>)Follow(Trailer["Encrypt"]));
         foreach (var item in Items.Values) {
             if (encryption != null && encryption.Number == item.Number) continue;
             if (item.Kind == "XRef") continue;
             var itemKey = KeyOf(key, cipher, item);
             Add(texts, item.Value, bytes => Decrypt(itemKey, cipher, bytes));
             if (item.Data == null) continue;
+            // That is metadata which everybody can read, and it says so. The small pictures of pages
+            // in there go as soon as a page goes.
+            if (isOpen && item.Kind == "Metadata") {
+                string pictures = @"<(\w+:Thumbnails)>.*?</\1>";
+                texts.Add("open " + Regex.Replace(Latin.GetString(item.Data), pictures, ""));
+                continue;
+            }
             var data = Decrypt(itemKey, cipher, item.Data);
             if (item.Kind != "ObjStm") {
                 texts.Add(Describe(data));
@@ -333,6 +349,7 @@ function Find-Key($pdf, $dict) {
             }
             continue
         }
+        $open = if ([Pdf]::HasOpenMetadata($dict)) { [byte[]](255, 255, 255, 255) }
         $length = if ([int]$dict['V'] -eq 1) { 5 } else { [int]$dict['Length'] / 8 }
         $id = $pdf.Follow($pdf.Trailer['ID'])
         $id = if ($id) { $id[0] } else { New-Object byte[] 0 }
@@ -348,7 +365,7 @@ function Find-Key($pdf, $dict) {
         }
         foreach ($try in (Get-Padded $bytes), (Get-Padded $behind)) {
             $flags = [BitConverter]::GetBytes([int][long]$dict['P'])
-            $hash = $md5.ComputeHash((Join-Bytes $try $o $flags $id))
+            $hash = $md5.ComputeHash((Join-Bytes $try $o $flags $id $open))
             if ($revision -ge 3) {
                 foreach ($i in 1..50) { $hash = $md5.ComputeHash((Get-Start $hash $length)) }
             }
