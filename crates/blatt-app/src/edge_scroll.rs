@@ -5,8 +5,12 @@ use std::time::Duration;
 /// Width of the strip inside the view that counts as past its edge, in logical
 /// pixels. In a maximized window the mouse cannot get any further out.
 const STRIP: f32 = 12.0;
+/// The same for a list, where nobody has to point at something right at the edge. The way through
+/// it can be long, so there is room to choose how fast to go.
+const LIST_STRIP: f32 = 48.0;
 /// Speed per logical pixel past the edge, in logical pixels per second.
 const GAIN: f32 = 18.0;
+const LIST_GAIN: f32 = 30.0;
 /// Highest speed in logical pixels per second, about three pages of text.
 const FASTEST: f32 = 4000.0;
 
@@ -15,6 +19,8 @@ const FASTEST: f32 = 4000.0;
 pub struct EdgeScroll {
     /// Where the button was pressed, in logical pixels of the view.
     press: (f32, f32),
+    strip: f32,
+    gain: f32,
     /// Movement of less than a device pixel that is still to be made.
     rest: (f64, f64),
 }
@@ -24,7 +30,18 @@ impl EdgeScroll {
     pub fn new(press: (f32, f32)) -> Self {
         Self {
             press,
+            strip: STRIP,
+            gain: GAIN,
             rest: (0.0, 0.0),
+        }
+    }
+
+    /// Does the same for a list from which rows are taken to another place.
+    pub fn in_list(press: (f32, f32)) -> Self {
+        Self {
+            strip: LIST_STRIP,
+            gain: LIST_GAIN,
+            ..Self::new(press)
         }
     }
 
@@ -33,9 +50,17 @@ impl EdgeScroll {
     /// All of these are in logical pixels.
     pub fn speed(&self, at: (f32, f32), size: (f32, f32)) -> (f32, f32) {
         (
-            speed(at.0, size.0, self.press.0),
-            speed(at.1, size.1, self.press.1),
+            self.speed_along(at.0, size.0, self.press.0),
+            self.speed_along(at.1, size.1, self.press.1),
         )
+    }
+
+    fn speed_along(&self, at: f32, size: f32, press: f32) -> f32 {
+        // Selecting a word right at the edge must not scroll it away.
+        let before = self.strip.min(press).max(0.0);
+        let after = self.strip.min(size - press).max(0.0);
+        let past = (at - before).min(0.0) + (at - (size - after)).max(0.0);
+        (past * self.gain).clamp(-FASTEST, FASTEST)
     }
 
     /// Returns how many whole device pixels to scroll after the time `elapsed`.
@@ -51,14 +76,6 @@ impl EdgeScroll {
             take(&mut self.rest.1, speed.1),
         )
     }
-}
-
-fn speed(at: f32, size: f32, press: f32) -> f32 {
-    // Selecting a word right at the edge must not scroll it away.
-    let before = STRIP.min(press).max(0.0);
-    let after = STRIP.min(size - press).max(0.0);
-    let past = (at - before).min(0.0) + (at - (size - after)).max(0.0);
-    (past * GAIN).clamp(-FASTEST, FASTEST)
 }
 
 #[cfg(test)]
@@ -88,6 +105,17 @@ mod tests {
         assert_eq!(edge.speed((790.0, 8.0), SIZE), (0.0, 0.0));
         let (across, down) = edge.speed((801.0, -1.0), SIZE);
         assert!(across > 0.0 && down < 0.0);
+    }
+
+    #[test]
+    fn a_list_goes_faster_before_the_mouse_is_out_of_it() {
+        let list = EdgeScroll::in_list((100.0, 300.0));
+        let down = |y| list.speed((100.0, y), SIZE).1;
+        assert_eq!((down(300.0), down(552.0)), (0.0, 0.0));
+        // Some pages in a second, and more than one of them in any case.
+        assert!(down(560.0) > 200.0 && down(599.0) > 1000.0);
+        assert!(down(1.0) < -1000.0);
+        assert_eq!(down(9000.0), FASTEST);
     }
 
     #[test]

@@ -685,7 +685,7 @@ fn pages_script() -> VecDeque<Act> {
     script
 }
 
-/// Turns a page again and again, then all pages, and saves in between.
+/// Turns, deletes and moves a page again and again, then turns all pages, and saves in between.
 fn edit_script() -> VecDeque<Act> {
     let turn = [
         Act::Press(Command::RotateRight),
@@ -707,8 +707,22 @@ fn edit_script() -> VecDeque<Act> {
     script.extend([turn; 12].concat());
     script.extend([Act::ChangeReport, Act::Phase("undo")]);
     script.extend([undo; 11].concat());
+    for (name, command) in [
+        ("delete a page", Command::DeletePages),
+        ("move a page", Command::MovePagesDown),
+    ] {
+        let change = [Act::Press(command), Act::Sharp, Act::Wait(0.15)];
+        script.extend([Act::ChangeReport, Act::Phase(name)]);
+        script.extend([change; 9].concat());
+        script.extend([Act::ChangeReport, Act::Phase("undo")]);
+        script.extend([undo; 9].concat());
+    }
     script.extend([Act::ChangeReport, Act::Phase("save")]);
     script.extend([[Act::Save, Act::Wait(0.1)]; 7].concat());
+    script.extend([Act::Phase("save without a page")]);
+    script.extend([Act::Press(Command::DeletePages), Act::Sharp]);
+    script.extend([[Act::Save, Act::Wait(0.4)]; 5].concat());
+    script.extend([Act::Press(Command::Undo), Act::Sharp]);
     script.extend([Act::Phase("turn all pages"), Act::SelectPages]);
     script.extend([turn; 5].concat());
     script.extend([
@@ -881,6 +895,30 @@ fn check_script() -> VecDeque<Act> {
             Act::Press(by),
             Act::Wait(0.1),
         ]);
+    }
+    // The pages take their pictures, matches and selected text along to other places.
+    for zoom in [100, 33, 67] {
+        script.extend([Act::Zoom("with pages that come and go", zoom), Act::Wait(0.1)]);
+        for command in [
+            Command::DeletePages,
+            Command::MovePagesDown,
+            Command::MovePagesDown,
+            Command::RotateRight,
+            Command::DeletePages,
+            Command::Undo,
+            Command::MovePagesUp,
+            Command::DeletePages,
+        ] {
+            script.extend([
+                Act::Press(command),
+                wheel(125.0, 0.04, 0.2),
+                Act::FindStep(1),
+                Act::Wait(0.05),
+            ]);
+        }
+        script.extend([Act::Hold(Command::Undo, 0.4), Act::Hold(Command::Redo, 0.2)]);
+        script.extend([Act::Hold(Command::DeletePages, 0.2), wheel(-250.0, 0.04, 0.3)]);
+        script.extend([Act::Hold(Command::Undo, 0.5), Act::Wait(0.1)]);
     }
     script.push_back(Act::SelectPages);
     for command in [Command::RotateRight, Command::RotateLeft, Command::Undo] {

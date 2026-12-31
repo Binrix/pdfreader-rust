@@ -451,8 +451,6 @@ mod tests {
         pixels.bytes_mut().copy_from_slice(&shades);
         let tile = GpuTile {
             id: 1,
-            page: 0,
-            revision: 0,
             scale: 1.0,
             x: 0,
             y: 0,
@@ -461,6 +459,8 @@ mod tests {
             pixels,
         };
         Drawable {
+            page: 0,
+            revision: 0,
             tile: Arc::new(tile),
             src: Rect::new(0.0, 0.0, 2.0, 2.0),
             dst: Rect::new(0.0, 0.0, size, size),

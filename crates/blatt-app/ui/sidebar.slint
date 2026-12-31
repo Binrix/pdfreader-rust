@@ -362,13 +362,13 @@ component Thumbnail inherits Rectangle {
         width: root.thumb.image.width * 1phx + 2 * self.frame;
         height: root.thumb.image.height * 1phx + 2 * self.frame;
         background: root.current ? Theme.accent : Theme.line;
+        opacity: root.thumb.dragged ? 0.45 : 1;
         Rectangle {
             x: page.frame;
             y: page.frame;
             width: root.thumb.image.width * 1phx;
             height: root.thumb.image.height * 1phx;
             background: white;
-            opacity: root.thumb.dragged ? 0.45 : 1;
             Image {
                 width: 100%;
                 height: 100%;

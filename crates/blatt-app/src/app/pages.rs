@@ -198,7 +198,7 @@ impl App {
             press: at,
             at,
             is_moving: false,
-            edge: EdgeScroll::new(at),
+            edge: EdgeScroll::in_list(at),
         });
     }
 
