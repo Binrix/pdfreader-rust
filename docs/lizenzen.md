@@ -1,8 +1,8 @@
 # Lizenzen der Abhängigkeiten
 
-Stand: 29. Dezember 2026 · nach Schritt 16 aus dem [Fahrplan](fahrplan.md) · **Keine Rechtsberatung**
+Stand: 31. Dezember 2026 · Schritt 17 aus dem [Fahrplan](fahrplan.md), ergänzt mit Schritt 28 · **Keine Rechtsberatung**
 
-Blatt zeigt unter „About Blatt“ → „Licenses“ alles an, was von anderen im Programm steckt, mit den Texten aller Lizenzen. Für Windows sind das 222 Pakete, die Standardbibliothek von Rust und sechs weitere Teile wie Schriften und Zeichentabellen.
+Blatt zeigt unter „About Blatt“ → „Licenses“ alles an, was von anderen im Programm steckt, mit den Texten aller Lizenzen. Für Windows sind das 238 Pakete, die Standardbibliothek von Rust und sechs weitere Teile wie Schriften und Zeichentabellen.
 
 **Kein Hindernis unter Windows und macOS:** Alle Lizenzen erlauben die Weitergabe, solange die Texte mitkommen. Unter Linux ist ein Punkt offen, siehe [unten](#offen).
 
@@ -12,7 +12,7 @@ In die Liste gehört nur, was im fertigen Programm landet. `Cargo.lock` nennt gu
 
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
-| Pakete im Programm | 222 | 309 | 230 |
+| Pakete im Programm | 238 | 324 | 246 |
 | verschiedene Lizenztexte | 49 | 66 | 50 |
 
 **Aus den Spikes ist nichts im Programm übrig.** Geprüft am 29. Dezember 2026:
@@ -24,6 +24,7 @@ In die Liste gehört nur, was im fertigen Programm landet. `Cargo.lock` nennt gu
 | `tools/render-spike` | Nicht im Programm. Misst die Renderer und wird nach jeder neuen Version von hayro gebraucht |
 | Prototypen mit Slint und iced (`spikes/`) | Entfernt, liegen in der Git-Historie |
 | `blatt-pdf`, `blatt-doc`, `blatt-save` | Seit Schritt 22 im Programm. Sie bringen kein neues Paket mit: `hayro-syntax`, `miniz_oxide` und `windows` waren über hayro und Slint schon da |
+| `blatt-crypt` | Seit Schritt 28 im Programm, mit 15 neuen Paketen von RustCrypto und `getrandom`, alle unter Apache 2.0. Welche das sind, steht in [verschluesselt-speichern.md](verschluesselt-speichern.md#pakete) |
 | `blatt-api`, `blatt-plugin-host` | Nicht im Programm. Keine Reste, sondern der Anfang der Erweiterungen, ohne fremde Pakete |
 
 ## Welche Lizenzen
@@ -32,7 +33,7 @@ Viele Pakete bieten mehrere Lizenzen an. Blatt nutzt sie dann unter Apache 2.0, 
 
 | Lizenz | Pakete | Pflicht |
 | --- | --- | --- |
-| Apache 2.0 | 150 | Text mitgeben |
+| Apache 2.0 | 166 | Text mitgeben |
 | MIT, BSD, ISC | 36 | Text mit Copyright mitgeben |
 | Unicode 3.0 | 22 | Text mitgeben |
 | Slint Royalty-free 2.0 | 7 | `AboutSlint` im Programm, siehe [lizenz-slint.md](lizenz-slint.md) |

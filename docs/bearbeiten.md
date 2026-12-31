@@ -1,6 +1,6 @@
 # Bearbeiten 0.2: Plan
 
-Stand: 30. Dezember 2026 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)) und 22 ([drehen-speichern.md](drehen-speichern.md))
+Stand: 31. Dezember 2026 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)), 22 ([drehen-speichern.md](drehen-speichern.md)) und 28 ([verschluesselt-speichern.md](verschluesselt-speichern.md))
 
 Mit 0.2 lassen sich in Blatt Seiten drehen, löschen, verschieben und einfügen, Text markieren, Notizen und Freihandlinien setzen, Formulare ausfüllen und alles in derselben PDF speichern.
 
@@ -13,7 +13,7 @@ Alle drei sind am 29. Dezember 2026 gefallen.
 **1. Womit schreiben?** PDFs schreibt eigener Code auf hayro-syntax, die Kryptografie kommt aus fertigen Bibliotheken.
 
 - **Warum nicht lopdf**, wie bisher im Konzept vorgesehen: Es wäre ein zweiter Parser neben hayro und kann beschädigte Dateien anders verstehen als die Anzeige.
-- **Kein Verschlüsselungsverfahren schreiben wir selbst.** Woher sie kommen, steht bei Schritt 28.
+- **Kein Verschlüsselungsverfahren schreiben wir selbst.** Woher sie kommen, steht in [verschluesselt-speichern.md](verschluesselt-speichern.md#pakete).
 - **Der Preis:** Die Regeln des PDF-Standards, was womit verschlüsselt wird, müssen wir selbst umsetzen. lopdf bringt sie mit.
 
 **2. Was passiert beim Speichern mit Gelöschtem?** Löschen heißt löschen: Es verschwindet wirklich aus der Datei.
@@ -92,7 +92,7 @@ Ein Wegwerf-Programm mit gut 220 Zeilen hat beide Wege an den 100 Testdateien au
 
 **Zwei Fehler des Versuchs** hat Schritt 21 gefunden: Seine Markierung verdeckte den Text, statt ihn durchscheinen zu lassen, und sieben der 94 neu geschriebenen Dateien waren verschlüsselt und danach nicht mehr. Die Zahlen oben gelten für den Versuch, die heutigen stehen in [pdf-schreiben.md](pdf-schreiben.md#geprüft).
 
-**Nicht geprüft:** Formularfelder, Notizen und Freihand, Anhängen an verschlüsselte Dateien, Acrobat und andere Leser. Das Speichern auf die Platte und den Austausch in der App hat Schritt 22 geprüft.
+**Nicht geprüft:** Formularfelder, Notizen und Freihand, Acrobat und andere Leser. Das Speichern auf die Platte und den Austausch in der App hat Schritt 22 geprüft, verschlüsselte Dateien Schritt 28.
 
 ## Schritte
 
@@ -107,12 +107,12 @@ Wie bisher bekommt jeder Schritt eine eigene Sitzung und einen eigenen Branch.
 | 25 | Notizen | mittel | 24 |
 | 26 | Freihand | mittel | 24 |
 | 27 | Formulare ausfüllen | groß | 22 |
-| 28 | Verschlüsselte Dateien speichern | mittel | 21 |
+| 28 | Verschlüsselte Dateien speichern, erledigt | mittel | 21 |
 | 29 | Seiten aus einer anderen PDF einfügen | mittel | 23 |
 | 30 | Nach einem Absturz wiederherstellen | klein | 22 |
 | 31 | Abschluss | mittel | alle |
 
-Schritt 28 kann neben den anderen laufen, weil er fast nur `blatt-pdf` und die Passwortprüfung in `blatt-text` betrifft. Die übrigen ändern dieselben Stellen der App und kommen besser nacheinander.
+Die offenen Schritte ändern dieselben Stellen der App und kommen besser nacheinander.
 
 ### 21 PDFs schreiben
 
@@ -154,18 +154,7 @@ Grenzen, die Blatt dem Nutzer sagt: Es führt kein JavaScript aus, Summen rechne
 
 ### 28 Verschlüsselte Dateien speichern
 
-Eine geschützte Datei bleibt beim Speichern geschützt, mit denselben Passwörtern und Verboten. Bis dahin lässt sich in solchen Dateien nichts ändern, und Blatt sagt das.
-
-| Teil | Woher |
-| --- | --- |
-| AES, RC4, MD5, SHA-2 | RustCrypto: `aes`, `cbc`, `rc4`, `md-5`, `sha2`, mit Unterpaketen rund 15 |
-| Zufallswerte | vom Betriebssystem, über `getrandom` |
-| den Schlüssel der Datei aus dem Passwort berechnen | eigener Code nach ISO 32000-2, mit den Verfahren von oben |
-| jeden neuen Text und Datenblock verschlüsseln | ebenso, immer mit dem Verfahren, das die Datei schon benutzt |
-
-Die Angaben zu Passwörtern und Verboten in der Datei (`/Encrypt`) ändert Blatt nicht. RC4 und MD5 gelten als gebrochen. Blatt nimmt sie nur bei Dateien, deren Verschlüsselung sie schon benutzt.
-
-Dasselbe gilt dann auch für die Passwortabfrage: Ihr selbst geschriebenes MD5 und RC4 in `blatt-text/src/crypto.rs` wird durch die Bibliotheken ersetzt. hayro entschlüsselt beim Lesen weiter mit seinem eigenen Code.
+**Erledigt**, siehe [verschluesselt-speichern.md](verschluesselt-speichern.md). Eine geschützte Datei bleibt beim Speichern geschützt, mit denselben Passwörtern und Verboten. Die Verfahren kommen aus RustCrypto, eigener Code sind nur die Regeln von ISO 32000-2. Blatt nimmt immer das Verfahren, das die Datei schon benutzt, RC4 und MD5 also nur in Dateien, die damit verschlüsselt sind.
 
 Fertig, wenn für RC4, AES-128 und AES-256 (Revision 5 und 6), beim Anhängen und beim Neuschreiben, gilt:
 
@@ -180,7 +169,7 @@ Per Dialog oder durch Ablegen auf den Miniaturen. Mitkopiert wird alles, was die
 
 ### 30 Nach einem Absturz wiederherstellen
 
-Blatt legt den Anhang ungespeicherter Änderungen im Ordner seiner Einstellungen ab und bietet ihn beim nächsten Öffnen der Datei an. Bei geschützten Dateien entfällt das, bis der Anhang verschlüsselt ist.
+Blatt legt den Anhang ungespeicherter Änderungen im Ordner seiner Einstellungen ab und bietet ihn beim nächsten Öffnen der Datei an. Bei geschützten Dateien ist der Anhang seit Schritt 28 verschlüsselt wie die Datei selbst.
 
 ### 31 Abschluss
 

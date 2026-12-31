@@ -10,6 +10,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | Crate | Aufgabe |
 |---|---|
 | `blatt-pdf` | PDF-Kern: schreibt Änderungen in PDFs, angehängt oder die ganze Datei neu. Liest über hayro-syntax. Ohne Oberfläche. |
+| `blatt-crypt` | Verschlüsselung von PDFs nach ISO 32000-2: vom Passwort zum Schlüssel der Datei, und was womit verschlüsselt wird. Alle Verfahren kommen aus RustCrypto, keines ist selbst geschrieben. |
 | `blatt-file` | Eine PDF-Datei im Speicher mit ihrem Passwort. Alles, was ein Dokument öffnet, nimmt sie entgegen. |
 | `blatt-render` | `Renderer`-Trait, Kachelraster, Abbruch und Prioritäten. Das Backend (PDFium oder hayro) ist austauschbar. |
 | `blatt-render-pdfium` | PDFium-Backend: ein Worker-Thread besitzt Bibliothek und Dokumente, Aufrufe laufen als Nachrichten. |
@@ -54,7 +55,7 @@ git config core.hooksPath .githooks
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
-Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md)
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md), geschützte Dateien ändern: [docs/verschluesselt-speichern.md](docs/verschluesselt-speichern.md)
 
 Wie Blatt PDFs schreibt, und wie sich das am Korpus prüfen lässt: [docs/pdf-schreiben.md](docs/pdf-schreiben.md)
 

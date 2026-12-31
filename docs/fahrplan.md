@@ -1,6 +1,6 @@
 # Fahrplan
 
-Stand: 30. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
+Stand: 31. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
 
 Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte „wartet auf“ zeigt, was vorher fertig sein muss.
 
@@ -23,12 +23,13 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 14 | Trefferliste | Dritter Reiter der Seitenleiste mit Text und Seite zu jedem Treffer. 120 Bilder/s auch bei 684.633 Treffern, Start und Suche unverändert. [trefferliste.md](trefferliste.md) |
 | 15 | Einzel- und Doppelseite | Zwei Seiten nebeneinander, auf Wunsch mit einzelner Titelseite, und Blättern statt Scrollen. Umgeblätterte Seiten sind in Textdokumenten nach höchstens 11 ms scharf, die bisherige Ansicht ist so schnell wie vorher. [seitenanordnung.md](seitenanordnung.md) |
 | 16 | Drucken | Strg+P mit dem Druckdialog von Windows, über die eigene Crate `blatt-print`. Jede Seite passend auf dem Papier, rund 0,35 bis 0,6 s je Seite bei 600 dpi, Fortschritt und Abbrechen im Fenster. Auf Papier sind drei Testseiten geprüft, der Rest nur nach PDF; Linux und macOS fehlen. Start und Bildrate unverändert. [drucken.md](drucken.md) |
-| 17 | Lizenzliste | „Licenses“ im Über-Dialog zeigt alle 222 fremden Pakete, Schriften und Tabellen im Programm mit ihren Lizenztexten. `cargo run -p licenses` schreibt die Listen für Windows, Linux und macOS, ein Test hält sie aktuell. Aus den Spikes ist nichts im Programm übrig. Start unverändert. [lizenzen.md](lizenzen.md) |
+| 17 | Lizenzliste | „Licenses“ im Über-Dialog zeigt alle fremden Pakete, Schriften und Tabellen im Programm mit ihren Lizenztexten. `cargo run -p licenses` schreibt die Listen für Windows, Linux und macOS, ein Test hält sie aktuell. Aus den Spikes ist nichts im Programm übrig. Start unverändert. [lizenzen.md](lizenzen.md) |
 | 18 | Druck- und Kopierverbote | Verbietet eine PDF das Drucken oder Kopieren, tut Blatt es nicht und sagt, warum. Lesen, Suchen und Auswählen bleiben erlaubt. Geprüft wird erst beim Drucken oder Kopieren, meist in Mikrosekunden. [textauswahl.md](textauswahl.md#kopierverbot) |
 | 19 | Passwortabfrage | Geschützte PDFs öffnen mit ihrem Passwort, auf jedem Weg und auch beim Start. Das Passwort des Eigentümers hebt Druck- und Kopierverbote auf. Gespeichert wird es nirgends. Start unverändert. [passwort.md](passwort.md) |
 | 20 | Pipeline | GitHub baut Blatt nach jedem Push für Windows, Linux und macOS, startet es zur Probe, lässt die Tests laufen und legt die Programme zum Herunterladen bereit. Für den Mac ist es eine App für beide Prozessoren. [pipeline.md](pipeline.md) |
-| 21 | PDFs schreiben | `blatt-pdf` hängt Änderungen an oder schreibt die Datei neu, noch ohne Oberfläche: Seiten drehen, umsortieren, weglassen, Text markieren. Anhängen dauert mit erneutem Öffnen im Median 0,03 ms, bei 1.298 Seiten 11 ms. Von 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, pixelgleich und zusammen etwas kleiner als vorher. Verschlüsselte lehnt Blatt bis Schritt 28 ab. [pdf-schreiben.md](pdf-schreiben.md) |
+| 21 | PDFs schreiben | `blatt-pdf` hängt Änderungen an oder schreibt die Datei neu, noch ohne Oberfläche: Seiten drehen, umsortieren, weglassen, Text markieren. Anhängen dauert mit erneutem Öffnen im Median 0,03 ms, bei 1.298 Seiten 11 ms. Von 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, pixelgleich und zusammen etwas kleiner als vorher. Verschlüsselte kamen mit Schritt 28 dazu. [pdf-schreiben.md](pdf-schreiben.md) |
 | 22 | Drehen, rückgängig, speichern | Seiten drehen, einzeln oder mehrere auf einmal, mit Strg+Z auch über das Speichern hinweg. Eine gedrehte Textseite steht nach 4 ms da und ist nach 9 bis 21 ms neu gezeichnet. Strg+S dauert bei 18 MB 18 ms und lässt das Original bei jedem Abbruch heil. Vor ungespeicherten, signierten und beschädigten Dateien fragt Blatt. 87 der 100 Testdateien lassen sich drehen und speichern. Start und Bildrate unverändert. [drehen-speichern.md](drehen-speichern.md) |
+| 28 | Verschlüsselte Dateien speichern | Geschützte Dateien lassen sich ändern und bleiben geschützt, mit denselben Passwörtern und Verboten, für RC4, AES-128 und AES-256. Alle Verfahren kommen aus RustCrypto, auch die der Passwortabfrage. .NET und der PDF-Leser von Windows bestätigen das Ergebnis. Passt der Schlüssel nicht zur Datei, speichert Blatt nicht. Unverschlüsselte Dateien ergeben dieselben Bytes, Start unverändert. [verschluesselt-speichern.md](verschluesselt-speichern.md) |
 
 ### Code-Bewertung
 
@@ -62,7 +63,7 @@ Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [K
 
 ## Bearbeiten 0.2
 
-Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Die Schritte 21 und 22 sind erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
+Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Die Schritte 21, 22 und 28 sind erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
 
 | # | Schritt | wartet auf |
 |---|---|---|
@@ -71,7 +72,6 @@ Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 T
 | 25 | Notizen | 24 |
 | 26 | Freihand | 24 |
 | 27 | Formulare ausfüllen | – |
-| 28 | Verschlüsselte Dateien speichern | – |
 | 29 | Seiten aus einer anderen PDF einfügen | 23 |
 | 30 | Nach einem Absturz wiederherstellen | – |
 | 31 | Abschluss mit Code-Bewertung und „Bereinigt speichern“ | alle |
