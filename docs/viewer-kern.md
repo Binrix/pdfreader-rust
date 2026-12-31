@@ -25,7 +25,7 @@ UI: pro Bild Viewer::frame() ─► Seitenflächen + Kacheln mit src/dst
 | `set_viewport(Rect) -> Plan` | Viewport in Geräte-Pixeln des Dokuments; der Kern übernimmt ihn unverändert, das Scrollen bleibt bei der Oberfläche. Ein leerer Viewport verwirft nichts. Beim Blättern verschiebt eine neue Höhe die Reihen; der Viewport geht mit seiner Reihe mit |
 | `set_zoom(zoom, anker) -> Plan` | Der Dokumentpunkt unter dem Anker (relativ zum Viewport) bleibt stehen; den neuen Viewport liest die UI mit `viewport()` zurück |
 | `set_device_scale(s) -> Plan` | Monitorwechsel: neues Layout, der Viewport wächst mit und behält seine Mitte |
-| `revise(seiten, zoom, stelle) -> Plan` | Einzelne Seiten sehen ab jetzt anders aus. Alle anderen behalten ihre Kacheln. Was von den geänderten im Blick ist, dreht der Kern mit und zeigt es, bis die neuen Kacheln da sind; späte Ergebnisse von vorher verfallen. Siehe [drehen-speichern.md](drehen-speichern.md) |
+| `revise(änderungen, zoom, stelle) -> Plan` | Einzelne Seiten sehen ab jetzt anders aus, oder es kommen, gehen und wandern welche. Alle anderen behalten ihre Kacheln und nehmen sie an ihren neuen Platz mit. Was von den geänderten im Blick ist, dreht der Kern mit und zeigt es, bis die neuen Kacheln da sind; späte Ergebnisse von vorher verfallen. Siehe [drehen-speichern.md](drehen-speichern.md) und [seiten-loeschen.md](seiten-loeschen.md) |
 | `plan() -> Plan` | den aktuellen Plan noch einmal holen, etwa weil zurückgehaltene Aufträge jetzt laufen können |
 | `set_budget(bytes) -> Plan` | Budget ändern und sofort verdrängen |
 | `Job::cut(&Tile) -> Outcome` | schneidet die gerenderte Kachel in GPU-Kacheln; gehört auf den Render-Thread |

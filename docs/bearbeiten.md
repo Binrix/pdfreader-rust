@@ -1,6 +1,6 @@
 # Bearbeiten 0.2: Plan
 
-Stand: 30. Dezember 2026 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)) und 22 ([drehen-speichern.md](drehen-speichern.md))
+Stand: 31. Dezember 2026 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)), 22 ([drehen-speichern.md](drehen-speichern.md)) und 23 ([seiten-loeschen.md](seiten-loeschen.md))
 
 Mit 0.2 lassen sich in Blatt Seiten drehen, löschen, verschieben und einfügen, Text markieren, Notizen und Freihandlinien setzen, Formulare ausfüllen und alles in derselben PDF speichern.
 
@@ -102,7 +102,7 @@ Wie bisher bekommt jeder Schritt eine eigene Sitzung und einen eigenen Branch.
 | --- | --- | --- | --- |
 | 21 | PDFs schreiben, erledigt | groß | – |
 | 22 | Drehen, rückgängig, speichern, erledigt | groß | 21 |
-| 23 | Seiten löschen und verschieben | mittel | 22 |
+| 23 | Seiten löschen und verschieben, erledigt | mittel | 22 |
 | 24 | Text markieren | mittel | 22 |
 | 25 | Notizen | mittel | 24 |
 | 26 | Freihand | mittel | 24 |
@@ -130,7 +130,9 @@ Fertig, wenn eine gedrehte Seite eines Textdokuments nach höchstens 50 ms zu se
 
 ### 23 Seiten löschen und verschieben
 
-In den Miniaturen, mit Mehrfachauswahl, Ziehen und Tastatur. Suche, Links, Gliederung und Seitennamen müssen danach stimmen. Zeigt etwas auf eine gelöschte Seite, fällt der Verweis weg. Hier greift Entscheidung 2. Den Inhalt der Seite entfernt `blatt-pdf` schon; es fehlen ihre Formularfelder, ihr Text in der Struktur für Screenreader und die Titel von Lesezeichen.
+**Erledigt**, siehe [seiten-loeschen.md](seiten-loeschen.md). In keiner der 23 mehrseitigen Testdateien, die sich ändern lassen, steht nach dem Speichern noch Text einer gelöschten Seite.
+
+In den Miniaturen, mit Mehrfachauswahl, Ziehen und Tastatur. Suche, Links, Gliederung und Seitennamen müssen danach stimmen. Zeigt etwas auf eine gelöschte Seite, fällt der Verweis weg. Hier greift Entscheidung 2. Den Inhalt der Seite entfernte `blatt-pdf` schon seit Schritt 21; dazu kamen ihre Formularfelder, ihr Text in der Struktur für Screenreader, Titel von Lesezeichen und Namen von Zielen.
 
 Fertig, wenn der Text einer gelöschten Seite nach dem Speichern nirgends mehr in der Datei steht.
 
@@ -150,7 +152,7 @@ Linien mit Maus und Stift, geglättet, dazu ein Radierer für ganze Striche.
 
 Textfelder, Kästchen, Optionsfelder und Auswahllisten. Blatt zeichnet den Inhalt selbst in die Datei, damit ihn jeder Leser zeigt.
 
-Grenzen, die Blatt dem Nutzer sagt: Es führt kein JavaScript aus, Summen rechnen sich also nicht von allein. Reine XFA-Formulare gehen nicht. Enthält ein Formular beides, wie die US-Steuerformulare im Testkorpus, füllt Blatt den normalen Teil aus und entfernt den XFA-Teil, weil er sonst alte Werte zeigt.
+Grenzen, die Blatt dem Nutzer sagt: Es führt kein JavaScript aus, Summen rechnen sich also nicht von allein. Reine XFA-Formulare gehen nicht. Enthält ein Formular beides, wie die US-Steuerformulare im Testkorpus, füllt Blatt den normalen Teil aus und entfernt den XFA-Teil, weil er sonst alte Werte zeigt. Beim Löschen von Seiten entfernt es ihn schon seit Schritt 23.
 
 ### 28 Verschlüsselte Dateien speichern
 

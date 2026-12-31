@@ -264,6 +264,11 @@ fn links_that_count_the_pages_are_corrected() {
     // Appended, they would lead to the wrong pages.
     assert!(original.needs_rewrite(&order(&[2, 0, 1])));
     assert!(!original.needs_rewrite(&Changes::none(3)));
+    // The same if only a name does, which is in the catalog itself.
+    let mut named = Book::new(2);
+    named.catalog = "/Dests << /end [1 /Fit] >>".into();
+    let named = Original::open(named.finish(&[])).unwrap();
+    assert!(named.needs_rewrite(&order(&[1, 0])));
     let moved = Original::open(linked()).unwrap();
     assert!(!moved.needs_rewrite(&order(&[3, 2, 1, 0])));
 

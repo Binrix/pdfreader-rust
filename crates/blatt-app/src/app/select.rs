@@ -416,6 +416,11 @@ impl App {
 
     /// Shows a short message, for good if no time is given.
     fn show_notice(&mut self, text: &str, time: Option<Duration>) {
+        // The check of all frames does not know what is below it.
+        #[cfg(feature = "pixel-check")]
+        if self.check.is_some() {
+            return;
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_notice(text.into());
         self.notice.stop();

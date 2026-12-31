@@ -1,8 +1,8 @@
 # PDFs schreiben
 
-Stand: 30. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md)
+Stand: 31. Dezember 2026 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in Schritt 23
 
-`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. Die App benutzt davon seit Schritt 22 das Drehen, siehe [drehen-speichern.md](drehen-speichern.md).
+`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren. Die App benutzt davon seit Schritt 22 das Drehen ([drehen-speichern.md](drehen-speichern.md)) und seit Schritt 23 das Umsortieren und Weglassen ([seiten-loeschen.md](seiten-loeschen.md)).
 
 Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
 
@@ -27,7 +27,7 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 | `append` | hängt an. Schnell, prüft das Ergebnis aber nicht |
 | `rewrite` | schreibt neu und prüft |
 | `check` | öffnet ein Ergebnis und vergleicht die Seitenzahl. Vor dem Speichern eines Anhangs Pflicht |
-| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite weggefallen oder das Original beschädigt ist |
+| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite weggefallen oder das Original beschädigt ist, und nach dem Umsortieren, wenn Links ihre Seiten nur mit einer Nummer nennen. Das herauszufinden dauert, also nicht auf dem UI-Thread fragen |
 | `is_damaged`, `is_signed` | sagen, was der Nutzer vor dem Speichern wissen sollte. Ein leeres Feld für eine Unterschrift zählt nicht als Signatur |
 
 | Fehler | Bedeutung |
@@ -53,6 +53,8 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 | `annotation` | Markierungen |
 | `xref` | Querverweise lesen und schreiben |
 | `missing` | Nummern finden, die die Datei benutzt, ohne das Objekt zu haben |
+| `traces` | was sonst noch von den Seiten erzählt: Links, Namen, Gliederung, Formular, Struktur für Screenreader, gemeinsame Ressourcen, Seitennamen |
+| `value` | Werte, die anders sind als im Original |
 | `write` | einzelne Werte und Objekte schreiben |
 | `id` | die Kennung der Datei (`/ID`) |
 | `signed` | ob jemand die Datei signiert hat |
@@ -63,12 +65,12 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 - **Querverweise liest Blatt noch einmal selbst.** hayro sagt weder, welche Form sie haben, noch ob es sie reparieren musste. Diese zweite Prüfung ist mit Absicht strenger: Jeder Eintrag muss auf sein Objekt zeigen. Im Zweifel gilt die Datei als beschädigt und wird nicht ergänzt.
 - **Neue Nummern** beginnen über der höchsten, die in irgendeinem Teil der Datei vorkommt. `/Size` allein reicht nicht, `pdfjs-mmtype1` gibt dort weniger an, als es enthält.
 - **Verweise ins Leere** sind in PDFs erlaubt und bedeuten „nichts“. Ihre Nummern vergibt Blatt nicht. Sonst zeigte so ein Verweis plötzlich auf das neue Objekt, und eine Markierung stünde auch auf einer fremden Seite.
-- **Umsortiert** bekommt die Datei einen flachen Seitenbaum. Was eine Seite vom alten Baum geerbt hat (Größe, Ausschnitt, Drehung, Schriften und Bilder), steht danach bei ihr selbst.
+- **Umsortiert** bekommt die Datei einen flachen Seitenbaum. Was eine Seite vom alten Baum geerbt hat (Größe, Ausschnitt, Drehung, Schriften und Bilder), steht danach bei ihr selbst. Seitennamen gehen mit ihren Seiten mit.
 
 ### Neu schreiben
 
 - **Hinein kommt,** was vom Katalog und von den verbliebenen Seiten aus erreichbar ist. Alles bekommt neue Nummern.
-- **Gelöschte Seiten** bleiben draußen, auch wenn noch ein Link oder ein Lesezeichen auf sie zeigt. Der Verweis führt dann ins Leere.
+- **Gelöschte Seiten** bleiben draußen, und mit ihnen alles, was sonst von ihnen erzählt: Links, Lesezeichen und Namen, die zu ihnen führen, ihre Formularfelder, ihr Text für Screenreader und Bilder, die nur sie benutzt haben. Einzelheiten stehen in [seiten-loeschen.md](seiten-loeschen.md#speichern).
 - **Gepackt** werden je 200 Objekte zusammen, die Querverweise ebenso. Die Datei braucht deshalb mindestens PDF 1.5.
 - **Titel, Autor und Datum** bleiben auch bei beschädigten Dateien erhalten, eigene Zusatzfelder dort nicht.
 - **Beschädigte Dateien** sind danach wieder heil. Drei Testdateien öffnet Windows erst in der neuen Fassung.
@@ -126,9 +128,9 @@ Der Versuch aus [bearbeiten.md](bearbeiten.md) kam auf 82 und 94 Dateien. Die Un
 
 ### Mit verfälschten Dateien
 
-Ein eigener Test verfälscht fünf kleine PDFs je 4.000-mal an ein bis acht Stellen: andere Bytes und Zahlen, fehlende, doppelte und abgeschnittene Teile, Schlüsselwörter an falscher Stelle. Die Fehler hängen nur von einem Startwert ab und sind in jedem Lauf dieselben. Dazu kommen 20.000 verfälschte Fassungen der Korpusdateien.
+Ein eigener Test verfälscht sechs kleine PDFs je 4.000-mal an ein bis acht Stellen: andere Bytes und Zahlen, fehlende, doppelte und abgeschnittene Teile, Schlüsselwörter an falscher Stelle. Die Fehler hängen nur von einem Startwert ab und sind in jedem Lauf dieselben. Dazu kommen 20.000 verfälschte Fassungen der Korpusdateien.
 
-Nichts stürzt ab, nichts hängt, und was neu geschrieben wurde, ist danach heil. Am längsten dauerte eine Datei mit 0,4 s. Auch jeder Anhang hat die richtige Seitenzahl.
+Nichts stürzt ab, nichts hängt, und was neu geschrieben wurde, ist danach heil, auch ohne eine der Seiten. Am längsten dauerte eine Datei mit 0,4 s. Auch jeder Anhang hat die richtige Seitenzahl.
 
 ### Größe
 
@@ -168,6 +170,10 @@ cargo run --release -p blatt-pdf --example corpus -- check --break corpus
 ```
 
 ```powershell
+cargo run --release -p blatt-pdf --example corpus -- delete corpus
+```
+
+```powershell
 cargo run --release -p blatt-pdf --example corpus -- damage --rounds 200 corpus
 ```
 
@@ -187,12 +193,7 @@ Alle anderen Tests laufen ohne Korpus mit `cargo test -p blatt-pdf`.
 - Pixelvergleiche gibt es je Datei nur für bis zu drei Seiten. Die übrigen Seiten sind nur gezählt.
 - Dateien über 20 MB und der Speicherbedarf.
 
-**Fehlt, für Schritt 23**
-
-- **Spuren gelöschter Seiten:** Der Inhalt einer Seite verschwindet beim Neuschreiben, aber nicht alles, was anderswo über sie steht: ihre Formularfelder in der Liste des Formulars, ihr Text in der Struktur für Screenreader, Titel von Lesezeichen und Seitennamen.
-- **Seitennamen** (`/PageLabels`) hängen an der Position und passen nach dem Umsortieren nicht mehr.
-
-**Fehlt sonst**
+**Fehlt**
 
 - Das Änderungsdatum der Datei bleibt das alte. `blatt-pdf` kennt keine Uhr, weil dieselben Änderungen dieselben Bytes ergeben sollen; das Datum müsste mit den Änderungen hereinkommen.
 - Verschlüsselte Dateien (Schritt 28)

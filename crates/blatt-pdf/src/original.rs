@@ -154,7 +154,7 @@ impl Original {
         if self.is_damaged() || changes.pages.len() < self.page_count() {
             return true;
         }
-        let traces = || Ok(Traces::find(&self.pdf, &[], changes).goes_beyond_the_catalog());
+        let traces = || Ok(Traces::find(&self.pdf, &[], changes).goes_beyond_labels());
         catch(traces).unwrap_or(true)
     }
 

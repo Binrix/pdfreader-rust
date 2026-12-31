@@ -114,9 +114,10 @@ impl<'a> Traces<'a> {
         search.traces
     }
 
-    /// Returns whether anything but the catalog is to be written differently.
-    pub fn goes_beyond_the_catalog(&self) -> bool {
-        !self.changed.is_empty() || !self.pages.is_empty()
+    /// Returns whether there is more to do than to bring the labels in line with a new order.
+    pub fn goes_beyond_labels(&self) -> bool {
+        let others = self.catalog.keys().any(|key| *key != PAGE_LABELS);
+        others || !self.changed.is_empty() || !self.pages.is_empty()
     }
 }
 

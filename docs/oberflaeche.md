@@ -28,6 +28,8 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Auswahl aufheben | Klick, Esc |
 | Bearbeiten ein- und ausschalten | E, Schaltfläche, Menü „Edit“ |
 | Seiten drehen, solange Bearbeiten an ist | R, Umschalt+R, Schaltflächen, Rechtsklick auf eine Miniatur |
+| Seiten löschen, solange Bearbeiten an ist | Entf, Schaltfläche, Rechtsklick auf eine Miniatur |
+| Seiten verschieben, solange Bearbeiten an ist | in den Miniaturen ziehen; Alt+Pfeil hoch/runter, Alt+Pos1/Ende, Schaltflächen, Rechtsklick |
 | Rückgängig, Wiederholen | Strg+Z, Strg+Y, Schaltflächen, Menü |
 | Speichern, Speichern unter | Strg+S, Strg+Umschalt+S, Menü |
 | Suchen | Strg+F, Schaltfläche, Menü; Esc im Suchfeld schließt, im Dokument erst nach der Auswahl |
@@ -35,7 +37,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Alle Treffer auflisten | Strg+Umschalt+F, Schaltfläche in der Suchleiste, Reiter „Matches“ |
 | Seitenleiste ein- und ausblenden | F4, Schaltfläche, Menü |
 | In der Gliederung | Pfeil hoch/runter, Pos1/Ende wählen; Pfeil rechts/links klappt auf und zu; Enter oder Leertaste springt |
-| In den Miniaturen | Pfeiltasten, Pos1/Ende; beim Bearbeiten Strg+Klick und Umschalt+Klick für mehrere Seiten |
+| In den Miniaturen | Pfeiltasten, Pos1/Ende; beim Bearbeiten für mehrere Seiten Strg+Klick, Umschalt+Klick, Umschalt+Pfeiltasten, Strg+Leertaste und Strg+A |
 | In der Trefferliste | Pfeil hoch/runter, Bild auf/ab, Pos1/Ende wählen; Enter, Leertaste oder Klick springt |
 | Breite der Seitenleiste | am Rand ziehen; dort angewählt Pfeil links/rechts |
 | Zoomen | Strg+Rad am Mauszeiger, Strg+Plus/Minus, Schaltflächen; feste Stufen von 10 bis 1600 % |
@@ -43,7 +45,7 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md), das Bearbeiten und Speichern [drehen-speichern.md](drehen-speichern.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md), das Bearbeiten und Speichern [drehen-speichern.md](drehen-speichern.md) und [seiten-loeschen.md](seiten-loeschen.md).
 
 Verbietet eine PDF das Kopieren oder das Drucken, tut Blatt es nicht und sagt, warum, siehe [textauswahl.md](textauswahl.md#kopierverbot). Braucht eine Datei ein Passwort, fragt Blatt danach, siehe [passwort.md](passwort.md).
 
@@ -67,6 +69,7 @@ Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%
 | `bench` | Messungen, nur mit Feature `bench` | ja |
 | `openings`, `app/password` | welche Datei gerade öffnet und welche auf ihr Passwort wartet, siehe [passwort.md](passwort.md) | nur `app/password` |
 | `edits`, `versions`, `turns`, `page_set`, `saving`, `app/edit`, `app/save` | Seiten ändern, rückgängig machen und speichern, siehe [drehen-speichern.md](drehen-speichern.md) | nur `app/edit` und `app/save` |
+| `page_map`, `app/pages` | welche Seite im Fenster welche der Datei ist; Seiten auswählen, löschen, verschieben, siehe [seiten-loeschen.md](seiten-loeschen.md) | nein |
 | `spot`, `recent`, `history` | Stelle im Dokument, Liste der zuletzt geöffneten Dateien, Lesen und Schreiben im Hintergrund, siehe [zuletzt-geoeffnet.md](zuletzt-geoeffnet.md) | nein |
 | `ui/*.slint` | Aussehen, Namen und Rollen für Hilfstechnik | – |
 
