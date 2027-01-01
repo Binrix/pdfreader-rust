@@ -66,6 +66,9 @@ impl App {
         }
         if ends_writing(command) {
             self.finish_writing();
+            if self.saving.is_about_comments() {
+                return self.postpone(command);
+            }
         }
         if let Some((right, down)) = direction(command)
             && self.nudge_note(right, down)

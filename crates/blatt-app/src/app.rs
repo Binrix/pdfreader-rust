@@ -9,6 +9,8 @@ mod edit;
 #[cfg(feature = "pixel-check")]
 mod expected;
 mod find;
+#[cfg(test)]
+mod headless;
 mod links;
 mod lists;
 mod mark;

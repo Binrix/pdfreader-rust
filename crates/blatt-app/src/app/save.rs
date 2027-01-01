@@ -9,6 +9,7 @@ use super::App;
 use crate::document::{self, Opened};
 use crate::edits::Caution;
 use crate::file_dialog::{self, FileDialog};
+use crate::keys::Command;
 use crate::recent;
 use crate::saving::{self, SaveError, Saved, Target};
 use crate::ui::Answer;
@@ -49,6 +50,10 @@ pub struct Lost {
 #[derive(Default)]
 pub struct Saving {
     question: Option<Question>,
+    /// What to ask once it is clear what becomes of the comments that the `question` is about.
+    postponed: Option<(Question, Words)>,
+    /// What to do then, unless something else ends the document.
+    command: Option<Command>,
     next: Option<Next>,
     /// Whether the disk is being written to.
     is_writing: bool,
@@ -65,6 +70,18 @@ impl Saving {
             _ => None,
         }
     }
+
+    /// Returns whether the user is being asked about comments that would go. Until they answer,
+    /// nobody knows whether the document is going to change.
+    pub fn is_about_comments(&self) -> bool {
+        matches!(self.question, Some(Question::Comments(_)))
+    }
+
+    /// Returns whether something has to come to an end first, which then calls
+    /// [`go_on`](App::go_on).
+    fn is_busy(&self) -> bool {
+        self.is_writing || self.is_about_comments()
+    }
 }
 
 impl App {
@@ -77,25 +94,32 @@ impl App {
     /// by itself once everything is saved, or once they do not want that.
     pub(super) fn may_leave(&mut self, next: Next) -> bool {
         self.finish_writing();
-        if self.saving.is_writing {
-            // It is going to be saved in a moment.
-            self.saving.next = Some(next);
-            return false;
-        }
-        if !self.is_unsaved() {
+        if self.is_done() {
             return true;
         }
         self.saving.next = Some(next);
-        self.ask(Question::Unsaved);
+        self.go_on();
         false
+    }
+
+    /// Returns whether nothing would be lost with the document.
+    fn is_done(&self) -> bool {
+        !self.is_unsaved() && !self.saving.is_busy()
+    }
+
+    /// Returns whether the user has given up all changes of the document for what has the number
+    /// `generation`. What they are still writing can become one more, which they have not.
+    pub(super) fn is_given_up(&mut self, generation: u64) -> bool {
+        self.finish_writing();
+        let edit = self.document.as_ref().map(|d| d.edits.number());
+        let is_given_up = self.saving.given_up == edit.map(|edit| (generation, edit));
+        is_given_up && !self.saving.is_about_comments()
     }
 
     /// Returns whether a document that has opened may take the place of the one that is there.
     /// If not, the user is asked, and it does so later.
     pub(super) fn may_show(&mut self, document: Opened) -> Option<Opened> {
-        let edit = self.document.as_ref().map(|d| d.edits.number());
-        let is_given_up = self.saving.given_up == edit.map(|edit| (document.generation, edit));
-        if is_given_up || !self.is_unsaved() && !self.saving.is_writing {
+        if self.is_given_up(document.generation) || self.is_done() {
             return Some(document);
         }
         self.may_leave(Next::Show(Box::new(document)));
@@ -217,17 +241,22 @@ impl App {
         }
     }
 
-    /// Goes on with what had to wait for the save.
+    /// Goes on with what ends the document, as soon as nothing else has to come first.
     fn go_on(&mut self) {
-        let Some(next) = self.saving.next.take() else {
+        if self.saving.next.is_none() || self.saving.is_busy() {
             return;
-        };
-        // The user can have changed something else while the disk was busy.
+        }
+        // The user can have written or changed something else while the disk was busy.
+        self.finish_writing();
+        if self.saving.is_busy() {
+            return;
+        }
         if self.is_unsaved() {
-            self.saving.next = Some(next);
             return self.ask(Question::Unsaved);
         }
-        self.leave_for(next);
+        if let Some(next) = self.saving.next.take() {
+            self.leave_for(next);
+        }
     }
 
     fn leave_for(&mut self, next: Next) {
@@ -260,8 +289,17 @@ impl App {
     /// Asks a question about the file `name`; `reason` tells why something has failed, or what
     /// would be lost.
     fn ask_about(&mut self, question: Question, name: &str, reason: &str) {
-        let Some(ui) = self.ui.upgrade() else { return };
         let words = question.words(name, reason);
+        let is_about_comments = matches!(question, Question::Comments(_));
+        if self.saving.is_about_comments() && !is_about_comments {
+            self.saving.postponed = Some((question, words));
+        } else {
+            self.show_question(question, words);
+        }
+    }
+
+    fn show_question(&mut self, question: Question, words: Words) {
+        let Some(ui) = self.ui.upgrade() else { return };
         ui.set_question_title(words.title.into());
         ui.set_question_text(words.text.into());
         ui.set_question_first(words.first.into());
@@ -284,8 +322,9 @@ impl App {
             ui.set_asks_question(false);
         }
         match (question, answer) {
-            (Question::Comments(lost), Answer::First) => self.delete_marks_now(lost.ids),
-            (Question::Comments(_), _) => {}
+            (Question::Comments(lost), answer) => {
+                self.answer_about_comments(lost, answer == Answer::First);
+            }
             (_, Answer::Cancel) => self.saving.next = None,
             (Question::Unsaved, Answer::First) => self.save(),
             (Question::Unsaved, Answer::Second) => self.give_up(),
@@ -303,6 +342,49 @@ impl App {
                 expected: None,
             }),
             (Question::Changed(_) | Question::Failed, _) => self.save_as(),
+        }
+    }
+
+    /// Keeps a command for when the user has answered the question about comments, if they still
+    /// want it then. Nobody wants to undo what they have just confirmed, for example.
+    pub(super) fn postpone(&mut self, command: Command) {
+        self.saving.command = Some(command).filter(|command| {
+            matches!(
+                command,
+                Command::Save
+                    | Command::SaveAs
+                    | Command::Print
+                    | Command::PrintPage
+                    | Command::ToggleEditing
+            )
+        });
+    }
+
+    /// Deletes what comments would go with, or keeps it, and goes on with what had to wait for that.
+    fn answer_about_comments(&mut self, lost: Lost, is_deleted: bool) {
+        let command = self.saving.command.take().filter(|_| is_deleted);
+        if is_deleted {
+            self.delete_marks_now(lost.ids);
+        } else {
+            // Whoever wants to keep it wants to go on reading here.
+            let path = match self.saving.next.take() {
+                Some(Next::Open(path)) => Some(path),
+                Some(Next::Show(document)) => Some(document.path),
+                Some(Next::Quit) | None => None,
+            };
+            if let Some(path) = path {
+                self.notify(&format!(
+                    "“{}” was not opened",
+                    document::display_name(&path)
+                ));
+            }
+        }
+        if let Some((question, words)) = self.saving.postponed.take() {
+            self.show_question(question, words);
+        } else if let Some(command) = command.filter(|_| self.saving.next.is_none()) {
+            self.run(command);
+        } else {
+            self.go_on();
         }
     }
 
@@ -423,7 +505,238 @@ impl Question {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use blatt_testkit::{discussion, pdf};
+
     use super::*;
+    use crate::MainWindow;
+    use crate::app::headless;
+    use crate::document::display_name;
+    use crate::document::tests::TempFile;
+
+    /// Opens a file with a note that others have answered, and empties its text.
+    fn emptied(name: &str) -> (App, MainWindow, TempFile) {
+        let file = TempFile::new(name, &discussion::file(""));
+        let (mut app, ui) = headless::start();
+        app.edit_file(&file.0);
+        empty_first(&mut app);
+        (app, ui, file)
+    }
+
+    fn empty_first(app: &mut App) {
+        app.finish_writing();
+        let (page, index) = (0, discussion::NOTE as u32);
+        app.marking.chosen = vec![AnnotationId::InFile { page, index }];
+        app.run(Command::Write);
+        app.typed("");
+    }
+
+    /// Puts a new note in the middle of the view, and writes on it without coming to an end.
+    fn write_new(app: &mut App, text: &str) {
+        app.run(Command::TakeNote);
+        app.run(Command::Write);
+        app.typed(text);
+    }
+
+    fn plain(name: &str) -> TempFile {
+        TempFile::new(name, &pdf::document([("/MediaBox [0 0 200 300]", "")]))
+    }
+
+    fn asks_about_comments(app: &App) -> bool {
+        matches!(app.saving.question, Some(Question::Comments(_)))
+    }
+
+    /// Returns what the notes on the first page say.
+    fn notes(app: &App) -> Vec<Arc<str>> {
+        let marks = app.document.as_ref().unwrap().edits.marks(0);
+        let notes = marks.iter().filter(|mark| mark.is_note());
+        notes.map(|mark| Arc::clone(mark.text())).collect()
+    }
+
+    #[test]
+    fn nobody_leaves_before_it_is_clear_what_becomes_of_the_answers() {
+        let (mut app, ui, file) = emptied("leave.pdf");
+        let before = notes(&app);
+        assert!(!app.may_leave(Next::Quit));
+        assert!(asks_about_comments(&app) && !app.is_unsaved());
+        // Closing it once more is no answer.
+        assert!(!app.may_leave(Next::Quit));
+        assert!(asks_about_comments(&app));
+
+        // The document stays, and with it the note as it was.
+        app.answer(Answer::Cancel);
+        assert!(app.saving.question.is_none() && app.saving.next.is_none());
+        assert_eq!((notes(&app), app.is_unsaved()), (before.clone(), false));
+
+        empty_first(&mut app);
+        assert!(!app.may_leave(Next::Quit));
+        app.answer(Answer::First);
+        assert_eq!(notes(&app), before[1..]);
+        assert_eq!(app.saving.question, Some(Question::Unsaved));
+        assert!(matches!(app.saving.next, Some(Next::Quit)));
+        app.answer(Answer::Cancel);
+
+        // With other changes, that question comes first as well.
+        app.run(Command::Undo);
+        write_new(&mut app, "new");
+        empty_first(&mut app);
+        assert!(app.is_unsaved() && !app.may_leave(Next::Open(file.0.clone())));
+        assert!(asks_about_comments(&app));
+        app.answer(Answer::Cancel);
+        assert!(app.saving.question.is_none() && app.shows(&file.0));
+        assert_eq!(
+            ui.get_notice(),
+            format!("“{}” was not opened", display_name(&file.0))
+        );
+
+        empty_first(&mut app);
+        assert!(!app.may_leave(Next::Quit));
+        app.answer(Answer::First);
+        assert_eq!(app.saving.question, Some(Question::Unsaved));
+        assert!(!notes(&app).contains(&before[0]));
+    }
+
+    #[test]
+    fn the_answers_come_first_while_the_disk_is_busy() {
+        for (is_changed, name) in [(false, "leave-busy.pdf"), (true, "leave-changed.pdf")] {
+            let file = TempFile::new(name, &discussion::file(""));
+            let (mut app, _ui) = headless::start();
+            app.edit_file(&file.0);
+            write_new(&mut app, "new");
+            if is_changed {
+                // Somebody else has done that, so saving does not work.
+                std::fs::write(&file.0, b"other").unwrap();
+            }
+            app.run(Command::Save);
+            empty_first(&mut app);
+            assert!(app.saving.is_writing && !app.may_leave(Next::Quit));
+            app.wait_until("the disk is free", |app| !app.saving.is_writing);
+            assert!(asks_about_comments(&app));
+            assert!(matches!(app.saving.next, Some(Next::Quit)));
+            app.answer(Answer::First);
+            let next = match is_changed {
+                true => Question::Changed(file.0.clone()),
+                false => Question::Unsaved,
+            };
+            assert_eq!(app.saving.question, Some(next));
+            assert!(matches!(app.saving.next, Some(Next::Quit)));
+        }
+
+        // Whoever keeps the note stays, and hears about the file all the same.
+        let file = TempFile::new("leave-kept.pdf", &discussion::file(""));
+        let (mut app, _ui) = headless::start();
+        app.edit_file(&file.0);
+        write_new(&mut app, "new");
+        std::fs::write(&file.0, b"other").unwrap();
+        app.run(Command::Save);
+        empty_first(&mut app);
+        assert!(!app.may_leave(Next::Quit));
+        app.wait_until("the disk is free", |app| !app.saving.is_writing);
+        app.answer(Answer::Cancel);
+        assert_eq!(app.saving.question, Some(Question::Changed(file.0.clone())));
+        assert!(app.saving.next.is_none());
+    }
+
+    #[test]
+    fn what_is_written_while_the_disk_is_busy_is_not_lost() {
+        let file = plain("leave-late.pdf");
+        let (mut app, _ui) = headless::start();
+        app.edit_file(&file.0);
+        write_new(&mut app, "first");
+        app.run(Command::Save);
+        assert!(app.saving.is_writing && !app.may_leave(Next::Quit));
+        write_new(&mut app, "draft");
+        app.wait_until("the disk is free", |app| !app.saving.is_writing);
+        assert_eq!(app.saving.question, Some(Question::Unsaved));
+        assert!(matches!(app.saving.next, Some(Next::Quit)));
+        assert_eq!(notes(&app), ["first", "draft"].map(Arc::from));
+
+        // If nobody is about to leave, writing goes on.
+        app.answer(Answer::Cancel);
+        app.run(Command::Save);
+        write_new(&mut app, "more");
+        app.wait_until("the disk is free", |app| !app.saving.is_writing);
+        assert!(app.marking.writing.is_some() && app.saving.question.is_none());
+    }
+
+    #[test]
+    fn saving_waits_for_the_answer_about_the_answers() {
+        let (mut app, _ui, file) = emptied("leave-wait.pdf");
+        let (before, data) = (notes(&app), discussion::file(""));
+        app.run(Command::Save);
+        assert!(asks_about_comments(&app) && !app.saving.is_writing);
+        app.answer(Answer::Cancel);
+        assert!(!app.saving.is_writing && notes(&app) == before);
+
+        empty_first(&mut app);
+        app.run(Command::Save);
+        app.answer(Answer::First);
+        app.wait_until("it is saved", |app| !app.saving.is_writing);
+        assert!(app.saving.question.is_none() && !app.is_unsaved());
+        assert_ne!(std::fs::read(&file.0).unwrap(), *data);
+
+        // Undoing is not what anybody wants after that.
+        app.run(Command::Undo);
+        empty_first(&mut app);
+        app.run(Command::Undo);
+        app.answer(Answer::First);
+        assert_eq!(notes(&app), before[1..]);
+    }
+
+    #[test]
+    fn what_is_being_written_is_not_lost_to_another_document() {
+        let files = ["leave-a.pdf", "leave-b.pdf"].map(plain);
+        let (mut app, _ui) = headless::start();
+        app.edit_file(&files[0].0);
+        app.open(files[1].0.clone());
+        write_new(&mut app, "draft");
+        app.wait_until("somebody is asked", |app| {
+            app.saving.question.is_some() || app.shows(&files[1].0)
+        });
+        assert_eq!(app.saving.question, Some(Question::Unsaved));
+        assert_eq!(notes(&app), ["draft".into()]);
+
+        // Without them, the other one is there at once.
+        app.answer(Answer::Second);
+        assert!(app.shows(&files[1].0) && app.saving.question.is_none());
+
+        // The same for a text that others have answered.
+        let (mut app, _ui, file) = emptied("leave-c.pdf");
+        app.marking.writing = None;
+        app.open(files[0].0.clone());
+        empty_first(&mut app);
+        app.wait_until("somebody is asked", |app| {
+            app.saving.question.is_some() || app.shows(&files[0].0)
+        });
+        assert!(asks_about_comments(&app) && app.shows(&file.0));
+        app.answer(Answer::First);
+        assert_eq!(app.saving.question, Some(Question::Unsaved));
+        app.answer(Answer::Second);
+        assert!(app.shows(&files[0].0));
+    }
+
+    #[test]
+    fn changes_are_given_up_only_as_far_as_somebody_has_been_asked() {
+        for (draft, is_asked_again) in [("draft", true), (" ", false)] {
+            let files = ["leave-d.pdf", "leave-e.pdf"].map(plain);
+            let (mut app, _ui) = headless::start();
+            app.edit_file(&files[0].0);
+            write_new(&mut app, "first");
+            app.open(files[1].0.clone());
+            assert_eq!(app.saving.question, Some(Question::Unsaved));
+            app.answer(Answer::Second);
+            assert!(app.shows(&files[0].0));
+            write_new(&mut app, draft);
+            app.wait_until("something happens", |app| {
+                app.saving.question.is_some() || app.shows(&files[1].0)
+            });
+            assert_eq!(app.shows(&files[1].0), !is_asked_again, "{draft:?}");
+            if is_asked_again {
+                assert_eq!(notes(&app), ["first", "draft"].map(Arc::from));
+            }
+        }
+    }
 
     #[test]
     fn comments_are_quoted_before_they_go() {
