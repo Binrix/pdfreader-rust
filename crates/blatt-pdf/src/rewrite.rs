@@ -94,15 +94,14 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
             let Some(place) = edited.get(&(source, index)) else {
                 continue;
             };
-            let appearance = successor.drawing.as_ref().map(|drawing| {
-                let appearance = numbers.next();
-                file.add_stream(appearance, &drawing.appearance, &drawing.content);
-                appearance
-            });
+            let appearance = successor.drawing.is_some().then(|| numbers.next());
+            let (value, drawing) = successor.into_value(appearance);
             let mut body = Vec::new();
-            let successor = successor.into_value(appearance);
-            successor.write(&mut body, &mut numbers);
+            value.write(&mut body, &mut numbers);
             file.add(*place, &body, &mut numbers);
+            if let Some((drawing, appearance)) = drawing.zip(appearance) {
+                file.add_stream(appearance, &drawing.appearance, &drawing.content);
+            }
         }
         if !change.annotations.is_empty() {
             let mut list = match entries.remove(ANNOTS) {

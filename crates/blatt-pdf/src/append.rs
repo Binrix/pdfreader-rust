@@ -168,14 +168,13 @@ fn annotations<'a>(
             Some(id) => id,
             None => tail.new_reference()?,
         };
-        let mut appearance = None;
-        if let Some(drawing) = &successor.drawing {
-            let reference = tail.new_reference()?;
-            tail.add_stream(reference, &drawing.appearance, &drawing.content)?;
-            appearance = Some(reference);
+        let needs_stream = successor.drawing.is_some();
+        let appearance = needs_stream.then(|| tail.new_reference()).transpose()?;
+        let (value, drawing) = successor.into_value(appearance);
+        tail.add(annotation, |out| value.write(out, unchanged))?;
+        if let Some((drawing, appearance)) = drawing.zip(appearance) {
+            tail.add_stream(appearance, &drawing.appearance, &drawing.content)?;
         }
-        let successor = successor.into_value(appearance);
-        tail.add(annotation, |out| successor.write(out, unchanged))?;
         list.push(Value::New(annotation));
     }
     for annotation in &change.annotations {

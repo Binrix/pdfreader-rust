@@ -92,10 +92,16 @@ impl Drawing {
             return Err(EditError::InvalidChanges("an annotation without an area"));
         }
         let layers = annotation.layers(quarter_turns);
+        // Whole documents can be marked, so each shape is worked out only once.
+        let layers = layers.into_iter().map(|layer| {
+            let shapes = layer.shapes.iter().map(|shape| to_page(page, shape));
+            (shapes.collect(), layer.color, layer.is_tint)
+        });
+        let layers: Vec<(Vec<Corners>, _, _)> = layers.collect();
         let bounds = match annotation {
             Annotation::Markup(_) => {
-                let shapes = layers.iter().flat_map(|layer| &layer.shapes);
-                let corners: Vec<_> = shapes.flat_map(|shape| to_page(page, shape)).collect();
+                let shapes = layers.iter().flat_map(|(shapes, ..)| shapes);
+                let corners: Vec<_> = shapes.copied().flatten().collect();
                 let [left, bottom, right, top] = bounds(&corners);
                 [left - MARGIN, bottom - MARGIN, right + MARGIN, top + MARGIN]
             }
@@ -106,7 +112,7 @@ impl Drawing {
         // Drawn straight onto the page and not as a group: hayro would multiply a group with
         // nothing, and the text below would be gone.
         let mut state = Vec::new();
-        if layers.iter().any(|layer| layer.is_tint) {
+        if layers.iter().any(|(.., is_tint)| *is_tint) {
             state.extend(b"/BM/Multiply");
         }
         if opacity < 1.0 {
@@ -126,14 +132,13 @@ impl Drawing {
             write::decimal(&mut appearance, side);
         }
         appearance.push(b']');
-        for layer in layers {
-            for share in shares(layer.color) {
+        for (shapes, color, _) in layers {
+            for share in shares(color) {
                 write::decimal(&mut content, share);
             }
             content.extend(b" rg");
             // All of them at once, so that nothing is colored twice where they overlap.
-            for shape in layer.shapes {
-                let [top_left, top_right, bottom_left, bottom_right] = to_page(page, &shape);
+            for [top_left, top_right, bottom_left, bottom_right] in shapes {
                 let corners = [top_left, top_right, bottom_right, bottom_left];
                 for ((x, y), operator) in corners.into_iter().zip([" m", " l", " l", " l"]) {
                     write::decimal(&mut content, x);
@@ -287,11 +292,11 @@ impl<'a> Successor<'a> {
         })
     }
 
-    /// Returns what to write. If there is a [`drawing`](Self::drawing), the stream `appearance` has
-    /// it.
-    pub fn into_value(self, appearance: Option<Reference>) -> Value<'a> {
+    /// Returns what to write. If there is a [`drawing`](Self::drawing), it goes into the stream
+    /// `appearance`.
+    pub fn into_value(self, appearance: Option<Reference>) -> (Value<'a>, Option<Drawing>) {
         let mut entries = self.entries;
-        if let Some((drawing, appearance)) = self.drawing.zip(appearance) {
+        if let Some((drawing, appearance)) = self.drawing.as_ref().zip(appearance) {
             let drawn = drawing.drawn_by(appearance).into_iter();
             entries.extend(drawn.map(|(key, value)| (key, Some(value))));
             // Which one of several appearances to take.
@@ -301,7 +306,7 @@ impl<'a> Successor<'a> {
         if let (true, Value::Dict(entries)) = (self.is_reworded, &mut value) {
             entries.retain(|(key, _)| KNOWN.contains(&key.as_slice()));
         }
-        value
+        (value, self.drawing)
     }
 }
 
