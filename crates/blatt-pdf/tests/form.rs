@@ -448,6 +448,12 @@ fn fields_take_what_they_need_from_those_above_them() {
         let mut pixels = pixels.map(|(x, y)| blatt_testkit::backend::pixel(&tile, x, y));
         assert!(pixels.all(|[red, green, blue, _]| red == 255 && green == blue));
     }
+    // Windows does not look for the kind of a field any farther.
+    for new in filled(&file, &[(2, text("new"))]) {
+        let pdf = parse(&new);
+        let widget = annotation(&pdf, 0, 2).get::<Dict<'_>>(b"Parent").unwrap();
+        assert_eq!(widget.get::<Name<'_>>(b"FT").unwrap().as_ref(), b"Tx");
+    }
     // Once nobody has the shared value any more, it is gone.
     let original = open(&file);
     let all = changes(&original, &[(0, text("new")), (1, text("other"))]);

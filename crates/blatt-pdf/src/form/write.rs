@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use blatt_crypt::{decode_text, encode_text};
 use hayro_syntax::Pdf;
 use hayro_syntax::object::dict::keys::{
-    ACRO_FORM, AP, AS, DR, DV, F, FIELDS, FONT, I, M, N, NEED_APPEARANCES, RV, TI, V, XFA,
+    ACRO_FORM, AP, AS, BTN, CH, DR, DV, F, FIELDS, FONT, FT, I, M, N, NEED_APPEARANCES, RV, TI, TX,
+    V, XFA,
 };
 use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier, String as PdfString};
 
@@ -325,6 +326,15 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
 
     /// Draws all widgets of a field as they are with a `value`.
     fn draw(&mut self, field: &Field, value: &FieldValue, is_new: bool) -> Result<(), EditError> {
+        for node in &field.nodes {
+            // The PDF reader of Windows only looks for that in the field and right above its widgets,
+            // and shows nothing if it is farther up.
+            let has_own = self.dict(node.id).is_none_or(|dict| dict.contains_key(FT));
+            if !has_own && let Some(kind) = kind_name(&field.kind) {
+                let kind = Value::Name(kind.to_vec());
+                self.entries(node.id).insert(FT, Some(kind));
+            }
+        }
         let widgets = field.widgets.iter().enumerate();
         for (nth, widget) in widgets.filter(|(_, w)| self.pages.contains(&w.page)) {
             let dict = self.widget_dict(widget);
@@ -477,6 +487,16 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
         }
         Ok(())
     }
+}
+
+/// Returns what a PDF calls this kind of field.
+fn kind_name(kind: &FieldKind) -> Option<&'static [u8]> {
+    Some(match kind {
+        FieldKind::Text { .. } => TX,
+        FieldKind::CheckBox | FieldKind::Radio { .. } | FieldKind::PushButton => BTN,
+        FieldKind::Combo { .. } | FieldKind::List { .. } => CH,
+        FieldKind::Signature => return None,
+    })
 }
 
 /// Returns whether two texts are the same but for how their lines end.
