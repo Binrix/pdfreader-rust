@@ -141,8 +141,8 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
     Ok(joined(data, &out))
 }
 
-/// Adds the annotations that are new or have another color to `tail`, and returns the list of all
-/// that the page has then, or `None` if none are left. The page has the number `id`.
+/// Adds the annotations that are new or have been edited to `tail`, and returns the list of all that
+/// the page has then, or `None` if none are left. The page has the number `id`.
 fn annotations<'a>(
     tail: &mut Tail<'_>,
     pdf: &'a Pdf,
@@ -151,16 +151,16 @@ fn annotations<'a>(
     unchanged: &mut Unchanged,
 ) -> Result<Option<Value<'a>>, EditError> {
     let page = &pdf.pages()[change.source];
-    let old = List::of(pdf, page);
+    let old = List::of(page);
     let deleted = old.deleted(change);
-    let mut recolored = old.recolored(change, page)?.into_iter().peekable();
+    let mut edited = old.edited(change, page)?.into_iter().peekable();
     let mut list = Vec::new();
-    for (index, Item { value, id, dict }) in old.0.into_iter().enumerate() {
+    for (index, Item { value, id, .. }) in old.0.into_iter().enumerate() {
+        let successor = edited.next_if(|(edited, _)| *edited == index);
         if deleted.contains(&index) {
             continue;
         }
-        let drawing = recolored.next_if(|(recolored, _)| *recolored == index);
-        let Some(((_, drawing), dict)) = drawing.zip(dict) else {
+        let Some((_, successor)) = successor else {
             list.push(Value::Old(value));
             continue;
         };
@@ -168,14 +168,18 @@ fn annotations<'a>(
             Some(id) => id,
             None => tail.new_reference()?,
         };
-        let appearance = tail.new_reference()?;
-        let redrawn = drawing.redrawn(&dict, appearance);
-        tail.add(annotation, |out| redrawn.write(out, unchanged))?;
-        tail.add_stream(appearance, &drawing.appearance, &drawing.content)?;
+        let mut appearance = None;
+        if let Some(drawing) = &successor.drawing {
+            let reference = tail.new_reference()?;
+            tail.add_stream(reference, &drawing.appearance, &drawing.content)?;
+            appearance = Some(reference);
+        }
+        let successor = successor.into_value(appearance);
+        tail.add(annotation, |out| successor.write(out, unchanged))?;
         list.push(Value::New(annotation));
     }
     for annotation in &change.annotations {
-        let drawing = Drawing::new(annotation, 1.0, page)?;
+        let drawing = Drawing::new(annotation, 1.0, page, change.quarter_turns)?;
         let (new, appearance) = (tail.new_reference()?, tail.new_reference()?);
         let value = drawing.annotation(annotation, page, id, appearance);
         tail.add(new, |out| value.write(out, unchanged))?;

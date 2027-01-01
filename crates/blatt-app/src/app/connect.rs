@@ -212,6 +212,10 @@ fn connect(ui: &MainWindow) {
             with_app(|app| app.pick_ink(*ink));
         }
     });
+    ui.on_card_typed(|text| with_app(|app| app.typed(&text)));
+    ui.on_write(|| with_app(App::enter));
+    ui.on_finish_writing(|| with_app(App::finish_writing));
+    ui.on_close_card(|| with_app(App::close_card));
     ui.on_copy_link_address(|| with_app(App::copy_address));
     ui.on_find_edited(|text| with_app(|app| app.find_typed(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));

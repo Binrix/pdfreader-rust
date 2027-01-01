@@ -69,6 +69,11 @@ impl TextDocument {
         })
     }
 
+    /// Returns what hayro has read, for those that read something else in it than text.
+    pub fn pdf(&self) -> &Pdf {
+        &self.pdf
+    }
+
     /// Returns the number of pages.
     pub fn page_count(&self) -> usize {
         self.pdf.pages().len()

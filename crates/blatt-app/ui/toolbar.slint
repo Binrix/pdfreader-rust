@@ -3,7 +3,7 @@ import { BottomLine, Centered, IconButton, Panel, TextButton, PageField } from "
 import { RecentFile } from "start-view.slint";
 
 // What a button or menu entry asks the application to do; keys.rs turns it into a command.
-export enum Action { open, save, save-as, toggle-editing, undo, redo, highlight, underline, strike-out, select-mark, delete-mark, rotate-right, rotate-left, delete-pages, move-pages-up, move-pages-down, move-pages-first, move-pages-last, print, print-page, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page, toggle-pairs, toggle-cover, toggle-paged }
+export enum Action { open, save, save-as, toggle-editing, undo, redo, highlight, underline, strike-out, take-note, add-note, write, write-there, select-mark, delete-mark, rotate-right, rotate-left, delete-pages, move-pages-up, move-pages-down, move-pages-first, move-pages-last, print, print-page, copy, select-all, zoom-in, zoom-out, actual-size, fit-width, fit-page, toggle-pairs, toggle-cover, toggle-paged }
 
 export component Toolbar inherits Panel {
     in property <string> document-name;

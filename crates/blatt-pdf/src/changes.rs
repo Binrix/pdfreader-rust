@@ -21,10 +21,11 @@ impl Changes {
         }
     }
 
-    /// Returns whether an annotation that is in the opened file is not to be in the new one.
-    pub(crate) fn has_deleted_annotations(&self) -> bool {
-        let revised = self.pages.iter().flat_map(|page| page.revised.values());
-        revised.into_iter().any(|r| *r == Revised::Deleted)
+    /// Returns whether something that an annotation of the opened file says is not to be in the new
+    /// one: because the annotation goes, or because it says something else.
+    pub(crate) fn has_lost_words(&self) -> bool {
+        let mut revised = self.pages.iter().flat_map(|page| page.revised.values());
+        revised.any(Revised::loses_words)
     }
 }
 
@@ -61,13 +62,69 @@ impl Page {
 }
 
 /// What becomes of an annotation that is already in the opened file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Revised {
-    /// It gets another color: red, green and blue. All else that it says stays.
-    Recolored([u8; 3]),
+    /// It is different in some ways. All else that it says stays.
+    Edited(Edit),
     /// It goes, and with it [its whole group](crate::Existing::group).
     Deleted,
+}
+
+impl Revised {
+    fn loses_words(&self) -> bool {
+        match self {
+            Self::Edited(edit) => edit.text.is_some(),
+            Self::Deleted => true,
+        }
+    }
+}
+
+/// What is to be different about an annotation.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Edit {
+    /// Red, green and blue.
+    pub color: Option<[u8; 3]>,
+    /// What somebody has written in it or about it; empty to take that away.
+    pub text: Option<Arc<str>>,
+    /// Where the top-left corner of a note is, in the coordinates of [`Quad`].
+    pub place: Option<[f32; 2]>,
+}
+
+impl Edit {
+    /// Gives an annotation another color.
+    pub fn recolored(color: [u8; 3]) -> Self {
+        Self {
+            color: Some(color),
+            ..Self::default()
+        }
+    }
+
+    /// Replaces what somebody has written.
+    pub fn rewritten(text: impl Into<Arc<str>>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Moves a note, so that its top-left corner is there.
+    pub fn moved(place: [f32; 2]) -> Self {
+        Self {
+            place: Some(place),
+            ..Self::default()
+        }
+    }
+
+    /// Returns what comes of this and then a `later` edit.
+    #[must_use]
+    pub fn then(&self, later: &Self) -> Self {
+        Self {
+            color: later.color.or(self.color),
+            text: later.text.clone().or_else(|| self.text.clone()),
+            place: later.place.or(self.place),
+        }
+    }
 }
 
 /// Something that is put on a page without changing its content.
@@ -76,18 +133,178 @@ pub enum Revised {
 pub enum Annotation {
     /// Marks text.
     Markup(Markup),
+    /// A sign on the page with a text behind it.
+    Note(Note),
+}
+
+/// Areas that are filled with one color, all of them at once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    pub shapes: Vec<Quad>,
+    /// Red, green and blue.
+    pub color: [u8; 3],
+    /// Whether it multiplies its color with what is below, like a felt pen, instead of covering it.
+    pub is_tint: bool,
 }
 
 impl Annotation {
-    /// Returns the same annotation in another color.
+    /// Returns the annotation as it is after `edit`. Markings of text stay where the text is.
     #[must_use]
-    pub fn in_color(&self, color: [u8; 3]) -> Self {
+    pub fn edited(&self, edit: &Edit) -> Self {
+        let text = |old: &Arc<str>| edit.text.clone().unwrap_or_else(|| old.clone());
         match self {
             Self::Markup(markup) => Self::Markup(Markup {
-                color,
+                color: edit.color.unwrap_or(markup.color),
+                text: text(&markup.text),
                 ..markup.clone()
             }),
+            Self::Note(note) => Self::Note(Note {
+                place: edit.place.unwrap_or(note.place),
+                size: note.size,
+                color: edit.color.unwrap_or(note.color),
+                text: text(&note.text),
+            }),
         }
+    }
+
+    /// Returns red, green and blue.
+    pub fn color(&self) -> [u8; 3] {
+        match self {
+            Self::Markup(markup) => markup.color,
+            Self::Note(note) => note.color,
+        }
+    }
+
+    /// Returns what somebody has written in it or about it; empty if that is nothing.
+    pub fn text(&self) -> &Arc<str> {
+        match self {
+            Self::Markup(markup) => &markup.text,
+            Self::Note(note) => &note.text,
+        }
+    }
+
+    /// Returns what it looks like on a page that is turned clockwise by so many `quarter_turns`
+    /// afterwards, from bottom to top. Drawn like this, it looks the same as in the file.
+    ///
+    /// Notes stand upright then. Markings go along with their text, whichever way that is.
+    pub fn layers(&self, quarter_turns: u8) -> Vec<Layer> {
+        match self {
+            Self::Markup(markup) => vec![Layer {
+                shapes: markup.shapes(),
+                color: markup.color,
+                is_tint: markup.kind == MarkupKind::Highlight,
+            }],
+            Self::Note(note) => note.layers(quarter_turns),
+        }
+    }
+
+    /// Returns the left, top, right and bottom side of the area around it, or `None` if it is
+    /// nowhere.
+    pub fn bounds(&self) -> Option<[f32; 4]> {
+        match self {
+            Self::Markup(markup) => {
+                let areas = markup.areas.iter().map(Quad::bounds);
+                areas.reduce(|a, b| {
+                    let [left, top] = [0, 1].map(|side| a[side].min(b[side]));
+                    let [right, bottom] = [2, 3].map(|side| a[side].max(b[side]));
+                    [left, top, right, bottom]
+                })
+            }
+            Self::Note(note) => Some(note.area().bounds()),
+        }
+    }
+}
+
+/// A sign on the page, such as people stick on paper, with a text behind it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    /// Its top-left corner, in the coordinates of [`Quad`].
+    pub place: [f32; 2],
+    /// Its width and height.
+    pub size: [f32; 2],
+    /// Red, green and blue.
+    pub color: [u8; 3],
+    pub text: Arc<str>,
+}
+
+impl Note {
+    /// Width and height of a new note in points.
+    pub const SIZE: f32 = 20.0;
+    /// Free space around the sheet, in shares of the size. Right at its sides, half of the outer
+    /// pixels would be cut off.
+    const MARGIN: f32 = 0.03;
+    /// How thick the line around the sheet is, and how large the corner that is folded over.
+    const LINE: f32 = 0.06;
+    const FOLD: f32 = 0.3;
+    /// How large each of the dots is, and how far it is from one to the next.
+    const DOT: f32 = 0.11;
+    const STEP: f32 = 0.22;
+
+    /// Creates a note with its top-left corner at `place`.
+    pub fn new(place: [f32; 2], color: [u8; 3], text: impl Into<Arc<str>>) -> Self {
+        Self {
+            place,
+            size: [Self::SIZE; 2],
+            color,
+            text: text.into(),
+        }
+    }
+
+    /// Returns the whole area of the sign.
+    pub fn area(&self) -> Quad {
+        let ([x, y], [width, height]) = (self.place, self.size);
+        Quad::upright(x, y, x + width, y + height)
+    }
+
+    /// Returns the color of lines and dots, which can be told from the sheet on any color of that.
+    pub fn line_color(color: [u8; 3]) -> [u8; 3] {
+        color.map(|share| (f32::from(share) * 0.3).round() as u8)
+    }
+
+    /// A sheet of paper with a folded corner and three dots.
+    ///
+    /// Some programs keep such a sign upright on a page that is turned, and others turn it along
+    /// with the page. That is why it has nothing that could look wrong on its side.
+    fn layers(&self, quarter_turns: u8) -> Vec<Layer> {
+        let area = self.area();
+        // Against the turn of the page.
+        let turned = |[x, y]: [f32; 2]| match quarter_turns % 4 {
+            0 => area.point(x, y),
+            1 => area.point(y, 1.0 - x),
+            2 => area.point(1.0 - x, 1.0 - y),
+            _ => area.point(1.0 - y, x),
+        };
+        let quad = |corners: [[f32; 2]; 4]| Quad(corners.map(turned));
+        // The sheet without its lower right corner.
+        let sheet = |inset: f32| {
+            let (near, far) = (inset, 1.0 - inset);
+            // Where the cut corner begins, so that the line along it is as thick as the others.
+            let cut = 1.0 - Self::MARGIN - Self::FOLD - (inset - Self::MARGIN) * 0.414;
+            vec![
+                quad([[near, near], [far, near], [near, cut], [far, cut]]),
+                quad([[near, cut], [far, cut], [near, far], [cut, far]]),
+            ]
+        };
+        let inner = Self::MARGIN + Self::LINE;
+        let (fold, far) = (1.0 - Self::MARGIN - Self::FOLD, 1.0 - Self::MARGIN);
+        let corner = quad([[fold, fold], [far, fold], [fold, far], [fold, far]]);
+        let dot = |nth: f32| {
+            let (x, y) = (0.5 + nth * Self::STEP, 0.44);
+            let half = Self::DOT / 2.0;
+            let (left, right, top, bottom) = (x - half, x + half, y - half, y + half);
+            quad([[left, top], [right, top], [left, bottom], [right, bottom]])
+        };
+        let line = Self::line_color(self.color);
+        let layer = |shapes, color| Layer {
+            shapes,
+            color,
+            is_tint: false,
+        };
+        vec![
+            layer(sheet(Self::MARGIN), line),
+            layer(sheet(inner), self.color),
+            layer(vec![corner, dot(-1.0), dot(0.0), dot(1.0)], line),
+        ]
     }
 }
 
@@ -110,17 +327,31 @@ pub struct Markup {
     pub areas: Arc<[Quad]>,
     /// Red, green and blue.
     pub color: [u8; 3],
+    /// What somebody has written about it; empty if that is nothing.
+    pub text: Arc<str>,
 }
 
 impl PartialEq for Markup {
     fn eq(&self, other: &Self) -> bool {
         // Whole documents can be marked, and most of the time both are the same list.
         let has_same_areas = || Arc::ptr_eq(&self.areas, &other.areas) || self.areas == other.areas;
-        (self.kind, self.color) == (other.kind, other.color) && has_same_areas()
+        (self.kind, self.color) == (other.kind, other.color)
+            && self.text == other.text
+            && has_same_areas()
     }
 }
 
 impl Markup {
+    /// Marks the text in these areas.
+    pub fn new(kind: MarkupKind, areas: impl Into<Arc<[Quad]>>, color: [u8; 3]) -> Self {
+        Self {
+            kind,
+            areas: areas.into(),
+            color,
+            text: Arc::default(),
+        }
+    }
+
     /// How thick lines are, in shares of the height of the text, which is about that of the font.
     const THICKNESS: f32 = 0.09;
     /// How far down the line below a text is, and the one through it.
@@ -277,11 +508,7 @@ mod tests {
 
     #[test]
     fn lines_go_along_with_the_text() {
-        let shapes = |kind| {
-            let areas = [tilted()].into();
-            let color = [0; 3];
-            Markup { kind, areas, color }.shapes()
-        };
+        let shapes = |kind| Markup::new(kind, [tilted()], [0; 3]).shapes();
         assert_eq!(shapes(MarkupKind::Highlight), [tilted()]);
         for (kind, down) in [
             (MarkupKind::Underline, 0.915),
@@ -314,5 +541,74 @@ mod tests {
         ] {
             assert!(!quad.is_area(), "{quad:?}");
         }
+    }
+
+    #[test]
+    fn a_note_stays_within_its_area() {
+        let note = Note::new([30.0, 40.0], [255, 230, 51], "");
+        assert_eq!(note.area().bounds(), [30.0, 40.0, 50.0, 60.0]);
+        let note = Annotation::Note(note);
+        for layer in (0..4).flat_map(|turns| note.layers(turns)) {
+            assert!(!layer.is_tint && !layer.shapes.is_empty());
+            for shape in layer.shapes {
+                let [x0, y0, x1, y1] = shape.bounds();
+                assert!(
+                    x0 > 30.0 && y0 > 40.0 && x1 < 50.0 && y1 < 60.0,
+                    "{shape:?}"
+                );
+                assert!(shape.is_area(), "{shape:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_lower_right_corner_of_a_note_is_folded() {
+        let note = Annotation::Note(Note::new([0.0, 0.0], [200; 3], ""));
+        let layers = note.layers(0);
+        let [line, sheet, signs] = &layers[..] else {
+            panic!("three layers");
+        };
+        let is_in = |layer: &Layer, x, y| layer.shapes.iter().any(|shape| shape.contains(x, y));
+        for (x, y, expected) in [
+            // The line around it, the sheet, a dot, the fold, and what is missing below that.
+            (1.0, 10.0, [true, false, false]),
+            (4.0, 15.0, [true, true, false]),
+            (10.0, 8.8, [true, true, true]),
+            (14.0, 14.5, [true, true, true]),
+            (18.5, 18.5, [false, false, false]),
+        ] {
+            let found = [line, sheet, signs].map(|layer| is_in(layer, x, y));
+            assert_eq!(found, expected, "({x}, {y})");
+        }
+        assert_eq!(line.color, [60; 3]);
+        // On a page that is turned to the right, that corner is at the top right before.
+        for (turns, corner) in [(1, [18.5, 1.5]), (2, [1.5, 1.5]), (3, [1.5, 18.5])] {
+            let layers = note.layers(turns);
+            let is_cut = |[x, y]: [f32; 2]| !is_in(&layers[0], x, y);
+            let corners = [[1.5, 1.5], [18.5, 1.5], [1.5, 18.5], [18.5, 18.5]];
+            let cut: Vec<_> = corners
+                .into_iter()
+                .filter(|corner| is_cut(*corner))
+                .collect();
+            assert_eq!(cut, [corner], "{turns}");
+        }
+    }
+
+    #[test]
+    fn edits_come_one_after_the_other() {
+        let first = Edit::recolored([1, 2, 3]).then(&Edit::rewritten("one"));
+        let both = first.then(&Edit::rewritten("two"));
+        assert_eq!(both.color, Some([1, 2, 3]));
+        assert_eq!(both.text.as_deref(), Some("two"));
+        let both = both.then(&Edit::moved([5.0, 6.0]));
+        let note = Annotation::Note(Note::new([0.0, 0.0], [9; 3], "old"));
+        let expected = Annotation::Note(Note::new([5.0, 6.0], [1, 2, 3], "two"));
+        assert_eq!(note.edited(&both), expected);
+        assert_eq!(note.edited(&Edit::default()), note);
+        // A marking has its place from the text.
+        let markup = Annotation::Markup(Markup::new(MarkupKind::Underline, [tilted()], [9; 3]));
+        let moved = markup.edited(&Edit::moved([5.0, 6.0]));
+        assert_eq!(moved, markup);
+        assert_eq!(moved.bounds(), Some([44.0, 50.0, 130.0, 118.0]));
     }
 }

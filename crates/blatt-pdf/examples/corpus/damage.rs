@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use blatt_pdf::{Annotation, Changes, Markup, MarkupKind, Original, PdfFile, Quad};
+use blatt_pdf::{
+    Annotation, Changes, Edit, Markup, MarkupKind, Note, Original, PdfFile, Quad, Revised,
+};
 use blatt_testkit::damage::Damage;
 
 use crate::{Result, in_parallel, name, read};
@@ -67,11 +69,21 @@ fn write_all(file: &PdfFile) -> Vec<String> {
     }
     changes.pages.reverse();
     changes.pages[0].quarter_turns = 1;
-    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
-        kind: MarkupKind::Highlight,
-        areas: [Quad::upright(100.0, 100.0, 300.0, 112.0)].into(),
-        color: [255, 230, 51],
-    })];
+    let color = [255, 230, 51];
+    let areas = [Quad::upright(100.0, 100.0, 300.0, 112.0)];
+    changes.pages[0].annotations = vec![
+        Annotation::Markup(Markup::new(MarkupKind::Highlight, areas, color)),
+        Annotation::Note(Note::new([100.0, 200.0], color, "Note ß")),
+    ];
+    for (page, change) in changes.pages.iter_mut().enumerate() {
+        // Two pages are enough, since most have no annotations anyway.
+        if page < 2 {
+            for existing in original.annotations(change.source) {
+                let revised = Revised::Edited(Edit::rewritten("Other"));
+                change.revised.insert(existing.index, revised);
+            }
+        }
+    }
     let appended = original.append(&changes);
     let checked = appended.and_then(|file| original.check(&changes, &file));
     let rewritten = original.rewrite(&changes).map(|_| ());

@@ -6,10 +6,12 @@ use std::thread;
 use std::time::Duration;
 
 use blatt_pdf::{
-    Annotation, Changes, EditError, Markup, MarkupKind, Original, PdfFile, Quad, Revised,
+    Annotation, Changes, Edit, EditError, Markup, MarkupKind, Note, Original, PdfFile, Quad,
+    Revised, undrawn,
 };
 use blatt_testkit::damage::Damage;
-use blatt_testkit::{locked, pdf};
+use blatt_testkit::{discussion, locked, pdf};
+use hayro_syntax::Pdf;
 
 /// Damaged versions of each file. The corpus tool tries many more, on real files.
 const ROUNDS: u64 = 4000;
@@ -48,6 +50,7 @@ fn files() -> Vec<Arc<[u8]>> {
         image,
         full(),
         marked(),
+        discussion::file("/Rotate 90"),
         locked,
     ]
 }
@@ -157,11 +160,12 @@ fn changes(page_count: usize) -> Changes {
     let mut changes = Changes::none(page_count);
     changes.pages.reverse();
     changes.pages[0].quarter_turns = 1;
-    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
-        kind: MarkupKind::Highlight,
-        areas: [Quad::upright(10.0, 10.0, 50.0, 20.0)].into(),
-        color: [255, 230, 51],
-    })];
+    let areas = [Quad::upright(10.0, 10.0, 50.0, 20.0)];
+    let highlight = Markup::new(MarkupKind::Highlight, areas, [255, 230, 51]);
+    changes.pages[0].annotations = vec![
+        Annotation::Markup(highlight),
+        Annotation::Note(Note::new([60.0, 60.0], [255, 230, 51], "Notiz ß")),
+    ];
     changes
 }
 
@@ -170,6 +174,10 @@ fn write(data: Vec<u8>) -> usize {
     let Ok(original) = open(data) else {
         return 0;
     };
+    let pdf = Pdf::new_with_password(Arc::new(Arc::clone(original.file().data())), "");
+    for page in pdf.iter().flat_map(|pdf| pdf.pages().iter()) {
+        undrawn(page);
+    }
     // hayro opens some files in which it finds no pages.
     if original.page_count() == 0 {
         let nothing = original.rewrite(&Changes::none(0));
@@ -195,20 +203,23 @@ fn write(data: Vec<u8>) -> usize {
         let again = open(file).expect("it is whole again");
         assert_eq!(again.page_count(), fewer.pages.len());
     }
-    change_markings(&original);
+    change_annotations(&original);
     usize::from(is_good) + usize::from(rewritten.is_ok())
 }
 
-/// Recolors and deletes the markings that are still there, every other one by turns.
-fn change_markings(original: &Original) {
-    for nth in 0..2 {
+/// Edits and deletes the annotations that are still there, each in another way by turns.
+fn change_annotations(original: &Original) {
+    for nth in 0..4 {
         let mut changes = Changes::none(original.page_count());
         let mut has_any = false;
         for (page, change) in changes.pages.iter_mut().enumerate() {
             for (i, existing) in original.annotations(page).iter().enumerate() {
-                let revised = match (i + nth) % 2 {
+                let is_note = matches!(existing.annotation, Annotation::Note(_));
+                let revised = match (i + nth) % 4 {
                     0 => Revised::Deleted,
-                    _ => Revised::Recolored([1, 2, 3]),
+                    1 => Revised::Edited(Edit::recolored([1, 2, 3])),
+                    2 if is_note => Revised::Edited(Edit::moved([30.0, 40.0])),
+                    _ => Revised::Edited(Edit::rewritten("new\nß")),
                 };
                 change.revised.insert(existing.index, revised);
                 has_any = true;

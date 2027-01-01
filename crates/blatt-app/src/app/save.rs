@@ -33,8 +33,16 @@ enum Question {
     Changed(PathBuf),
     /// Where to save instead, because it does not work here.
     Failed,
-    /// Whether to delete markings although their comments go as well.
-    Comments(Vec<AnnotationId>),
+    /// Whether to delete markings or notes although comments go as well.
+    Comments(Lost),
+}
+
+/// Annotations that are about to go with what people have written about them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lost {
+    pub ids: Vec<AnnotationId>,
+    /// Whether all of them are notes, whose own text goes without saying.
+    pub are_notes: bool,
 }
 
 /// Everything about saving the open document.
@@ -68,6 +76,7 @@ impl App {
     /// Returns whether the document may go. If not, the user is asked first, and `next` happens
     /// by itself once everything is saved, or once they do not want that.
     pub(super) fn may_leave(&mut self, next: Next) -> bool {
+        self.finish_writing();
         if self.saving.is_writing {
             // It is going to be saved in a moment.
             self.saving.next = Some(next);
@@ -243,9 +252,9 @@ impl App {
         self.ask_about(question, &name.unwrap_or_default(), "");
     }
 
-    /// Asks whether to delete markings that people have commented on.
-    pub(super) fn ask_about_comments(&mut self, ids: Vec<AnnotationId>, comments: &[String]) {
-        self.ask_about(Question::Comments(ids), "", &quoted(comments));
+    /// Asks whether to delete markings or notes that people have commented on.
+    pub(super) fn ask_about_comments(&mut self, lost: Lost, comments: &[String]) {
+        self.ask_about(Question::Comments(lost), "", &quoted(comments));
     }
 
     /// Asks a question about the file `name`; `reason` tells why something has failed, or what
@@ -275,7 +284,7 @@ impl App {
             ui.set_asks_question(false);
         }
         match (question, answer) {
-            (Question::Comments(ids), Answer::First) => self.delete_marks_now(ids),
+            (Question::Comments(lost), Answer::First) => self.delete_marks_now(lost.ids),
             (Question::Comments(_), _) => {}
             (_, Answer::Cancel) => self.saving.next = None,
             (Question::Unsaved, Answer::First) => self.save(),
@@ -391,10 +400,12 @@ impl Question {
                 "Save as…",
                 "",
             ),
-            Self::Comments(ids) => (
-                match ids.len() {
-                    1 => "Delete this marking with its comment?".into(),
-                    count => format!("Delete {count} markings with their comments?"),
+            Self::Comments(Lost { ids, are_notes }) => (
+                match (ids.len(), are_notes) {
+                    (1, true) => "Delete this note with the answers to it?".into(),
+                    (1, false) => "Delete this marking with its comment?".into(),
+                    (count, true) => format!("Delete {count} notes with the answers to them?"),
+                    (count, false) => format!("Delete {count} markings with their comments?"),
                 },
                 format!("{reason}\nCtrl+Z brings it back as long as the file is open."),
                 "Delete",
@@ -424,10 +435,13 @@ mod tests {
         let long = quoted(&["ü".repeat(200)]);
         assert_eq!(long.chars().filter(|c| *c == 'ü').count(), 120);
         assert!(long.ends_with(" …”"));
-        let id = AnnotationId::New(1);
-        let words = Question::Comments(vec![id]).words("", "“Why?”");
-        assert!(words.title.contains("its comment") && words.text.starts_with("“Why?”"));
-        assert_eq!((words.first, words.second), ("Delete", ""));
+        for (are_notes, title) in [(false, "its comment"), (true, "the answers to it")] {
+            let ids = vec![AnnotationId::New(1)];
+            let question = Question::Comments(Lost { ids, are_notes });
+            let words = question.words("", "“Why?”");
+            assert!(words.title.contains(title) && words.text.starts_with("“Why?”"));
+            assert_eq!((words.first, words.second), ("Delete", ""));
+        }
     }
 
     #[test]

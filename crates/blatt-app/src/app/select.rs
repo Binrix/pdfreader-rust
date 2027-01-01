@@ -83,6 +83,7 @@ impl App {
     pub fn press(&mut self, at: (f32, f32), extend: bool) {
         let now = Instant::now();
         let is_repeated = self.selector.is_repeated(at, now);
+        self.finish_writing();
         // Can move the view, so this comes before everything else.
         self.settle_click(is_repeated);
         self.forget_marked_word(is_repeated);
@@ -91,6 +92,11 @@ impl App {
             return;
         };
         self.selector.press(at, now, point, extend);
+        if !extend && self.press_note(at, point, is_repeated) {
+            // The mouse is busy with the note, and selects no text.
+            self.selector.clear();
+            return self.selection_moved();
+        }
         self.mouse = Some(Mouse {
             at,
             start: at,
@@ -105,6 +111,9 @@ impl App {
     ///
     /// A mouse can report its position eight times per frame, so this only notes it.
     pub fn drag(&mut self, at: (f32, f32)) {
+        if self.drag_note(at) {
+            return;
+        }
         if let Some(mouse) = &mut self.mouse {
             // A hand that trembles while it clicks does not mean to select a character.
             if mouse.rests_on_link && (mouse.at.0 - at.0).hypot(mouse.at.1 - at.1) <= CLICK_DISTANCE
@@ -121,6 +130,9 @@ impl App {
     /// Ends selecting; what is selected stays, or is marked if there is a tool for that in hand. If
     /// that is nothing, it was a click.
     pub fn release(&mut self) {
+        if self.release_note() {
+            return;
+        }
         let mouse = self.mouse;
         self.cancel_press();
         let has_moved = mouse.is_some_and(|mouse| {
@@ -145,6 +157,7 @@ impl App {
         // The position that was reported last has not been looked at yet.
         self.show();
         self.mouse = None;
+        self.marking.dragged = None;
         self.selector.release();
         self.animate();
         self.selection_moved();
@@ -193,6 +206,10 @@ impl App {
         }
         if in_search {
             return false;
+        }
+        if self.marking.writing.is_some() {
+            self.finish_writing();
+            return true;
         }
         if self.selector.span().is_none() {
             return self.leave_marks() || self.leave_tool() || self.deselect_pages();

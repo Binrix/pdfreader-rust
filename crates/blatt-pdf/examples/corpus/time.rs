@@ -53,11 +53,11 @@ fn measure(source: &PdfFile) -> Option<(usize, [f64; 9])> {
     let original = Original::open(source).ok()?;
     let pages = original.page_count();
     let mut marked = Changes::none(pages);
-    marked.pages[0].annotations = vec![Annotation::Markup(Markup {
-        kind: MarkupKind::Highlight,
-        areas: [Quad::upright(100.0, 100.0, 300.0, 112.0)].into(),
-        color: [255, 230, 51],
-    })];
+    marked.pages[0].annotations = vec![Annotation::Markup(Markup::new(
+        MarkupKind::Highlight,
+        [Quad::upright(100.0, 100.0, 300.0, 112.0)],
+        [255, 230, 51],
+    ))];
     let file = source.with_data(original.append(&marked).ok()?);
 
     let append = median(RUNS, || original.append(&marked));

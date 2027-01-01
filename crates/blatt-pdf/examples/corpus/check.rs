@@ -265,11 +265,11 @@ impl Test {
             let (left, right) = ((x0 + shift) * size.width, (x1 + shift) * size.width);
             Quad::upright(left, y0 * size.height, right, y1 * size.height)
         };
-        let highlight = Markup {
-            kind: MarkupKind::Highlight,
-            areas: [area(if self.is_broken { 0.1 } else { 0.0 })].into(),
-            color: COLOR,
-        };
+        let highlight = Markup::new(
+            MarkupKind::Highlight,
+            [area(if self.is_broken { 0.1 } else { 0.0 })],
+            COLOR,
+        );
         let mut changes = self.none();
         changes.pages[0].annotations = vec![Annotation::Markup(highlight)];
         let file = write(&changes)?;

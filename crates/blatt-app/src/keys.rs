@@ -79,9 +79,18 @@ pub enum Command {
     /// Mark the selected text, or take a tool in hand to mark with; only while the tools are there.
     /// This goes for all of the next ones.
     Mark(MarkupKind),
+    /// Take a note in hand, to put it on the page with the next click.
+    TakeNote,
+    /// Put a note where the context menu has opened.
+    AddNote,
+    /// Put the note in hand on the page, or write on the one that is selected.
+    Write,
+    /// Write about the marking or on the note that the context menu is about.
+    WriteThere,
     /// Choose the color of the selected markings and of the tool.
     PickInk(Ink),
-    /// Select the next marking in the document, and go there.
+    /// Select the next marking or note in the document, and go there. Without the tools, only those
+    /// that have something to read.
     NextMark,
     PreviousMark,
     /// Select the marking that the context menu is about.
@@ -196,6 +205,8 @@ impl Command {
             'h' | 'H' if !shift => Self::Mark(MarkupKind::Highlight),
             'u' | 'U' if !shift => Self::Mark(MarkupKind::Underline),
             's' | 'S' if !shift => Self::Mark(MarkupKind::StrikeOut),
+            'n' | 'N' if !shift => Self::TakeNote,
+            _ if is(Key::Return) => Self::Write,
             'm' | 'M' if shift => Self::PreviousMark,
             'm' | 'M' => Self::NextMark,
             '1'..='4' => Self::PickInk(Ink::ALL[key as usize - '1' as usize]),
@@ -235,6 +246,10 @@ impl From<Action> for Command {
             Action::Highlight => Self::Mark(MarkupKind::Highlight),
             Action::Underline => Self::Mark(MarkupKind::Underline),
             Action::StrikeOut => Self::Mark(MarkupKind::StrikeOut),
+            Action::TakeNote => Self::TakeNote,
+            Action::AddNote => Self::AddNote,
+            Action::Write => Self::Write,
+            Action::WriteThere => Self::WriteThere,
             Action::SelectMark => Self::SelectMark,
             Action::DeleteMark => Self::DeleteMark,
             Action::DeletePages => Self::DeletePages,

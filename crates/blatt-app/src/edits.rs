@@ -92,7 +92,8 @@ pub struct Edits {
     editor: Option<Editor>,
     /// Nothing until then.
     allowed: Allowed,
-    /// The annotations that the opened file has, by its pages. Empty until then.
+    /// The annotations that the opened file has, by its pages. Empty until they have been read,
+    /// which does not wait for the user to change something.
     in_file: Vec<Vec<Existing>>,
     /// Whether the original is being read.
     is_preparing: bool,
@@ -156,14 +157,22 @@ impl Edits {
         &self.state().annotations
     }
 
-    /// Returns the annotations that a page of the opened file has there. There are none before the
-    /// document [is ready](Self::is_ready).
+    /// Notes which annotations the opened file has, by its pages. Whoever only reads wants to know
+    /// that as well.
+    pub fn know(&mut self, in_file: Vec<Vec<Existing>>) {
+        if self.in_file.is_empty() {
+            self.in_file = in_file;
+        }
+    }
+
+    /// Returns the annotations that a page of the opened file has there. There are none before
+    /// they [are known](Self::know).
     pub fn in_file(&self, page: u32) -> &[Existing] {
         self.in_file.get(page as usize).map_or(&[], Vec::as_slice)
     }
 
-    /// Returns the markings that can be seen on a page of the opened file, in the order in which
-    /// they are drawn.
+    /// Returns the markings and notes that can be seen on a page of the opened file, in the order
+    /// in which they are drawn.
     pub fn marks(&self, page: u32) -> Vec<Mark<'_>> {
         marks::on_page(page, self.in_file(page), self.annotations())
     }
@@ -464,7 +473,7 @@ fn changes(state: &State) -> Changes {
     for (page, index, revised) in state.annotations.revised() {
         if let Some(place) = places.get(&page) {
             let annotations = &mut changes.pages[*place].revised;
-            annotations.insert(index as usize, revised);
+            annotations.insert(index as usize, revised.clone());
         }
     }
     changes
@@ -581,10 +590,11 @@ pub mod tests {
     use std::time::Duration;
 
     use blatt_doc::{
-        AddAnnotations, DeleteAnnotations, NewAnnotation, RecolorAnnotations, RotatePages, Rotation,
+        AddAnnotations, AnnotationId, DeleteAnnotations, EditAnnotations, NewAnnotation,
+        RotatePages, Rotation,
     };
-    use blatt_pdf::{Annotation, Markup, MarkupKind, Quad};
-    use blatt_testkit::{locked, pdf};
+    use blatt_pdf::{Annotation, Edit, Markup, MarkupKind, Note, Quad};
+    use blatt_testkit::{discussion, locked, pdf};
 
     use super::*;
     use crate::document::tests::{TempFile, opened, try_open};
@@ -908,11 +918,10 @@ pub mod tests {
 
     /// A line of text that is marked.
     fn marking(page: u32, kind: MarkupKind) -> NewAnnotation {
-        let areas = [Quad::upright(20.0, 30.0, 90.0, 42.0)].into();
-        let color = [255, 230, 51];
+        let areas = [Quad::upright(20.0, 30.0, 90.0, 42.0)];
         NewAnnotation {
             page,
-            annotation: Annotation::Markup(Markup { kind, areas, color }),
+            annotation: Annotation::Markup(Markup::new(kind, areas, [255, 230, 51])),
         }
     }
 
@@ -974,11 +983,11 @@ pub mod tests {
             let [mark] = &edits.marks(0)[..] else {
                 panic!("{name}: one marking");
             };
-            assert_eq!(mark.comments(), ["The comment", "The answer"]);
+            assert!(mark.losses().eq(["The comment", "The answer"]));
             let id = mark.id;
             let green = [140, 235, 140];
-            desk.edit(Box::new(RecolorAnnotations::new([(id, green)])));
-            assert_eq!(desk.document.edits.marks(0)[0].markup.color, green);
+            desk.edit(Box::new(EditAnnotations::recolor([(id, green)])));
+            assert_eq!(desk.document.edits.marks(0)[0].annotation.color(), green);
             // Nothing is lost with another color, so the file is only appended to.
             let saved = desk.snapshot().file_to_save().unwrap();
             assert!(saved.data().starts_with(data));
@@ -998,6 +1007,88 @@ pub mod tests {
             desk.settle(edit);
             let saved = desk.snapshot().file_to_save().unwrap();
             assert_eq!(saved.data()[..], *data, "{name}");
+        }
+    }
+
+    #[test]
+    fn notes_change_and_come_back_after_a_save() {
+        let data = discussion::file("");
+        let file = TempFile::new("notes.pdf", &data);
+        let mut desk = Desk::new(&file, "").unwrap();
+        let new = NewAnnotation {
+            page: 1,
+            annotation: Annotation::Note(Note::new([50.0, 60.0], [255, 230, 51], "Neu: 漢字")),
+        };
+        desk.edit(Box::new(AddAnnotations::new([new])));
+        // Nothing is lost so far.
+        let saved = desk.snapshot().file_to_save().unwrap();
+        assert!(saved.data().starts_with(&data));
+
+        let id = AnnotationId::InFile {
+            page: 0,
+            index: discussion::NOTE as u32,
+        };
+        desk.edit(Box::new(EditAnnotations::new([(
+            id,
+            Edit::rewritten("other"),
+        )])));
+        desk.edit(Box::new(EditAnnotations::new([(
+            id,
+            Edit::moved([9.0, 9.0]),
+        )])));
+        desk.edit(move_to(&[0], 2));
+        let edit = desk.edit(Box::new(RotatePages::new([0, 1], Rotation::R90)));
+        desk.settle(edit);
+        let snapshot = desk.snapshot();
+        let time = snapshot.time.clone();
+        let saved = snapshot.file_to_save().unwrap();
+        assert!(!contains(&saved, "note1") && !contains(&saved, "rich1"));
+        let original = Original::open(&saved).unwrap();
+        let texts = |page: usize| -> Vec<Arc<str>> {
+            let all = original.annotations(page).into_iter();
+            all.map(|existing| Arc::clone(existing.annotation.text()))
+                .collect()
+        };
+        assert_eq!(texts(0), ["Neu: 漢字".into()]);
+        assert!(texts(1).contains(&"other".into()));
+
+        let edits = &mut desk.document.edits;
+        edits.saved(time, edits.stamp);
+        while edits.undo() {}
+        assert!(edits.is_unsaved());
+        let edit = desk.after_edit();
+        desk.settle(edit);
+        assert_eq!(desk.snapshot().file_to_save().unwrap().data(), &data);
+    }
+
+    #[test]
+    fn whoever_only_reads_gets_to_know_the_annotations() {
+        const NO_CHANGES: i64 = -4 - 8 - 32 - 1024;
+        let note = "/Annots [<< /Subtype /Text /Rect [9 9 9 9] /Contents (First note1) >>]";
+        let page = (format!("/MediaBox [0 0 200 300] {note}"), "");
+        // Also if nobody may change them.
+        for (data, count) in [
+            (discussion::file(""), 7),
+            (pdf::protected(NO_CHANGES, [page]), 1),
+        ] {
+            let file = TempFile::new("read.pdf", &data);
+            let (mut document, _outbox, inbox) = opened(&file, "");
+            assert!(document.edits.marks(0).is_empty());
+            document.text.read_navigation();
+            let navigation = loop {
+                match inbox.wait(WAIT) {
+                    Some(Message::Navigation { navigation, .. }) => break navigation,
+                    Some(_) => {}
+                    None => panic!("no navigation"),
+                }
+            };
+            document.edits.know(navigation.annotations);
+            let marks = document.edits.marks(0);
+            assert_eq!((marks.len(), document.edits.is_ready()), (count, false));
+            assert!(marks[0].text().starts_with("First note1"));
+            // Nothing can be changed yet.
+            let command = Box::new(DeleteAnnotations::new([marks[0].id]));
+            assert!(!document.edits.execute(command));
         }
     }
 

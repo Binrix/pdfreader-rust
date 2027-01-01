@@ -1,20 +1,17 @@
 //! Marks text, and changes markings that other programs have made.
 
+mod common;
+
 use std::sync::Arc;
 
 use blatt_pdf::{
-    Annotation, Changes, EditError, Existing, Markup, MarkupKind, Original, PdfFile, Quad, Revised,
+    Annotation, Changes, Edit, EditError, Existing, Markup, MarkupKind, Quad, Revised,
 };
-use blatt_render::{Renderer, Tile};
-use blatt_render_hayro::HayroRenderer;
-use blatt_testkit::backend::{pixel, render, whole_page};
+use blatt_testkit::backend::pixel;
 use blatt_testkit::pdf::{self, PdfBuilder};
-use hayro_syntax::Pdf;
-use hayro_syntax::object::{Array, Dict, Name, Object};
+use common::{GREEN, SCALE, WHITE, YELLOW, at, both, draw, found, open, parse};
+use hayro_syntax::object::{Array, Dict, Name};
 
-const WHITE: [u8; 4] = [255; 4];
-const YELLOW: [u8; 3] = [255, 230, 51];
-const GREEN: [u8; 3] = [140, 235, 140];
 const ALL: [MarkupKind; 4] = [
     MarkupKind::Highlight,
     MarkupKind::Underline,
@@ -22,13 +19,12 @@ const ALL: [MarkupKind; 4] = [
     MarkupKind::Squiggly,
 ];
 
-fn open(file: &Arc<[u8]>) -> Original {
-    Original::open(&PdfFile::new(Arc::clone(file))).unwrap()
+fn markup(kind: MarkupKind, areas: &[Quad], color: [u8; 3]) -> Annotation {
+    Annotation::Markup(Markup::new(kind, areas, color))
 }
 
-fn markup(kind: MarkupKind, areas: &[Quad], color: [u8; 3]) -> Annotation {
-    let areas = areas.into();
-    Annotation::Markup(Markup { kind, areas, color })
+fn recolored(color: [u8; 3]) -> Revised {
+    Revised::Edited(Edit::recolored(color))
 }
 
 fn as_markup(existing: &Existing) -> &Markup {
@@ -38,47 +34,9 @@ fn as_markup(existing: &Existing) -> &Markup {
     }
 }
 
-/// Changes the first page of a file in both ways, and checks the results.
-fn both(file: &Arc<[u8]>, change: impl FnOnce(&mut blatt_pdf::Page)) -> [Arc<[u8]>; 2] {
-    let original = open(file);
-    let mut changes = Changes::none(original.page_count());
-    change(&mut changes.pages[0]);
-    let appended = original.append(&changes).unwrap();
-    original.check(&changes, &appended).unwrap();
-    [appended, original.rewrite(&changes).unwrap()]
-}
-
-/// Pixels per point, so that lines are wider than a few of them.
-const SCALE: u16 = 3;
-
-/// Draws the first page.
-fn draw(file: &Arc<[u8]>) -> Tile {
-    let renderer = HayroRenderer::new();
-    let doc = renderer.open(&PdfFile::new(Arc::clone(file))).unwrap();
-    render(&renderer, &doc, &whole_page(f32::from(SCALE)))
-}
-
-/// Returns the pixel at a point of the page.
-fn at(tile: &Tile, x: u32, y: u32) -> [u8; 4] {
-    pixel(tile, x * u32::from(SCALE), y * u32::from(SCALE))
-}
-
-fn parse(file: &Arc<[u8]>) -> Pdf {
-    Pdf::new(Arc::new(Arc::clone(file))).unwrap()
-}
-
-/// Returns everything that is in a file, with streams unpacked.
-fn everything(file: &Arc<[u8]>) -> String {
-    let pdf = parse(file);
-    let text = |object: Object<'_>| match object {
-        Object::Stream(stream) => {
-            let data = stream.decoded().unwrap_or_default();
-            format!("{:?}{}", stream.dict(), String::from_utf8_lossy(&data))
-        }
-        other => format!("{other:?}"),
-    };
-    let objects: Vec<_> = pdf.objects().into_iter().map(text).collect();
-    format!("{}{}", String::from_utf8_lossy(file), objects.join("\n"))
+/// Returns what people have written in an annotation and about it.
+fn comments(existing: &Existing) -> Vec<&str> {
+    existing.comments().collect()
 }
 
 /// A line of text that runs down to the right, 100 points long and 15 high.
@@ -338,21 +296,6 @@ const WITH_STRIKE_OUT: [&str; 1] = ["replace2"];
 const WITH_INLINE: [&str; 1] = ["rich3"];
 const KEPT: [&str; 3] = ["kept0", "kept9", "kept10"];
 
-/// Returns which of the words are in a file. Those in Unicode count as well.
-fn found<'a>(file: &Arc<[u8]>, words: &[&'a str]) -> Vec<&'a str> {
-    let text = everything(file);
-    let hexadecimal =
-        |word: &str| -> String { word.bytes().map(|byte| format!("00{byte:02X}")).collect() };
-    let is_in = |word: &&&str| {
-        let spread: String = word.chars().flat_map(|c| ['\0', c]).collect();
-        text.contains(**word)
-            || text.contains(&hexadecimal(word))
-            || text.contains(&spread)
-            || text.contains(&format!("{:?}", spread).replace('"', ""))
-    };
-    words.iter().filter(is_in).copied().collect()
-}
-
 #[test]
 fn markings_of_other_programs_are_read() {
     let file = commented(false);
@@ -364,7 +307,9 @@ fn markings_of_other_programs_are_read() {
         unreachable!();
     };
     let looks = |existing| {
-        let Markup { kind, areas, color } = as_markup(existing);
+        let Markup {
+            kind, areas, color, ..
+        } = as_markup(existing);
         (*kind, areas[0], *color)
     };
     let area = |top: f32| Quad::upright(10.0, top, 110.0, top + 20.0);
@@ -390,15 +335,19 @@ fn markings_of_other_programs_are_read() {
     assert_eq!((highlight.is_locked, locked.is_locked), (false, true));
 
     assert_eq!(
-        highlight.comments,
+        comments(highlight),
         ["comment1", "answer1!", "window1", "again1"]
     );
-    assert_eq!(highlight.group, [1, 2, 3, 4, 5]);
+    assert_eq!(*highlight.group, [1, 2, 3, 4, 5]);
     // One with the sign for a new text, which has the comment.
-    assert_eq!(strike_out.comments, ["replace2"]);
-    assert_eq!(strike_out.group, [6, 7]);
-    assert_eq!(inline.comments, ["rich3"]);
-    assert_eq!((locked.comments.len(), &locked.group[..]), (1, &[10][..]));
+    assert_eq!(comments(strike_out), ["replace2"]);
+    assert_eq!(*strike_out.group, [6, 7]);
+    assert_eq!(comments(inline), ["rich3"]);
+    assert_eq!((comments(locked).len(), &locked.group[..]), (1, &[10][..]));
+    // That one is not its own.
+    let locks = [highlight, strike_out, inline, locked].map(|e| e.is_text_locked);
+    assert_eq!(locks, [false, true, false, false]);
+    assert_eq!((&*highlight.author, &*inline.author), ("author1", ""));
 
     let original = open(&file);
     assert!(original.annotations(1).is_empty() && original.annotations(9).is_empty());
@@ -484,21 +433,21 @@ fn another_color_changes_nothing_else() {
     let before = open(&file).annotations(0);
     for (index, y) in [(HIGHLIGHT, 20), (STRIKE_OUT, 51), (INLINE, 88)] {
         let place = before.iter().position(|e| e.index == index).unwrap();
-        let recolored = Revised::Recolored(GREEN);
+        let recolored = recolored(GREEN);
         let mut changes = Changes::none(2);
-        changes.pages[0].revised.insert(index, recolored);
+        changes.pages[0].revised.insert(index, recolored.clone());
         assert!(!open(&file).needs_rewrite(&changes));
         for new in both(&file, |page| {
-            page.revised.insert(index, recolored);
+            page.revised.insert(index, recolored.clone());
         }) {
             let after = open(&new).annotations(0);
             assert_eq!(after.len(), before.len());
             for (i, (old, new)) in before.iter().zip(&after).enumerate() {
                 let expected = Existing {
-                    annotation: old.annotation.in_color(if i == place {
-                        GREEN
+                    annotation: old.annotation.edited(&if i == place {
+                        Edit::recolored(GREEN)
                     } else {
-                        as_markup(old).color
+                        Edit::default()
                     }),
                     is_drawn: old.is_drawn || i == place,
                     ..old.clone()
@@ -533,7 +482,7 @@ fn several_changes_fit_on_one_page() {
     let page = &mut changes.pages[0];
     page.revised.insert(HIGHLIGHT, Revised::Deleted);
     // It goes along with the one above, whatever else is to become of it.
-    page.revised.insert(INLINE, Revised::Recolored(GREEN));
+    page.revised.insert(INLINE, recolored(GREEN));
     page.annotations = vec![
         markup(MarkupKind::Highlight, &[tilted()], YELLOW),
         markup(MarkupKind::Underline, &[tilted()], GREEN),
@@ -565,9 +514,9 @@ fn changes_have_to_fit_the_annotations() {
     let original = open(&commented(false));
     for (index, revised) in [
         (COUNT, Revised::Deleted),
-        (COUNT, Revised::Recolored(GREEN)),
+        (COUNT, recolored(GREEN)),
         // The link.
-        (0, Revised::Recolored(GREEN)),
+        (0, recolored(GREEN)),
     ] {
         let mut changes = Changes::none(2);
         changes.pages[0].revised.insert(index, revised);
@@ -597,9 +546,7 @@ fn undone_changes_leave_the_original() {
     ));
     // The same changes always give the same file.
     let mut changes = Changes::none(2);
-    changes.pages[0]
-        .revised
-        .insert(INLINE, Revised::Recolored(GREEN));
+    changes.pages[0].revised.insert(INLINE, recolored(GREEN));
     changes.pages[0].revised.insert(HIGHLIGHT, Revised::Deleted);
     let written = original.rewrite(&changes).unwrap();
     assert_eq!(written, original.rewrite(&changes).unwrap());

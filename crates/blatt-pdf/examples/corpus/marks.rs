@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::{fs, io};
 
 use blatt_pdf::{
-    Annotation, Changes, EditError, Existing, Markup, MarkupKind, Original, PdfFile, Quad, Revised,
+    Annotation, Changes, Edit, EditError, Existing, Markup, MarkupKind, Original, PdfFile, Quad,
+    Revised,
 };
 use blatt_render::{Renderer, Size, Tile};
 use blatt_render_hayro::{HayroDoc, HayroRenderer};
@@ -135,11 +136,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
     }
     let mut shapes = format!("{page}\n");
     for (kind, name) in KINDS {
-        let markup = Markup {
-            kind,
-            areas: areas.clone().into(),
-            color: COLORS[0],
-        };
+        let markup = Markup::new(kind, areas.clone(), COLORS[0]);
         for shape in markup.shapes() {
             let Size { width, height } = test.size;
             let shares = shape
@@ -298,7 +295,7 @@ impl Test {
         }
 
         let mut changes = Changes::none(original.page_count());
-        let recolored = Revised::Recolored(COLORS[1]);
+        let recolored = Revised::Edited(Edit::recolored(COLORS[1]));
         changes.pages[self.page]
             .revised
             .insert(ours.index, recolored);
@@ -496,8 +493,9 @@ fn others(original: &Original, row: &mut Row) {
         for existing in original.annotations(page) {
             row.existing += 1;
             row.undrawn += usize::from(!existing.is_drawn);
-            row.commented += usize::from(!existing.comments.is_empty());
-            comments.extend(existing.comments);
+            let old = comments.len();
+            comments.extend(existing.comments().map(str::to_owned));
+            row.commented += usize::from(comments.len() > old);
             change.revised.insert(existing.index, Revised::Deleted);
         }
     }

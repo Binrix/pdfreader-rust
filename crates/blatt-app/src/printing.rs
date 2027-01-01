@@ -180,7 +180,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use blatt_doc::{AddAnnotations, NewAnnotation};
-    use blatt_pdf::{Annotation, Markup, MarkupKind, Quad};
+    use blatt_pdf::{Annotation, Markup, MarkupKind, Note, Quad};
     use blatt_print::{Area, Paper, Picture};
     use blatt_testkit::{locked, pdf};
 
@@ -347,12 +347,9 @@ mod tests {
         desk.edit(delete(&[0]));
         desk.edit(move_to(&[2], 0));
         // A third of the width and a fifth of the height of the second page of the file.
-        let areas = [Quad::upright(300.0, 500.0, 500.0, 668.0)].into();
-        let marking = Annotation::Markup(Markup {
-            kind: MarkupKind::Highlight,
-            areas,
-            color: [255, 230, 51],
-        });
+        let areas = [Quad::upright(300.0, 500.0, 500.0, 668.0)];
+        let marking = Markup::new(MarkupKind::Highlight, areas, [255, 230, 51]);
+        let marking = Annotation::Markup(marking);
         desk.edit(Box::new(AddAnnotations::new([NewAnnotation {
             page: 1,
             annotation: marking,
@@ -383,6 +380,38 @@ mod tests {
         // The paper has 110 by 160 pixels, and the page almost fills it.
         let yellow = yellow.lock().unwrap();
         assert!(matches!(yellow[..], [0, 1000..1400, 0]), "{yellow:?}");
+    }
+
+    #[test]
+    fn notes_are_printed_with_and_without_a_picture_of_their_own() {
+        let bare = "/Annots [<< /Subtype /Text /Rect [20 40 40 60] /C [1 0.9 0.2] >>]";
+        // Small pages, on which a note is large.
+        let pages = [bare, ""].map(|notes| (format!("/MediaBox [0 0 59.5 84.2] {notes}"), ""));
+        let file = TempFile::new("print-notes.pdf", &pdf::document(pages));
+        let mut desk = Desk::new(&file, "").unwrap();
+        desk.edit(Box::new(AddAnnotations::new([NewAnnotation {
+            page: 1,
+            annotation: Annotation::Note(Note::new([20.0, 24.2], [255, 230, 51], "Text")),
+        }])));
+        let original = Original {
+            file: desk.snapshot().file().unwrap(),
+            ..original(2)
+        };
+        let order = Order {
+            printer: "Test".into(),
+            selection: Selection::All,
+            copies: Copies::ONE,
+            on_both_sides: false,
+        };
+        let printer = TestPrinter::default();
+        let yellow = Arc::clone(&printer.yellow);
+        let token = CancelToken::new();
+        let sent = carry_out(&original, order, || Ok(printer), &token, &|_| {});
+        assert_eq!(sent.unwrap().sides, 2);
+        let yellow = yellow.lock().unwrap();
+        // The sheets have the same size and the same place.
+        assert!(matches!(yellow[..], [500..1300, 500..1300]), "{yellow:?}");
+        assert_eq!(yellow[0], yellow[1]);
     }
 
     #[test]

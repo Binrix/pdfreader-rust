@@ -171,14 +171,12 @@ impl Original {
 
     /// Returns whether these changes have to be saved with [`rewrite`](Self::rewrite).
     ///
-    /// That is so if a page or an annotation has been left out, because it would stay in the file
-    /// otherwise, and if nothing can be appended to the file. It is also so if pages have moved in
+    /// That is so if a page or an annotation has been left out or has another text, because the old
+    /// one would stay in the file otherwise, and if nothing can be appended to the file. It is also so if pages have moved in
     /// a file whose links count them instead of naming their objects. To find that out takes a
     /// while.
     pub fn needs_rewrite(&self, changes: &Changes) -> bool {
-        if self.is_damaged()
-            || changes.pages.len() < self.page_count()
-            || changes.has_deleted_annotations()
+        if self.is_damaged() || changes.pages.len() < self.page_count() || changes.has_lost_words()
         {
             return true;
         }
@@ -187,16 +185,12 @@ impl Original {
     }
 
     /// Returns the annotations of a page that [`Page::revised`](crate::Page::revised) can change,
-    /// in the order in which they are drawn: the markings of text. Those that nobody is to see
-    /// are left out.
+    /// in the order in which they are drawn: the markings of text, and the notes. Those that nobody
+    /// is to see are left out, and so are notes that only answer others.
     ///
     /// If hayro panics on them, there are none.
     pub fn annotations(&self, page: usize) -> Vec<Existing> {
-        let read = || {
-            let page = self.pdf.pages().get(page);
-            Ok(page.map(|page| List::of(&self.pdf, page).existing(page)))
-        };
-        catch(read).ok().flatten().unwrap_or_default()
+        annotations(&self.pdf, page)
     }
 
     /// Appends what is different to the original, in the form that it already uses.
@@ -219,7 +213,8 @@ impl Original {
     ///
     /// Nothing is left of a page that has been left out: neither links, bookmarks and names that
     /// lead to it, nor its form fields, nor what the structure for screen readers says about it.
-    /// The same goes for an annotation, with its comment and the answers to it.
+    /// The same goes for an annotation, with its comment and the answers to it, and for a text that
+    /// has been replaced.
     /// The title of the file, its other properties and attached files stay as they are.
     ///
     /// # Errors
@@ -259,6 +254,16 @@ impl Original {
             Err(EditError::WrongPageCount { expected, found })
         }
     }
+}
+
+/// Does the same as [`Original::annotations`] for a file that is not to be changed, and has been
+/// opened with hayro already.
+pub fn annotations(pdf: &Pdf, page: usize) -> Vec<Existing> {
+    let read = || {
+        let page = pdf.pages().get(page);
+        Ok(page.map(|page| List::of(page).existing(page)))
+    };
+    catch(read).ok().flatten().unwrap_or_default()
 }
 
 fn load(file: &PdfFile) -> Result<Pdf, EditError> {

@@ -26,6 +26,35 @@ const SCREEN: f64 = 0.9;
 /// Interval of the animation timer, twice per frame at 120 Hz.
 const TICK: Duration = Duration::from_millis(4);
 
+/// Returns whether what the user is writing has to be done before a command. Those that only move
+/// the view leave it as it is, and so does the choice of a color.
+fn ends_writing(command: Command) -> bool {
+    !matches!(
+        command,
+        Command::PickInk(_)
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::ActualSize
+            | Command::FitWidth
+            | Command::FitPage
+            | Command::TogglePairs
+            | Command::ToggleCover
+            | Command::TogglePaged
+            | Command::Copy
+    )
+}
+
+/// Returns where an arrow key points to, right and down.
+fn direction(command: Command) -> Option<(f32, f32)> {
+    Some(match command {
+        Command::LineUp => (0.0, -1.0),
+        Command::LineDown => (0.0, 1.0),
+        Command::LineLeft => (-1.0, 0.0),
+        Command::LineRight => (1.0, 0.0),
+        _ => return None,
+    })
+}
+
 impl App {
     /// Carries out a command from keyboard, menu or toolbar.
     pub fn run(&mut self, command: Command) {
@@ -34,6 +63,14 @@ impl App {
         }
         if command != Command::Delete {
             self.marking.goes_on();
+        }
+        if ends_writing(command) {
+            self.finish_writing();
+        }
+        if let Some((right, down)) = direction(command)
+            && self.nudge_note(right, down)
+        {
+            return;
         }
         let Some(document) = &self.document else {
             return;
@@ -64,6 +101,10 @@ impl App {
             Command::RotateRight => self.rotate(Rotation::R90),
             Command::RotateLeft => self.rotate(Rotation::R270),
             Command::Mark(kind) => self.mark(kind),
+            Command::TakeNote => self.take_note(),
+            Command::AddNote => self.add_note_there(),
+            Command::Write => self.enter(),
+            Command::WriteThere => self.write_there(),
             Command::PickInk(ink) => self.pick_ink(ink),
             Command::NextMark => self.step_mark(true),
             Command::PreviousMark => self.step_mark(false),

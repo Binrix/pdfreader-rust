@@ -11,8 +11,8 @@ component Separator inherits Rectangle {
     }
 }
 
-// What the user marks text with.
-export enum MarkTool { none, highlight, underline, strike-out }
+// What the user marks text with, or puts on the page.
+export enum MarkTool { none, highlight, underline, strike-out, note }
 
 // A color to mark with.
 export struct Swatch { name: string, color: color }
@@ -76,8 +76,8 @@ component SwatchButton inherits ButtonBase {
 
 // The tools for changing the document; takes no space while they are not wanted.
 //
-// With a tool to mark text in hand, or with a marking selected, the colors take the place of the
-// tools for pages.
+// With a tool to mark text or a note in hand, or with a marking or a note selected, the colors take
+// the place of the tools for pages.
 export component EditBar inherits Panel {
     in property <bool> open;
     // What the document calls the current page.
@@ -91,16 +91,19 @@ export component EditBar inherits Panel {
     in property <color> highlight-color;
     in property <color> underline-color;
     in property <color> strike-out-color;
+    in property <color> note-color;
     in property <[Swatch]> swatches;
     in property <int> current-swatch;
     in property <int> selected-marks;
+    // Whether the user is writing on a note, or about a marking.
+    in property <bool> writing;
     in property <string> mark-status;
     in property <bool> can-undo;
     in property <bool> can-redo;
     in property <bool> unsaved;
     in property <bool> saving;
 
-    property <bool> marks: root.tool != MarkTool.none || root.selected-marks > 0;
+    property <bool> marks: root.tool != MarkTool.none || root.selected-marks > 0 || root.writing;
 
     callback run(action: Action);
     callback pick-swatch(nth: int);
@@ -168,6 +171,18 @@ export component EditBar inherits Panel {
                 clicked => { root.run(Action.strike-out); }
             }
         }
+        Centered {
+            MarkButton {
+                label: @tr("Add note");
+                shortcut: "N";
+                // Only the upper part, since its color is below.
+                icon: "M6.500 3.500h11v7l-4.500 4.500h-6.500zM13 15v-4.500h4.500";
+                enabled: root.may-mark;
+                checked: root.tool == MarkTool.note;
+                ink: root.note-color;
+                clicked => { root.run(Action.take-note); }
+            }
+        }
         Centered { Separator { } }
         if root.marks: HorizontalLayout {
             spacing: 2px;
@@ -183,7 +198,16 @@ export component EditBar inherits Panel {
         }
         if root.marks: Centered {
             IconButton {
-                label: @tr("Delete marking");
+                label: @tr("Write text");
+                shortcut: "Enter";
+                icon: "M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5";
+                enabled: root.selected-marks == 1 && !root.writing;
+                clicked => { root.run(Action.write); }
+            }
+        }
+        if root.marks: Centered {
+            IconButton {
+                label: @tr("Delete");
                 shortcut: "Del";
                 icon: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5";
                 enabled: root.selected-marks > 0;

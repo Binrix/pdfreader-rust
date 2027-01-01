@@ -81,8 +81,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    Action, Area, MainWindow, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, SidebarTab,
-    Swatch, ThumbCell,
+    Action, Area, MainWindow, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, Remark,
+    SidebarTab, Swatch, ThumbCell,
 };
 
 fn main() -> ExitCode {

@@ -1,4 +1,5 @@
-//! Marking text, and selecting, recoloring and deleting markings.
+//! Marking text, and selecting, recoloring and deleting markings and notes. Putting notes on a page,
+//! reading and writing is in [`note`](super::note).
 //!
 //! There are two ways to mark: with a tool in the hand, every passage that the mouse goes over is
 //! marked. Without one, the text that is selected already is.
@@ -9,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blatt_doc::{
-    AddAnnotations, AnnotationId, Annotations, DeleteAnnotations, NewAnnotation, RecolorAnnotations,
+    AddAnnotations, AnnotationId, Annotations, DeleteAnnotations, EditAnnotations, NewAnnotation,
 };
 use blatt_pdf::{Annotation, Markup, MarkupKind, Quad};
 use blatt_render::TileGrid;
@@ -17,27 +18,40 @@ use blatt_view::{PagePoint, PixelBuffer, Rect};
 use slint::{Color, Model, ModelRc, VecModel};
 
 use super::App;
+use super::note::{NoteDrag, Writing};
+use super::save::Lost;
 use super::select::in_pages;
+use crate::document::Opened;
 use crate::marking::{self, LineReader, Lines};
-use crate::marks::{self, Ink, Mark};
+use crate::marks::{self, Ink, Mark, Tool};
 use crate::rows;
 use crate::selection::Span;
-use crate::touch::{Projection, Stroke, Touch, recolored, strokes};
+use crate::touch::{Projection, Touch, strokes};
 use crate::turns::Turn;
 use crate::{Area, MarkTool, Swatch};
 
 /// Distance between a selected marking and the frame around it, in logical pixels.
 const FRAME: f64 = 4.0;
+/// Width and height in which a click hits a note, however small it is, in logical pixels.
+const TARGET: f64 = 24.0;
 
-/// What the window remembers about markings.
+/// What the window remembers about markings and notes.
 #[derive(Default)]
 pub struct Marking {
     /// What the user has in hand.
-    tool: Option<MarkupKind>,
-    /// The selected markings. Those on deleted pages are not among them.
-    chosen: Vec<AnnotationId>,
+    tool: Option<Tool>,
+    /// The selected markings and notes. Those on deleted pages are not among them.
+    pub(super) chosen: Vec<AnnotationId>,
     /// The one under the mouse, or where it was when the context menu opened.
-    hovered: Option<AnnotationId>,
+    pub(super) hovered: Option<AnnotationId>,
+    /// Where that is in the opened file.
+    pub(super) pointed: Option<PagePoint>,
+    /// What the user is writing.
+    pub(super) writing: Option<Writing>,
+    /// The note that the mouse is about to move.
+    pub(super) dragged: Option<NoteDrag>,
+    /// The edit that has moved a note with a key. Together with the next ones it is one step.
+    pub(super) nudged: Option<u64>,
     /// Whether the passage that the mouse has gone over is to be marked once its text is there, and
     /// how many clicks have selected it.
     is_waiting: bool,
@@ -62,8 +76,16 @@ struct Reading {
 }
 
 impl Marking {
-    pub fn tool(&self) -> Option<MarkupKind> {
+    pub fn tool(&self) -> Option<Tool> {
         self.tool
+    }
+
+    /// Returns how the user marks text.
+    fn kind(&self) -> Option<MarkupKind> {
+        match self.tool? {
+            Tool::Mark(kind) => Some(kind),
+            Tool::Note => None,
+        }
     }
 
     /// Forgets that the last thing was to delete a marking.
@@ -73,18 +95,20 @@ impl Marking {
 }
 
 /// Returns the color of an ink as the window needs it.
-fn color(rgb: [u8; 3]) -> Color {
+pub(super) fn color(rgb: [u8; 3]) -> Color {
     let [red, green, blue] = rgb;
     Color::from_rgb_u8(red, green, blue)
 }
 
 impl App {
     /// Returns whether the document lets the user change annotations, and tells them if not.
-    fn may_mark(&mut self) -> bool {
+    pub(super) fn may_mark(&mut self) -> bool {
         let edits = self.document.as_ref().map(|document| &document.edits);
         let is_allowed = edits.is_some_and(|edits| edits.allowed().annotations);
         if !is_allowed {
-            self.notify("The author of this document does not allow marking its text");
+            self.notify(
+                "The author of this document does not allow marking its text or adding notes",
+            );
         }
         is_allowed
     }
@@ -97,11 +121,11 @@ impl App {
         if let Some(span) = self.selector.span() {
             return self.mark_span(kind, span, true);
         }
-        let tool = (self.marking.tool != Some(kind)).then_some(kind);
-        self.take_tool(tool);
+        let tool = Some(Tool::Mark(kind));
+        self.take_tool(tool.filter(|tool| self.marking.tool != Some(*tool)));
     }
 
-    fn take_tool(&mut self, tool: Option<MarkupKind>) {
+    pub(super) fn take_tool(&mut self, tool: Option<Tool>) {
         self.marking.tool = tool;
         self.marking.chosen.clear();
         self.marking.is_waiting = false;
@@ -165,10 +189,11 @@ impl App {
             self.notify("There is no text here that could be marked");
             return self.marks_changed();
         }
-        let color = self.settings.inks.get(kind).rgb(kind);
+        let tool = Tool::Mark(kind);
+        let color = self.settings.inks.get(tool).rgb(tool);
         let new = |(page, areas): (u32, Arc<[Quad]>)| NewAnnotation {
             page,
-            annotation: Annotation::Markup(Markup { kind, areas, color }),
+            annotation: Annotation::Markup(Markup::new(kind, areas, color)),
         };
         let command = AddAnnotations::new(lines.into_iter().map(new));
         let first = self
@@ -188,9 +213,9 @@ impl App {
     ///
     /// If the text has not been read yet, nobody knows, and it is marked later.
     pub(super) fn use_tool(&mut self, has_moved: bool) -> bool {
-        self.marking.is_waiting = self.marking.tool.is_some();
+        self.marking.is_waiting = self.marking.kind().is_some();
         let has_marked = self.go_on_marking();
-        let was_nothing = self.marking.tool.is_some() && !has_marked && !self.marking.is_waiting;
+        let was_nothing = self.marking.kind().is_some() && !has_marked && !self.marking.is_waiting;
         if was_nothing && has_moved {
             self.notify("There is no text here that could be marked");
         }
@@ -207,7 +232,7 @@ impl App {
             return false;
         }
         self.marking.is_waiting = false;
-        let (Some(kind), Some(span)) = (self.marking.tool, self.selector.span()) else {
+        let (Some(kind), Some(span)) = (self.marking.kind(), self.selector.span()) else {
             return false;
         };
         let clicks = self.selector.clicks();
@@ -226,16 +251,22 @@ impl App {
         }
     }
 
-    fn last_edit(&self) -> Option<u64> {
+    pub(super) fn last_edit(&self) -> Option<u64> {
         self.document.as_ref().map(|d| d.edits.number())
     }
 
-    /// Returns the topmost marking at a place in the opened file, which `place` gives with the
-    /// page of the window.
-    fn mark_at(&self, place: PagePoint) -> Option<AnnotationId> {
-        let edits = &self.document.as_ref()?.edits;
-        let marks = edits.marks(edits.map().in_file(place.page)?);
-        marks::at(&marks, place.x as f32, place.y as f32).map(|mark| mark.id)
+    /// Returns the topmost marking or note at a place in the opened file, which `place` gives with
+    /// the page of the window. Without the tools, only those count that have something to read.
+    pub(super) fn mark_at(&self, place: PagePoint) -> Option<AnnotationId> {
+        let document = self.document.as_ref()?;
+        let edits = &document.edits;
+        let mut marks = edits.marks(edits.map().in_file(place.page)?);
+        if !self.is_editing() {
+            marks.retain(Mark::is_readable);
+        }
+        let slot = document.viewer.layout().page(place.page)?;
+        let least = TARGET * f64::from(self.view.scale) / slot.scale_x;
+        marks::at(&marks, place.x as f32, place.y as f32, least as f32).map(|mark| mark.id)
     }
 
     /// Selects the marking that has been clicked, or none if there is none.
@@ -245,7 +276,7 @@ impl App {
         self.choose_marks(mark.into_iter().collect());
     }
 
-    fn choose_marks(&mut self, marks: Vec<AnnotationId>) {
+    pub(super) fn choose_marks(&mut self, marks: Vec<AnnotationId>) {
         if self.marking.chosen != marks {
             self.marking.chosen = marks;
             self.marks_changed();
@@ -280,7 +311,7 @@ impl App {
 
     /// Returns the markings with these ids that the document still has, each with the page of the
     /// window that it is on.
-    fn marks_of(&self, ids: &[AnnotationId]) -> Vec<(u32, Mark<'_>)> {
+    pub(super) fn marks_of(&self, ids: &[AnnotationId]) -> Vec<(u32, Mark<'_>)> {
         self.marks_of_pages(ids, &(0..u32::MAX))
     }
 
@@ -320,23 +351,24 @@ impl App {
             return;
         }
         let chosen = self.marks_of(&self.marking.chosen);
-        let kinds = chosen.iter().map(|(_, mark)| mark.markup.kind);
-        let kinds: Vec<MarkupKind> = kinds.chain(self.marking.tool).collect();
+        let tools = chosen.iter().map(|(_, mark)| mark.tool());
+        let tools: Vec<Tool> = tools.chain(self.tool_in_use()).collect();
         let free = chosen.iter().filter(|(_, mark)| !mark.is_locked());
         let colors: Vec<_> = free
-            .map(|(_, mark)| (mark.id, mark.markup.color, ink.rgb(mark.markup.kind)))
+            .map(|(_, mark)| (mark.id, mark.annotation.color(), ink.rgb(mark.tool())))
             .filter(|(_, old, new)| old != new)
             .map(|(id, _, new)| (id, new))
             .collect();
         let is_locked = !chosen.is_empty() && chosen.iter().all(|(_, mark)| mark.is_locked());
         if is_locked {
-            return self.notify("This marking is locked and cannot be changed");
+            let what = word(chosen.iter().map(|(_, mark)| mark));
+            return self.notify(&format!("This {what} is locked and cannot be changed"));
         }
-        for kind in kinds {
-            self.settings.inks.set(kind, ink);
+        for tool in tools {
+            self.settings.inks.set(tool, ink);
         }
         if !colors.is_empty() && self.may_mark() {
-            let command = RecolorAnnotations::new(colors);
+            let command = EditAnnotations::recolor(colors);
             self.edit(|edits| edits.execute(Box::new(command)));
         }
         self.marks_changed();
@@ -374,21 +406,22 @@ impl App {
         }
     }
 
-    /// Deletes markings. If comments would go with them, the user is asked first.
-    fn delete_marks(&mut self, ids: Vec<AnnotationId>) {
+    /// Deletes markings and notes. If comments would go with them, the user is asked first.
+    pub(super) fn delete_marks(&mut self, ids: Vec<AnnotationId>) {
         let marks = self.marks_of(&ids);
         if marks.is_empty() {
             return;
         }
         if marks.iter().any(|(_, mark)| mark.is_locked()) {
-            return self.notify("This marking is locked and cannot be deleted");
+            let what = word(marks.iter().map(|(_, mark)| mark));
+            return self.notify(&format!("This {what} is locked and cannot be deleted"));
         }
+        let are_notes = marks.iter().all(|(_, mark)| mark.is_note());
         let mut comments: Vec<String> = Vec::new();
-        for (_, mark) in &marks {
-            let others = mark.comments().iter();
-            let new = others.filter(|comment| !comments.contains(comment));
-            let new: Vec<String> = new.cloned().collect();
-            comments.extend(new);
+        for comment in marks.iter().flat_map(|(_, mark)| mark.losses()) {
+            if !comments.iter().any(|other| other == comment) {
+                comments.push(comment.to_owned());
+            }
         }
         if !self.may_mark() {
             return;
@@ -396,7 +429,7 @@ impl App {
         if comments.is_empty() {
             self.delete_marks_now(ids);
         } else {
-            self.ask_about_comments(ids, &comments);
+            self.ask_about_comments(Lost { ids, are_notes }, &comments);
         }
     }
 
@@ -406,11 +439,10 @@ impl App {
         self.marks_changed();
     }
 
-    /// Selects the next marking of the document, or the previous one, and goes there.
+    /// Selects the next marking or note of the document, or the previous one, and goes there.
+    /// Without the tools, only those count that have something to read.
     pub(super) fn step_mark(&mut self, is_forward: bool) {
-        if !self.is_editing() {
-            return;
-        }
+        let is_editing = self.is_editing();
         let Some(document) = &self.document else {
             return;
         };
@@ -425,7 +457,8 @@ impl App {
         let on_page = |page: u32| -> Vec<AnnotationId> {
             let source = edits.map().in_file(page);
             let marks = source.map_or(Vec::new(), |source| edits.marks(source));
-            marks.iter().map(|mark| mark.id).collect()
+            let marks = marks.iter().filter(|mark| is_editing || mark.is_readable());
+            marks.map(|mark| mark.id).collect()
         };
         let start = current.map_or(self.current_page(), |(page, _)| page);
         // All the way round, and at last the other ones on the first page.
@@ -443,14 +476,17 @@ impl App {
             ids.into_iter().nth(skip.map_or(0, |skip| skip + 1))
         });
         let Some(id) = found else {
-            return self.notify("There are no markings in this document");
+            return self.notify(match is_editing {
+                true => "There are no markings or notes in this document",
+                false => "There are no notes or comments in this document",
+            });
         };
         self.selector.clear();
         self.choose_marks(vec![id]);
-        let place = self.marks_of(&[id]).first().and_then(|(page, mark)| {
-            let areas = mark.markup.areas.iter().map(|area| area.bounds());
-            Some((*page, areas.reduce(around)?))
-        });
+        let place = self
+            .marks_of(&[id])
+            .first()
+            .and_then(|(page, mark)| Some((*page, mark.annotation.bounds()?)));
         if let (Some((page, area)), Some(document)) = (place, &self.document) {
             let area = document.turn(page).area_shown(&rect(area));
             let area = Rect::new(
@@ -481,15 +517,9 @@ impl App {
                 continue;
             }
             let (size, turn) = (slot.size, Turn::of(edits.pages(), slot));
-            let old = edits.in_file(source).iter().filter_map(|existing| {
-                let Annotation::Markup(markup) = &existing.annotation else {
-                    return None;
-                };
-                let is_opaque = existing.opacity == 1.0;
-                let index = existing.index as u32;
-                is_opaque.then(|| recolored(source, markup, index, before, after))?
-            });
-            let all: Vec<Stroke> = old.chain(strokes(source, before, after)).collect();
+            let turned = edits.pages().get(page as usize).map(|page| page.rotation);
+            let turned = turned.unwrap_or_default().quarters();
+            let all = strokes(source, turned, edits.in_file(source), before, after);
             if all.is_empty() {
                 continue;
             }
@@ -513,23 +543,32 @@ impl App {
         if left.len() != self.marking.chosen.len() {
             self.marking.chosen = left;
         }
-        self.marking.hovered = None;
+        // The mouse can rest on one that is still there, and then nobody tells where it is.
+        let hovered = self.marking.hovered;
+        self.marking.hovered = hovered.filter(|id| !self.marks_of(&[*id]).is_empty());
     }
 
-    /// Notes which marking is under the mouse, if the tools are there.
+    /// Notes which marking or note is under the mouse.
     pub(super) fn hover_mark(&mut self, at: (f32, f32)) {
-        let place = self.page_point(at).filter(|_| self.is_editing());
+        let place = self.page_point(at);
+        self.marking.pointed = place;
         let hovered = place.and_then(|place| self.mark_at(place));
         if std::mem::replace(&mut self.marking.hovered, hovered) != hovered
             && let Some(ui) = self.ui.upgrade()
         {
             ui.set_has_mark(hovered.is_some());
+            ui.set_has_note(hovered.is_some_and(|id| self.is_note(id)));
         }
     }
 
-    /// Returns whether a click at a position of the view selects a marking.
+    pub(super) fn is_note(&self, id: AnnotationId) -> bool {
+        let found = self.marks_of(&[id]);
+        found.iter().any(|(_, mark)| mark.is_note())
+    }
+
+    /// Returns whether a click at a position of the view selects a marking or a note.
     pub(super) fn is_mark_at(&self, at: (f32, f32)) -> bool {
-        let place = self.page_point(at).filter(|_| self.is_editing());
+        let place = self.page_point(at);
         place.is_some_and(|place| self.mark_at(place).is_some())
     }
 
@@ -549,15 +588,17 @@ impl App {
         let inks = self.settings.inks;
         ui.set_mark_tool(match self.marking.tool {
             None => MarkTool::None,
-            Some(MarkupKind::Highlight) => MarkTool::Highlight,
-            Some(MarkupKind::StrikeOut) => MarkTool::StrikeOut,
-            Some(MarkupKind::Underline | MarkupKind::Squiggly) => MarkTool::Underline,
+            Some(Tool::Mark(MarkupKind::Highlight)) => MarkTool::Highlight,
+            Some(Tool::Mark(MarkupKind::StrikeOut)) => MarkTool::StrikeOut,
+            Some(Tool::Mark(MarkupKind::Underline | MarkupKind::Squiggly)) => MarkTool::Underline,
+            Some(Tool::Note) => MarkTool::Note,
         });
-        let kind = chosen.first().map(|mark| mark.markup.kind);
-        let kind = kind.or(self.marking.tool).unwrap_or(MarkupKind::Highlight);
+        let in_use = self.tool_in_use();
+        let tool = chosen.first().map(Mark::tool).or(in_use);
+        let tool = tool.unwrap_or(Tool::Mark(MarkupKind::Highlight));
         let swatches = Ink::ALL.map(|ink| Swatch {
             name: ink.name().into(),
-            color: color(ink.rgb(kind)),
+            color: color(ink.rgb(tool)),
         });
         let swatches = ModelRc::from(Rc::new(VecModel::from(swatches.to_vec())));
         // A new list makes new buttons, and one of them can have the keyboard.
@@ -565,28 +606,44 @@ impl App {
             ui.set_swatches(swatches);
         }
         let is_ink = |ink: Ink| match &chosen[..] {
-            [] => self.marking.tool.is_some() && inks.get(kind) == ink,
+            [] => in_use.is_some() && inks.get(tool) == ink,
             marks => {
                 let mut marks = marks.iter();
-                marks.all(|mark| mark.markup.color == ink.rgb(mark.markup.kind))
+                marks.all(|mark| mark.annotation.color() == ink.rgb(mark.tool()))
             }
         };
         let current = Ink::ALL.iter().position(|ink| is_ink(*ink));
         ui.set_current_swatch(current.map_or(-1, |current| current as i32));
-        let of_tool = |kind| color(inks.get(kind).rgb(kind));
-        ui.set_highlight_color(of_tool(MarkupKind::Highlight));
-        ui.set_underline_color(of_tool(MarkupKind::Underline));
-        ui.set_strike_out_color(of_tool(MarkupKind::StrikeOut));
+        let of_tool = |tool| color(inks.get(tool).rgb(tool));
+        ui.set_highlight_color(of_tool(Tool::Mark(MarkupKind::Highlight)));
+        ui.set_underline_color(of_tool(Tool::Mark(MarkupKind::Underline)));
+        ui.set_strike_out_color(of_tool(Tool::Mark(MarkupKind::StrikeOut)));
+        ui.set_note_color(of_tool(Tool::Note));
         ui.set_selected_marks(chosen.len() as i32);
-        ui.set_has_mark(self.marking.hovered.is_some());
+        let hovered = self.marking.hovered;
+        ui.set_has_mark(hovered.is_some());
+        ui.set_has_note(hovered.is_some_and(|id| self.is_note(id)));
         let status = match (&chosen[..], self.marking.tool) {
+            _ if self.marking.writing.is_some() => "Writing. Press Esc when you are done".into(),
             ([], None) => String::new(),
-            ([], Some(MarkupKind::Highlight)) => "Drag over text to highlight it".into(),
-            ([], Some(MarkupKind::StrikeOut)) => "Drag over text to strike it out".into(),
-            ([], Some(_)) => "Drag over text to underline it".into(),
+            ([], Some(Tool::Mark(MarkupKind::Highlight))) => {
+                "Drag over text to highlight it".into()
+            }
+            ([], Some(Tool::Mark(MarkupKind::StrikeOut))) => {
+                "Drag over text to strike it out".into()
+            }
+            ([], Some(Tool::Mark(_))) => "Drag over text to underline it".into(),
+            ([], Some(Tool::Note)) => "Click on the page to add a note, or press Enter".into(),
             (marks, _) => marks::describe(marks),
         };
         ui.set_mark_status(status.into());
+        self.show_card(&ui);
+    }
+
+    /// Returns what the user has in hand, or writes on.
+    fn tool_in_use(&self) -> Option<Tool> {
+        let is_new = self.marking.writing.as_ref().is_some_and(Writing::is_new);
+        self.marking.tool.or(is_new.then_some(Tool::Note))
     }
 
     /// Returns the frames around the selected markings on the `visible` pages, in whole device
@@ -598,16 +655,7 @@ impl App {
         let margin = FRAME * f64::from(self.view.scale);
         let marks = self.marks_of_pages(&self.marking.chosen, visible);
         let frames = marks.into_iter().filter_map(|(page, mark)| {
-            let slot = document.viewer.layout().page(page)?;
-            let areas = mark.markup.areas.iter().map(|area| area.bounds());
-            let area = document.turn(page).area_shown(&rect(areas.reduce(around)?));
-            let (x, y) = (f64::from(area.x0), f64::from(area.y0));
-            let frame = Rect::new(
-                slot.rect.x + x * slot.scale_x,
-                slot.rect.y + y * slot.scale_y,
-                f64::from(area.width()) * slot.scale_x,
-                f64::from(area.height()) * slot.scale_y,
-            );
+            let frame = on_screen(document, page, self.bounds_now(&mark)?)?;
             let frame = frame.inflate(margin, margin);
             let (left, top) = (frame.x.round(), frame.y.round());
             let (right, bottom) = (frame.right().round(), frame.bottom().round());
@@ -619,7 +667,8 @@ impl App {
     /// Shows these frames. Selected text and selected markings do not go together: whoever selects
     /// text lets go of the markings.
     pub(super) fn show_mark_frames(&mut self, visible: &Range<u32>) {
-        if !self.marking.chosen.is_empty() && self.selector.span().is_some() {
+        let is_writing = self.marking.writing.is_some();
+        if !is_writing && !self.marking.chosen.is_empty() && self.selector.span().is_some() {
             self.marking.chosen.clear();
             self.show_mark_tools();
         }
@@ -637,16 +686,29 @@ impl App {
     }
 }
 
-/// Returns the smallest area around both, given as left, top, right and bottom.
-fn around(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [
-        a[0].min(b[0]),
-        a[1].min(b[1]),
-        a[2].max(b[2]),
-        a[3].max(b[3]),
-    ]
+/// Returns what the user calls these, if they are one or of one kind.
+fn word<'a, 'm: 'a>(marks: impl IntoIterator<Item = &'a Mark<'m>>) -> &'static str {
+    let mut marks = marks.into_iter();
+    if marks.all(Mark::is_note) {
+        "note"
+    } else {
+        "marking"
+    }
 }
 
-fn rect([x0, y0, x1, y1]: [f32; 4]) -> blatt_text::Rect {
+/// Returns where an area of the opened file is in the document of the window, in device pixels. It
+/// is on this `page` of the window, and given as left, top, right and bottom side.
+pub(super) fn on_screen(document: &Opened, page: u32, area: [f32; 4]) -> Option<Rect> {
+    let slot = document.viewer.layout().page(page)?;
+    let area = document.turn(page).area_shown(&rect(area));
+    Some(Rect::new(
+        slot.rect.x + f64::from(area.x0) * slot.scale_x,
+        slot.rect.y + f64::from(area.y0) * slot.scale_y,
+        f64::from(area.width()) * slot.scale_x,
+        f64::from(area.height()) * slot.scale_y,
+    ))
+}
+
+pub(super) fn rect([x0, y0, x1, y1]: [f32; 4]) -> blatt_text::Rect {
     blatt_text::Rect { x0, y0, x1, y1 }
 }
