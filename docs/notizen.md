@@ -46,7 +46,7 @@ Alles hier gilt, solange „Bearbeiten“ an ist (E).
 - **Eine Notiz je Griff:** Nach dem Setzen ist das Werkzeug weggelegt. Sonst klebte der Klick, mit dem man das Schreiben beendet, gleich die nächste.
 - **Mehrere Schritte mit den Pfeiltasten** sind ein einziger Schritt für Rückgängig. Eine Notiz bleibt dabei auf ihrer Seite.
 - **Farben** sind die des Textmarkers. Blatt merkt sich die letzte (`note-color` in `settings.txt`).
-- **Hängen Antworten anderer daran,** fragt Blatt vor dem Löschen und zitiert sie, wie schon bei [Markierungen](text-markieren.md#kommentare).
+- **Hängen Antworten anderer daran,** fragt Blatt vor dem Löschen und zitiert sie, wie schon bei [Markierungen](text-markieren.md#kommentare). Das gilt auch, wenn jemand den Text leert und gleich speichert, druckt, das Fenster schließt oder ein anderes Dokument öffnet: Erst kommt diese Frage, nach „Delete“ geht es weiter, nach „Cancel“ bleibt das Dokument offen.
 
 ### Verbote und Sperren
 
@@ -98,11 +98,11 @@ Die Formen kommen aus `Annotation::layers` in `blatt-pdf`, derselben Stelle, aus
 
 Ein Thread liest die Anmerkungen aller Seiten, sobald die erste Seite scharf ist, zusammen mit Gliederung und Seitennamen. Bis dahin ist noch keine anklickbar.
 
-Kommentar, Fenster, Antworten und Status hängen in der Datei nur über Verweise zusammen. `existing.rs` verfolgte sie schon für das Löschen von Markierungen, jetzt liefert es sie auch mit Verfasser. Antworten sind technisch eigene Notizen an derselben Stelle; Blatt zeigt sie nur auf der Karte.
+Kommentar, Fenster, Antworten und Status hängen in der Datei nur über Verweise zusammen. `existing.rs` verfolgte sie schon für das Löschen von Markierungen, jetzt liefert es sie auch mit Verfasser. Antworten sind technisch eigene Notizen an derselben Stelle; Blatt zeigt sie nur auf der Karte. Steht im Fenster einer Notiz etwas anderes als in ihr selbst, zeigt die Karte auch das, bis sich der Text ändert.
 
 ### Schreiben
 
-Solange jemand schreibt, ist der Entwurf nicht Teil des Dokuments. Das Fenster malt den Zettel selbst. Erst wenn das Schreiben endet, entsteht ein `Command`, und zwar an einer einzigen Stelle (`finish_writing`). Sie wird vor jeder anderen Änderung durchlaufen, ebenso vor dem Speichern, Drucken und Schließen. So geht kein Text verloren, und keine leere Notiz bleibt übrig.
+Solange jemand schreibt, ist der Entwurf nicht Teil des Dokuments. Das Fenster malt den Zettel selbst. Erst wenn das Schreiben endet, entsteht ein `Command`, und zwar an einer einzigen Stelle (`finish_writing`). Sie wird vor jeder anderen Änderung durchlaufen, ebenso vor dem Speichern, Drucken und Schließen und bevor ein anderes Dokument erscheint. Bleibt danach die Frage nach den Antworten offen, wartet alles Weitere in `app/save` auf sie. So geht kein Text verloren, und keine leere Notiz bleibt übrig.
 
 Danach läuft alles wie bei Markierungen: Die Vorschau malt den Zettel in die alten Kacheln, der Anhang entsteht im Hintergrund, hayro zeichnet neu, siehe [text-markieren.md](text-markieren.md#vorschau).
 
@@ -241,6 +241,7 @@ Bearbeiten und Markieren mit `irs-p17-2023`: `--bench-edit` und `--bench-mark`, 
 - **Verfälschte Dateien:** 4.000 Fassungen von Dateien mit Notizen in den Tests, 4.000 aus dem Testkorpus und 3.000 der nachgebauten Acrobat-Dateien. Blatt liest, ändert und löscht darin; nichts stürzt ab, und die langsamste brauchte 0,9 s.
 - **Jedes Bild:** Der Pixeltest setzt, schreibt, zieht, ändert und löscht jetzt auch Notizen, während er scrollt, zoomt und dreht, und jede Seite hat eine Notiz und eine Markierung ohne eigenes Bild. In den drei Durchläufen waren 0 von 65.305 Bildern falsch. Ausgenommen sind die Karte und der Zettel, der noch nicht im Dokument steht; beides war in 5.382 Bildern zu sehen.
 - **Im Fenster, über Fensternachrichten und mit Kopien:** lesen mit Klick und M, auch ohne „Bearbeiten“, lange Texte, 300 Antworten, leere Notizen; setzen mit Maus und Tastatur, mehrzeilig, mit Umlauten, chinesischen Zeichen und Emoji; Buchstaben wie H und U beim Schreiben; speichern mitten im Schreiben; ziehen, Pfeiltasten, Doppelklick, Text leeren mit der Frage nach den Antworten und Abbruch; gesperrte Notizen; Kommentare an Markierungen; alle neuen Einträge im Kontextmenü; gedrehte Seite, gescannte Zeitschrift, 500 % Zoom, Karte am Rand der Seitenleiste; speichern, rückgängig machen und wieder speichern (danach ist die Datei Byte für Byte die alte); geschützte Datei mit Passwort, geschlossen mitten im Schreiben; alle drei Verbote; Fenster mit 750 Pixeln Breite.
+- **Nichts geht unterwegs verloren:** Tests bedienen die ganze App ohne Bildschirm (`app/headless`). Sie schließen das Fenster oder öffnen ein anderes Dokument, während jemand schreibt, einen Text mit Antworten geleert hat, gespeichert oder gedruckt wird. Die Abläufe mit Schließen, Öffnen und Speichern sind auch im Fenster geprüft.
 - **Drucken:** Ein Test druckt ein nicht gespeichertes Dokument mit einer neuen Notiz und einer fremden ohne Bild auf einen gedachten Drucker und findet beide auf der richtigen Seite.
 - **Dateigleichheit:** Alle anderen Änderungen (drehen, löschen, verschieben, markieren, umfärben) ergeben im Testkorpus dieselben Bytes wie vor diesem Schritt. Verglichen sind die unverschlüsselten Dateien; in den anderen steckt jedes Mal neuer Zufall.
 
