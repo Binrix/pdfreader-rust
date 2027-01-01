@@ -122,6 +122,8 @@ impl App {
             ui.set_sidebar_tab(SidebarTab::Thumbnails);
         }
         self.view_changed();
+        // What has been read can be something else now, if the file had to be repaired.
+        self.prune_marks();
         self.show_edits();
         self.marks_changed();
     }

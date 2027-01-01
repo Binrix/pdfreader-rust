@@ -10,6 +10,7 @@ component Entry inherits VerticalLayout {
     in property <string> author;
     in property <string> text;
     in property <string> description;
+    in property <bool> live;
 
     spacing: 2px;
     if root.author != "": Text {
@@ -25,6 +26,7 @@ component Entry inherits VerticalLayout {
         font-size: Theme.text;
         wrap: word-wrap;
         accessible-description: root.description;
+        accessible-live-region: root.live ? AccessibleLiveness.polite : AccessibleLiveness.off;
     }
 }
 
@@ -40,6 +42,8 @@ export component NoteCard inherits Rectangle {
     // Whether the user can write here, and whether they do.
     in property <bool> may-write;
     in property <bool> writing;
+    // Counts how often they have begun. One text can follow on the other without a pause.
+    in property <int> turn;
     // What is in the field.
     in-out property <string> draft <=> input.text;
     // Most space that it may take.
@@ -60,7 +64,7 @@ export component NoteCard inherits Rectangle {
         }
     }
     init => { root.begin(); }
-    changed writing => { root.begin(); }
+    changed turn => { root.begin(); }
 
     height: header.height + min(root.room, content.preferred-height) + 16px;
     border-radius: 9px;
@@ -233,6 +237,8 @@ export component NoteCard inherits Rectangle {
                     entry := Entry {
                         width: parent.width;
                         text: root.text;
+                        // The keyboard stays in the document, so this has to be told.
+                        live: true;
                     }
                     if root.may-write: TouchArea {
                         mouse-cursor: MouseCursor.text;

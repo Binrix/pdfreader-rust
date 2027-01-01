@@ -166,13 +166,14 @@ impl App {
     fn begin(&mut self, subject: Subject, text: String) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_card_draft(text.as_str().into());
+            ui.set_card_turn(ui.get_card_turn().wrapping_add(1));
         }
         self.marking.writing = Some(Writing { subject, text });
         self.marks_changed();
     }
 
     /// Takes in what the user has typed so far.
-    pub(super) fn typed(&mut self, text: &str) {
+    pub fn typed(&mut self, text: &str) {
         let Some(writing) = &mut self.marking.writing else {
             return;
         };
@@ -188,7 +189,7 @@ impl App {
 
     /// Ends writing, and changes the document if there is anything new. Of a note without any text
     /// nothing is left.
-    pub(super) fn finish_writing(&mut self) {
+    pub fn finish_writing(&mut self) {
         let Some(Writing { subject, text }) = self.marking.writing.take() else {
             return;
         };

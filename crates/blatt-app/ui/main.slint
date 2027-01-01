@@ -56,10 +56,9 @@ export component MainWindow inherits Window {
     in property <[Remark]> card-answers;
     in property <bool> card-may-write;
     in property <bool> card-writing;
+    in property <int> card-turn;
     // What is in its field.
     in-out property <string> card-draft;
-    // Where the card is in the window.
-    out property <Area> card-area;
     // Laid over selected text: with a tool in hand, in its color.
     out property <color> selection-tint: root.mark-tool == MarkTool.highlight ? root.highlight-color.with-alpha(0.5) : root.mark-tool == MarkTool.underline ? root.underline-color.with-alpha(0.3) : root.mark-tool == MarkTool.strike-out ? root.strike-out-color.with-alpha(0.3) : Theme.selection;
     in property <string> loading;
@@ -249,6 +248,8 @@ export component MainWindow inherits Window {
     function focus-content() {
         // A dialog keeps it until it closes, and then this is called again.
         if Modal.open { return; }
+        // Without the keyboard in the field, letters would be shortcuts.
+        if root.card-writing { root.finish-writing(); }
         view.focus();
         // The list still exists for a moment after a document has opened.
         if !root.has-document { root.focus-calls += 1; }
@@ -432,35 +433,40 @@ export component MainWindow inherits Window {
                         x: root.link-target-right ? parent.width - self.width - 16px : 0px;
                         y: parent.height - self.height - (root.share-x < 1 ? 16px : 0px);
                     }
-                    if root.shows-card: card := NoteCard {
-                        property <length> left: root.card-subject.x * 1phx;
-                        property <length> right: self.left + root.card-subject.width * 1phx;
-                        property <length> top: root.card-subject.y * 1phx;
-                        property <length> bottom: self.top + root.card-subject.height * 1phx;
-                        property <length> gap: 12px;
-                        property <bool> fits-right: self.right + self.gap + self.width + 20px <= parent.width;
-                        property <bool> fits-left: self.left - self.gap - self.width >= 8px;
-                        width: min(300px, parent.width - 36px);
-                        // Beside the note if there is room, and below or above it otherwise. It stays in
-                        // view as long as the note is there, and leaves the view together with it.
-                        x: self.fits-right ? self.right + self.gap : self.fits-left ? self.left - self.gap - self.width : clamp(self.left, 8px, parent.width - self.width - 20px);
-                        property <length> wanted: self.fits-right || self.fits-left ? self.top : self.bottom + self.gap + self.height <= parent.height ? self.bottom + self.gap : self.top - self.gap - self.height;
-                        y: round(clamp(self.wanted, min(8px, self.bottom), max(parent.height - self.height - 24px, self.top - self.height)) / 1phx) * 1phx;
-                        most-height: max(160px, min(420px, parent.height - 40px));
-                        title: root.card-title;
-                        tint: root.card-color;
-                        author: root.card-author;
-                        text: root.card-text;
-                        answers: root.card-answers;
-                        may-write: root.card-may-write;
-                        writing: root.card-writing;
-                        draft <=> root.card-draft;
-                        typed(text) => { root.card-typed(text); }
-                        write => { root.write(); }
-                        finish => { root.finish-writing(); }
-                        close => {
-                            root.close-card();
-                            root.focus-content();
+                    // It goes out of view together with its note, and not over what is beside the document.
+                    if root.shows-card: Rectangle {
+                        clip: true;
+                        card := NoteCard {
+                            property <length> left: root.card-subject.x * 1phx;
+                            property <length> right: self.left + root.card-subject.width * 1phx;
+                            property <length> top: root.card-subject.y * 1phx;
+                            property <length> bottom: self.top + root.card-subject.height * 1phx;
+                            property <length> gap: 12px;
+                            property <bool> fits-right: self.right + self.gap + self.width + 20px <= parent.width;
+                            property <bool> fits-left: self.left - self.gap - self.width >= 8px;
+                            width: min(300px, parent.width - 36px);
+                            // Beside the note if there is room, and below or above it otherwise. It stays in
+                            // view as long as the note is there, and leaves the view together with it.
+                            x: self.fits-right ? self.right + self.gap : self.fits-left ? self.left - self.gap - self.width : clamp(self.left, 8px, parent.width - self.width - 20px);
+                            property <length> wanted: self.fits-right || self.fits-left ? self.top : self.bottom + self.gap + self.height <= parent.height ? self.bottom + self.gap : self.top - self.gap - self.height;
+                            y: round(clamp(self.wanted, min(8px, self.bottom), max(parent.height - self.height - 24px, self.top - self.height)) / 1phx) * 1phx;
+                            most-height: max(160px, min(420px, parent.height - 40px));
+                            title: root.card-title;
+                            tint: root.card-color;
+                            author: root.card-author;
+                            text: root.card-text;
+                            answers: root.card-answers;
+                            may-write: root.card-may-write;
+                            writing: root.card-writing;
+                            turn: root.card-turn;
+                            draft <=> root.card-draft;
+                            typed(text) => { root.card-typed(text); }
+                            write => { root.write(); }
+                            finish => { root.finish-writing(); }
+                            close => {
+                                root.close-card();
+                                root.focus-content();
+                            }
                         }
                     }
                     if root.notice != "": Notice { text: root.notice; }

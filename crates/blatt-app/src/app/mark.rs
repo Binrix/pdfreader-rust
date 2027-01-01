@@ -624,7 +624,7 @@ impl App {
         ui.set_has_mark(hovered.is_some());
         ui.set_has_note(hovered.is_some_and(|id| self.is_note(id)));
         let status = match (&chosen[..], self.marking.tool) {
-            _ if self.marking.writing.is_some() => "Writing. Press Esc when you are done".into(),
+            _ if self.marking.writing.is_some() => "Press Esc when you are done".into(),
             ([], None) => String::new(),
             ([], Some(Tool::Mark(MarkupKind::Highlight))) => {
                 "Drag over text to highlight it".into()

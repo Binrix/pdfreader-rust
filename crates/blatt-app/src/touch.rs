@@ -49,9 +49,11 @@ impl Look {
         match annotations.revision(page, existing.index as u32) {
             Some(Revised::Deleted) => Self::Gone,
             Some(Revised::Edited(edit)) => {
-                // The same rule by which the file gets another picture of it.
+                // The same rule by which the file gets another picture of it. Where a note has gone,
+                // Blatt's sign stands in for that of another program until the new file is there.
                 let is_redrawn = edit.color.is_some()
                     || edit.text.is_some() && !old.text().is_empty()
+                    || edit.place.is_some()
                     || !existing.is_drawn;
                 match is_redrawn {
                     true => Self::Ours(old.edited(edit)),
@@ -207,19 +209,30 @@ impl Shape {
         Self { form, bounds }
     }
 
-    /// Returns how much of the pixel with its center at this point the shape covers. That is exact
-    /// for upright ones, and close to it for lines of text that are tilted.
-    fn coverage(&self, x: f64, y: f64) -> f32 {
-        let (corner, sides) = match &self.form {
-            Form::Parallelogram(corner, sides) => (corner, sides),
-            Form::Any(corners) => return area_within(corners, x, y) as f32,
-        };
-        let from = [x - corner[0], y - corner[1]];
-        let share = sides.iter().map(|(along, length)| {
-            let at = from[0] * along[0] + from[1] * along[1];
-            ((at + 0.5).min(*length) - (at - 0.5).max(0.0)).clamp(0.0, 1.0)
-        });
-        share.product::<f64>() as f32
+    /// Adds how much the shape covers of each pixel in a part of a row, of which the first has its
+    /// center at this point. That is exact for upright ones, and close to it for lines of text that
+    /// are tilted.
+    fn cover(&self, [x, y]: [f64; 2], covered: &mut [f32]) {
+        // Each form has a loop of its own. To tell them apart at every pixel takes longer.
+        match &self.form {
+            Form::Parallelogram(corner, sides) => add(covered, x, |x| {
+                let from = [x - corner[0], y - corner[1]];
+                let share = sides.iter().map(|(along, length)| {
+                    let at = from[0] * along[0] + from[1] * along[1];
+                    ((at + 0.5).min(*length) - (at - 0.5).max(0.0)).clamp(0.0, 1.0)
+                });
+                share.product()
+            }),
+            Form::Any(corners) => add(covered, x, |x| area_within(corners, x, y)),
+        }
+    }
+}
+
+/// Adds the share of each pixel in a part of a row, of which the first has its center at this `x`.
+fn add(covered: &mut [f32], x: f64, share: impl Fn(f64) -> f64) {
+    for (i, covered) in (0..).zip(covered) {
+        // Where two lines of text touch, each covers a part of the pixel.
+        *covered = (*covered + share(x + f64::from(i)) as f32).min(1.0);
     }
 }
 
@@ -307,11 +320,8 @@ impl Touch {
                     let [x0, _, x1, _] = shape.bounds;
                     let first = ((x0 - left).floor().max(0.0) as usize).min(width);
                     let last = ((x1 - left).ceil().max(0.0) as usize).min(width);
-                    for (x, covered) in (first..).zip(&mut covered[first..last.max(first)]) {
-                        let x = left + x as f64 + 0.5;
-                        // Where two lines of text touch, each covers a part of the pixel.
-                        *covered = (*covered + shape.coverage(x, y)).min(1.0);
-                    }
+                    let x = left + first as f64 + 0.5;
+                    shape.cover([x, y], &mut covered[first..last.max(first)]);
                 }
                 if is_touched {
                     let pixels = pixels.iter_mut().zip(&covered);
@@ -573,9 +583,8 @@ mod tests {
             let strokes = pairs.map(|pair| strokes(0, 0, &in_file, &pair[0], &pair[1]).len());
             strokes.collect()
         };
-        // The picture of another program moves as it is, and goes with its text. What a note says
-        // cannot be seen, and nobody knows what has been below it.
-        assert_eq!(counts(true), [0, 3, 0, 0]);
+        // What a note says cannot be seen, and nobody knows what has been below it.
+        assert_eq!(counts(true), [3, 0, 0, 0]);
         assert_eq!(counts(false), [3, 0, 0, 0]);
     }
 
