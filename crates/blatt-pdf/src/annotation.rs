@@ -46,8 +46,8 @@ impl Drawing {
         let bounds = [left - MARGIN, bottom - MARGIN, right + MARGIN, top + MARGIN];
         let color = markup.color.map(|share| f64::from(share) / 255.0);
 
-        // Drawn straight onto the page and not as a group: hayro would multiply a group with
-        // nothing, and the text below would be gone.
+        // Drawn straight onto the page and not as a group: hayro as published would multiply a
+        // group with nothing, and other programs that use it would hide the text below.
         let mut state = Vec::new();
         if markup.kind == MarkupKind::Highlight {
             state.extend(b"/BM/Multiply");

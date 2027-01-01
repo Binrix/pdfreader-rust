@@ -4,5 +4,6 @@
 *.pdf binary
 # Byte for byte as published, so the copy can be compared with the original.
 /vendor/femtovg/** -text
+/vendor/hayro/** -text
 # Runs on macOS.
 *.sh text eol=lf
