@@ -30,7 +30,7 @@ Kurzfassung: Eine gedrehte Seite steht im nächsten Bild, im Median nach 2 bis 4
 
 | Datei | Was Blatt tut |
 | --- | --- |
-| verbietet das Ändern der Seiten | Bearbeiten bleibt aus: „The author of this document does not allow changing its pages“. Mit dem Passwort des Eigentümers gilt das Verbot nicht |
+| verbietet das Ändern der Seiten | Die Werkzeuge für Seiten bleiben aus: „The author of this document does not allow changing its pages“. Anmerkungen sind ein eigenes Recht, siehe [text-markieren.md](text-markieren.md#verbote). Ist beides verboten, bleibt Bearbeiten ganz aus. Mit dem Passwort des Eigentümers gilt das Verbot nicht |
 | verschlüsselt | geht wie jede andere und bleibt geschützt, siehe [verschluesselt-speichern.md](verschluesselt-speichern.md). Nur wenn Blatt die Verschlüsselung nicht sicher kennt, bleibt Bearbeiten aus. Eine Kopie mit „Save as…“ geht auch dann, sie ist Byte für Byte gleich |
 | zu stark beschädigt | Bearbeiten bleibt aus. Betrifft im Testkorpus eine Datei |
 | beschädigt | Vor dem ersten Speichern sagt Blatt, dass es die Datei ganz neu schreibt und dabei repariert, und bietet eine Kopie an |

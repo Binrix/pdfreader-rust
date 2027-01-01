@@ -17,7 +17,7 @@ Es ist nichts dazuzulernen: Nach dem Passwort geht alles wie bei jeder anderen D
 
 | Meldung | Wann |
 | --- | --- |
-| „The author of this document does not allow changing its pages“ | Das Dokument verbietet es, und das Passwort war nicht das des Eigentümers |
+| „The author of this document does not allow changing it“ | Das Dokument verbietet jede Änderung, und das Passwort war nicht das des Eigentümers. Verbietet es nur Seiten oder nur Anmerkungen, sagt Blatt das beim jeweiligen Werkzeug, siehe [text-markieren.md](text-markieren.md#verbote) |
 | „This document is encrypted, and Blatt cannot change such files yet“ | Blatt kennt die Art der Verschlüsselung nicht sicher, zum Beispiel ein unbekanntes Verfahren |
 | „The encryption of this document is damaged, and Blatt could not protect the changes“ | Die Datei ließ sich öffnen, aber der Schlüssel passt nicht zu ihrem Prüfwert |
 

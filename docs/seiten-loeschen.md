@@ -27,7 +27,8 @@ Alles gilt, solange „Bearbeiten“ an ist (E). Gemeint ist, was in den Miniatu
 - **Die letzte Seite** lässt sich nicht löschen, und auch nicht alle auf einmal: „A document has to have at least one page“.
 - **Die Ansicht** bleibt, wo sie ist. Wird die Seite gelöscht, die man gerade liest, steht dort die nächste. Wird sie verschoben, geht die Ansicht mit.
 - **Rückgängig** springt zu den zurückgeholten oder zurückverschobenen Seiten, wenn man sie nicht sieht.
-- **Verbote** wirken wie beim [Drehen](drehen-speichern.md#wenn-es-nicht-einfach-geht): „Bearbeiten“ bleibt dann aus.
+- **Verbote** wirken wie beim [Drehen](drehen-speichern.md#wenn-es-nicht-einfach-geht).
+- **Entf** gilt seit [Schritt 24](text-markieren.md) zuerst einer ausgewählten Markierung. Gleich danach und mit einem Werkzeug zum Markieren in der Hand löscht es keine Seite.
 - **Geschützte Dateien** gehen wie alle anderen und bleiben geschützt, siehe [verschluesselt-speichern.md](verschluesselt-speichern.md).
 
 ### Was mit den Seiten mitgeht

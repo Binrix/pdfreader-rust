@@ -30,6 +30,8 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Seiten drehen, solange Bearbeiten an ist | R, Umschalt+R, Schaltflächen, Rechtsklick auf eine Miniatur |
 | Seiten löschen, solange Bearbeiten an ist | Entf, Schaltfläche, Rechtsklick auf eine Miniatur |
 | Seiten verschieben, solange Bearbeiten an ist | in den Miniaturen ziehen; Alt+Pfeil hoch/runter, Alt+Pos1/Ende, Schaltflächen, Rechtsklick |
+| Text markieren, unterstreichen, durchstreichen, solange Bearbeiten an ist | H, U, S, Schaltflächen, Rechtsklick auf ausgewählten Text |
+| Markierung umfärben, löschen | anklicken, dann 1 bis 4 oder Entf; M und Umschalt+M wählen die nächste und vorige |
 | Rückgängig, Wiederholen | Strg+Z, Strg+Y, Schaltflächen, Menü |
 | Speichern, Speichern unter | Strg+S, Strg+Umschalt+S, Menü |
 | Suchen | Strg+F, Schaltfläche, Menü; Esc im Suchfeld schließt, im Dokument erst nach der Auswahl |
@@ -45,13 +47,13 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Ganze Seite, Seitenbreite | Strg+1, Strg+2 |
 | Über Blatt | Menü (oberste Ebene), enthält das unveränderte `AboutSlint` |
 
-Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md), das Bearbeiten und Speichern [drehen-speichern.md](drehen-speichern.md) und [seiten-loeschen.md](seiten-loeschen.md).
+Bei „Ganze Seite“ blättern Bild auf/ab und Leertaste seitenweise. „Ganze Seite“ und „Seitenbreite“ gelten für das Paar, wenn zwei Seiten nebeneinander stehen. Die Anordnungen beschreibt [seitenanordnung.md](seitenanordnung.md). Suche und Seitenleiste beschreibt [suche-seitenleiste.md](suche-seitenleiste.md), die Trefferliste [trefferliste.md](trefferliste.md), das Auswählen und Kopieren [textauswahl.md](textauswahl.md), Links [links.md](links.md), das Drucken [drucken.md](drucken.md), das Bearbeiten und Speichern [drehen-speichern.md](drehen-speichern.md), [seiten-loeschen.md](seiten-loeschen.md) und [text-markieren.md](text-markieren.md).
 
 Verbietet eine PDF das Kopieren oder das Drucken, tut Blatt es nicht und sagt, warum, siehe [textauswahl.md](textauswahl.md#kopierverbot). Braucht eine Datei ein Passwort, fragt Blatt danach, siehe [passwort.md](passwort.md).
 
 100 % heißt tatsächliche Größe: ein PDF-Punkt sind 96/72 logische Pixel. In den Spikes war 100 % ein Pixel pro Punkt. Deren „150 %“ sind hier 113 %, deren „293 %“ sind 220 %.
 
-Fenstergröße, Maximierung, Skalierung, Zoom und Anordnung stehen in `%APPDATA%\Blatt\settings.txt`, eine Zeile je Wert. Unlesbare Werte werden einzeln durch Vorgaben ersetzt.
+Fenstergröße, Maximierung, Skalierung, Zoom, Anordnung und die Farben zum Markieren stehen in `%APPDATA%\Blatt\settings.txt`, eine Zeile je Wert. Unlesbare Werte werden einzeln durch Vorgaben ersetzt.
 
 ## Aufbau
 
