@@ -16,6 +16,10 @@
 #   cargo run --release -p blatt-pdf --example corpus -- notes --out C:\temp\noted corpus
 #   tools\check-with-windows.ps1 -Changed C:\temp\noted [-Corpus corpus] -Notes
 #
+# With -Forms, for fields that have been filled in, changed and emptied:
+#   cargo run --release -p blatt-pdf --example corpus -- forms --out C:\temp\filled corpus
+#   tools\check-with-windows.ps1 -Changed C:\temp\filled [-Corpus corpus] -Forms
+#
 # Files that need a password are opened with one of $Passwords. Windows does not know the latest
 # encryption, revision 6.
 
@@ -28,6 +32,7 @@ param(
     [int]$Processes = 8,
     [switch]$Marks,
     [switch]$Notes,
+    [switch]$Forms,
     # Only for the processes that this script starts itself.
     [int]$Part = -1
 )
@@ -41,13 +46,14 @@ $tools  = 'highlight', 'underline', 'strikeout', 'squiggly'
 $steps  = 'new', 'recolored', 'deleted'
 if ($Marks) { $checks = foreach ($tool in $tools) { foreach ($step in $steps) { "$tool-$step" } } }
 if ($Notes) { $checks = 'note-new', 'note-edited', 'note-deleted' }
+if ($Forms) { $checks = 'form-new', 'form-changed', 'form-emptied' }
 
 # Every file is opened seven times, so the work is shared among several processes.
 if ($Part -lt 0) {
     $jobs = 0..($Processes - 1) | ForEach-Object {
-        Start-Job -ArgumentList $PSCommandPath, $Changed, $Corpus, $Passwords, $Processes, $Marks, $Notes, $_ -ScriptBlock {
+        Start-Job -ArgumentList $PSCommandPath, $Changed, $Corpus, $Passwords, $Processes, $Marks, $Notes, $Forms, $_ -ScriptBlock {
             & $args[0] -Changed $args[1] -Corpus $args[2] -Passwords $args[3] -Processes $args[4] `
-                -Marks:$args[5] -Notes:$args[6] -Part $args[7]
+                -Marks:$args[5] -Notes:$args[6] -Forms:$args[7] -Part $args[8]
         }
     }
     $rows = $jobs | Receive-Job -Wait -AutoRemoveJob | Sort-Object File
@@ -194,6 +200,47 @@ public static class Pictures {
         }
         return new[] { outside, inside };
     }
+
+    /// Returns how many pixels have changed that are in none of the areas, which have four numbers
+    /// each: left, top, right and bottom side in pixels.
+    public static int Beside(byte[] before, byte[] after, int width, int height, double[] areas) {
+        const double Edge = 2;
+        var inside = new bool[width * height];
+        for (int a = 0; a < areas.Length; a += 4) {
+            int right = System.Math.Min(width, (int)(areas[a + 2] + Edge) + 1);
+            int bottom = System.Math.Min(height, (int)(areas[a + 3] + Edge) + 1);
+            for (int y = System.Math.Max(0, (int)(areas[a + 1] - Edge)); y < bottom; y++)
+                for (int x = System.Math.Max(0, (int)(areas[a] - Edge)); x < right; x++)
+                    inside[y * width + x] = true;
+        }
+        int beside = 0;
+        for (int i = 0; i < inside.Length; i++) {
+            if (inside[i]) continue;
+            for (int c = 0; c < 3; c++) if (System.Math.Abs(before[i * 4 + c] - after[i * 4 + c]) > 5) {
+                beside++;
+                break;
+            }
+        }
+        return beside;
+    }
+
+    /// Returns the sides of what is different in an area of two pictures, or zeros if that is nothing.
+    public static int[] Ink(byte[] a, byte[] b, int width, int height, double[] areas, int first) {
+        const int Visible = 60;
+        int x0 = width, y0 = height, x1 = 0, y1 = 0;
+        int right = System.Math.Min(width, (int)System.Math.Ceiling(areas[first + 2]));
+        int bottom = System.Math.Min(height, (int)System.Math.Ceiling(areas[first + 3]));
+        for (int y = System.Math.Max(0, (int)areas[first + 1]); y < bottom; y++)
+            for (int x = System.Math.Max(0, (int)areas[first]); x < right; x++) {
+                int i = (y * width + x) * 4;
+                bool differs = false;
+                for (int c = 0; c < 3; c++) differs |= System.Math.Abs(a[i + c] - b[i + c]) > Visible;
+                if (!differs) continue;
+                x0 = System.Math.Min(x0, x); x1 = System.Math.Max(x1, x + 1);
+                y0 = System.Math.Min(y0, y); y1 = System.Math.Max(y1, y + 1);
+            }
+        return x1 > x0 ? new[] { x0, y0, x1, y1 } : new[] { 0, 0, 0, 0 };
+    }
 }
 '@
 
@@ -236,7 +283,7 @@ function Get-Picture($pdf, [int]$number) {
     $page    = $pdf.GetPage($number)
     $stream  = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
     $options = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-    $options.DestinationWidth = if ($Marks -or $Notes) { 1200 } else { 400 }
+    $options.DestinationWidth = if ($Marks -or $Notes -or $Forms) { 1200 } else { 400 }
     Wait-Task ($waitForEnd.Invoke($null, @($page.RenderToStreamAsync($stream, $options))))
     $bitmap = New-Object Drawing.Bitmap ([IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream))
     $all    = New-Object Drawing.Rectangle 0, 0, $bitmap.Width, $bitmap.Height
@@ -355,12 +402,68 @@ function Test-Notes([string]$name, [string]$path) {
     [pscustomobject]$row
 }
 
+# Checks the files that the example has written with a form for one document. What is in the fields has
+# to be in the same places as when Blatt draws them, and nothing beside them may be different.
+function Test-Forms([string]$name, [string]$path) {
+    # In points. Windows takes other fonts, whose letters begin and end a little differently.
+    $near = 2.6
+    $row = [ordered]@{ File = $name; Pages = '' }
+    try { $old = Open-Pdf $path } catch {
+        foreach ($check in $checks) { $row[$check] = Test-File $check $name 0 {} }
+        return [pscustomobject]$row
+    }
+    $row.Pages = $old.PageCount
+    $list = foreach ($line in Get-Content -LiteralPath (Join-Path $Changed "$name.txt")) {
+        $step, $page, $numbers = $line.Split(' ')
+        $numbers = [double[]]($numbers | ForEach-Object {
+            [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+        [pscustomobject]@{ Step = $step; Page = [int]$page; Sides = $numbers }
+    }
+    if (-not $list) {
+        foreach ($check in $checks) { $row[$check] = '-' }
+        return [pscustomobject]$row
+    }
+    $empty = Open-Pdf (Join-Path $Changed "form-emptied-$name")
+    foreach ($check in $checks) {
+        $step = $check -replace 'form-'
+        $row[$check] = Test-File $check $name $old.PageCount {
+            param($pdf)
+            $beside, $moved, $count = 0, 0, 0
+            $worst = 0.0
+            foreach ($page in ($list.Page | Sort-Object -Unique)) {
+                $before, $after, $bare = (Get-Picture $old $page), (Get-Picture $pdf $page), (Get-Picture $empty $page)
+                if ($before.Bytes.Length -ne $after.Bytes.Length) { return 'WRONG SIZE' }
+                $width, $height = $before.Width, $before.Height
+                $points = $old.GetPage($page).Size.Width * 72 / 96 / $width
+                $fields = @($list | Where-Object { $_.Page -eq $page -and $_.Step -eq $step })
+                $areas = [double[]]($fields | ForEach-Object {
+                    $sides = $_.Sides; 0..3 | ForEach-Object { $sides[$_] * ($width, $height)[$_ % 2] } })
+                $beside += [Pictures]::Beside($before.Bytes, $after.Bytes, $width, $height, $areas)
+                for ($n = 0; $n -lt $fields.Count; $n++) {
+                    $ink  = [Pictures]::Ink($bare.Bytes, $after.Bytes, $width, $height, $areas, 4 * $n)
+                    $want = @(4..7 | ForEach-Object { $fields[$n].Sides[$_] * ($width, $height)[$_ % 2] })
+                    $far  = (0..3 | ForEach-Object { [Math]::Abs($ink[$_] - $want[$_]) } | Measure-Object -Maximum).Maximum * $points
+                    $count++
+                    if ($far -gt $near) { $moved++ }
+                    $worst = [Math]::Max($worst, $far)
+                }
+            }
+            if ($beside -gt 0) { return "DIFFERS ($beside pixels beside the fields)" }
+            if ($moved -gt 0) { return "ELSEWHERE ($moved of $count fields, up to $([int]$worst) points)" }
+            "ok ($count fields, up to $($worst.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)) points)"
+        }
+    }
+    [pscustomobject]$row
+}
+
 $files = @(Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Object Name)
 for ($i = $Part; $i -lt $files.Count; $i += $Processes) {
     $name = $files[$i].Name
-    if ($Marks -or $Notes) {
+    if ($Marks -or $Notes -or $Forms) {
         if (Test-Path -LiteralPath (Join-Path $Changed "$name.txt")) {
-            if ($Marks) { Test-Marks $name $files[$i].FullName } else { Test-Notes $name $files[$i].FullName }
+            if ($Marks) { Test-Marks $name $files[$i].FullName }
+            if ($Notes) { Test-Notes $name $files[$i].FullName }
+            if ($Forms) { Test-Forms $name $files[$i].FullName }
         }
         continue
     }

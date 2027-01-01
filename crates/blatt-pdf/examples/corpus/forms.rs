@@ -2,10 +2,9 @@
 //! fields may ever look different, and nothing may be left of an old value.
 //!
 //! Next to the files goes a list for `tools/check-with-windows.ps1`: for each step and field the page,
-//! whether there is something in it, and where it is, in shares of the size of the page.
+//! where the field is, and where there is something in it, in shares of the size of the page.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
@@ -135,11 +134,11 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
         .extend(has_seal(&original).then_some("seal of Adobe"));
     let undrawn = form.undrawn().next();
     row.notes.extend(undrawn.map(|_| "lacks pictures"));
-    let mut list = String::new();
-    let mut keep = |step: &str, file: &Arc<[u8]>, test: &Test, values: &Values| {
+    let mut written = Vec::new();
+    let mut keep = |step: &'static str, file: &PdfFile| {
         let Some(out) = out else { return Ok(()) };
-        test.describe(&mut list, step, values);
-        fs::write(out.join(format!("form-{step}-{}", name(path))), file)
+        written.push((step, file.clone()));
+        fs::write(out.join(format!("form-{step}-{}", name(path))), file.data())
     };
     if form.is_fillable() {
         let test = Test::new(&original);
@@ -150,7 +149,10 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
             Err(Failure::File(e)) => return Err(e),
         }
         if let Some(out) = out {
-            fs::write(out.join(format!("{}.form.txt", row.name)), list)?;
+            fs::write(
+                out.join(format!("{}.txt", row.name)),
+                test.describe(&written),
+            )?;
         }
     }
     Ok(row)
@@ -232,7 +234,7 @@ fn go_through(
     original: &Original,
     is_broken: bool,
     row: &mut Row,
-    keep: &mut impl FnMut(&str, &Arc<[u8]>, &Test, &Values) -> io::Result<()>,
+    keep: &mut impl FnMut(&'static str, &PdfFile) -> io::Result<()>,
 ) -> Checked<()> {
     let form = Arc::clone(original.form());
     let open = || {
@@ -270,7 +272,7 @@ fn go_through(
         }
         let file = write(from, &changes)?;
         let new = reopen(original, file)?;
-        keep(step, new.file().data(), test, values)?;
+        keep(step, new.file())?;
         let said = check_values(step, &form, new.form(), values);
         let shown = test.compare(step, &new, values);
         if let (true, Err(Failure::Wrong(said)), Err(Failure::Wrong(shown))) =
@@ -526,34 +528,66 @@ impl Test {
         Ok(())
     }
 
-    /// Adds the fields to the list for the other program.
-    fn describe(&self, list: &mut String, step: &str, values: &Values) {
-        for (id, value) in values {
-            let widgets = self.form.field(*id).map_or(&[][..], |field| &field.widgets);
-            for (nth, widget) in widgets.iter().enumerate().filter(|(_, w)| w.is_shown) {
-                let field = self.form.field(*id);
-                let is_marked = match value {
-                    FieldValue::Button(_) => field.is_some_and(|f| f.is_on(nth, value)),
-                    _ => !value.is_empty(),
-                };
-                let page = self.pages.iter().find(|p| p.index == widget.page as usize);
-                let Some(Size { width, height }) = page.map(|page| page.size) else {
+    /// Returns the list for the other program: in which files what can be seen in the fields, compared
+    /// with the last one, in which they are empty.
+    fn describe(&self, files: &[(&str, PdfFile)]) -> String {
+        let mut list = String::new();
+        let draw = |file: &PdfFile, page: &Page| {
+            let doc = self.renderer.open(file).ok()?;
+            picture(&self.renderer, &doc, page.index as u32, page.scale)
+        };
+        for page in &self.pages {
+            let Some(empty) = files.last().and_then(|(_, file)| draw(file, page)) else {
+                continue;
+            };
+            for (step, file) in files {
+                let Some(shown) = draw(file, page) else {
                     continue;
                 };
-                let [left, top, right, bottom] = widget.area.bounds();
-                let _ = writeln!(
-                    list,
-                    "{step} {} {} {} {} {} {}",
-                    widget.page,
-                    u8::from(is_marked),
-                    left / width,
-                    top / height,
-                    right / width,
-                    bottom / height
-                );
+                let widgets = self.form.fields.iter().flat_map(|field| &field.widgets);
+                let here = widgets.filter(|w| w.page as usize == page.index && w.is_shown);
+                for widget in here {
+                    let area = widget.area.bounds();
+                    let Size { width, height } = page.size;
+                    let sides = [
+                        area[0] / width,
+                        area[1] / height,
+                        area[2] / width,
+                        area[3] / height,
+                    ];
+                    let inside = pixels(page, &empty, area, 0.0);
+                    let ink = difference(&empty, &shown, inside).unwrap_or([0.0; 4]);
+                    let numbers: Vec<String> =
+                        sides.iter().chain(&ink).map(f32::to_string).collect();
+                    list += &format!("{step} {} {}\n", page.index, numbers.join(" "));
+                }
             }
         }
+        list
     }
+}
+
+/// Returns the sides of what is different in an area of two pictures, in shares of their size.
+fn difference(a: &Tile, b: &Tile, area: [u32; 4]) -> Option<[f32; 4]> {
+    /// What can be seen without looking twice. Other programs draw fine lines in other ways.
+    const VISIBLE: u8 = 60;
+    let at = |tile: &Tile, (x, y): (u32, u32)| -> [u8; 4] {
+        tile.rgba.as_chunks::<4>().0[(y * tile.width + x) as usize]
+    };
+    let differs = |point: &(u32, u32)| {
+        let pairs = at(a, *point).into_iter().zip(at(b, *point));
+        pairs.map(|(a, b)| a.abs_diff(b)).max() > Some(VISIBLE)
+    };
+    let sides = points(area)
+        .filter(differs)
+        .map(|(x, y)| [x, y, x + 1, y + 1]);
+    let sides = sides.reduce(|a, b| {
+        let [left, top] = [0, 1].map(|i| a[i].min(b[i]));
+        let [right, bottom] = [2, 3].map(|i| a[i].max(b[i]));
+        [left, top, right, bottom]
+    })?;
+    let size = [a.width as f32, a.height as f32];
+    Some([0, 1, 2, 3].map(|i| sides[i] as f32 / size[i % 2]))
 }
 
 /// Returns the pixels that an area of a page covers, with so many more around it.

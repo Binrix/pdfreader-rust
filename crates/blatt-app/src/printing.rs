@@ -179,10 +179,10 @@ mod tests {
     use std::ops::Range;
     use std::sync::{Arc, Mutex};
 
-    use blatt_doc::{AddAnnotations, NewAnnotation};
-    use blatt_pdf::{Annotation, Markup, MarkupKind, Note, Quad};
+    use blatt_doc::{AddAnnotations, FillField, NewAnnotation};
+    use blatt_pdf::{Annotation, FieldValue, Markup, MarkupKind, Note, Quad};
     use blatt_print::{Area, Paper, Picture};
-    use blatt_testkit::{locked, pdf};
+    use blatt_testkit::{form, locked, pdf};
 
     use super::*;
     use crate::document::tests::TempFile;
@@ -412,6 +412,53 @@ mod tests {
         // The sheets have the same size and the same place.
         assert!(matches!(yellow[..], [500..1300, 500..1300]), "{yellow:?}");
         assert_eq!(yellow[0], yellow[1]);
+    }
+
+    #[test]
+    fn fields_are_printed_as_they_are_filled_in() {
+        let entries = format!("{} /Fields [@0 @1 @2]", form::FONTS);
+        let yellow = "/DA (/Helv 20 Tf 1 0.9 0.2 rg)";
+        let objects = [
+            format!(
+                "<< /Subtype /Widget /F 4 /Rect [5 50 55 75] /FT /Tx /T (a) {yellow} /V (HHH) >>"
+            ),
+            format!("<< /Subtype /Widget /F 4 /Rect [5 20 55 45] /FT /Tx /T (b) {yellow} >>"),
+            format!("<< /Subtype /Widget /F 4 /Rect [5 50 55 75] /FT /Tx /T (c) {yellow} >>"),
+        ];
+        // The first field has no picture, and the second one is empty. So is the one on the second
+        // page, of which nothing but its place in the window is to be seen.
+        let page = "/MediaBox [0 0 59.5 84.2]";
+        let data = form::file(&entries, &[(page, &[0, 1]), (page, &[2])], &objects);
+        let file = TempFile::new("print-form.pdf", &data);
+        let mut desk = Desk::new(&file, "").unwrap();
+        let count = |desk: &Desk| {
+            let original = Original {
+                file: desk.snapshot().file().unwrap(),
+                ..original(2)
+            };
+            let order = Order {
+                printer: "Test".into(),
+                selection: Selection::All,
+                copies: Copies::ONE,
+                on_both_sides: false,
+            };
+            let printer = TestPrinter::default();
+            let yellow = Arc::clone(&printer.yellow);
+            let token = CancelToken::new();
+            let sent = carry_out(&original, order, || Ok(printer), &token, &|_| {});
+            assert_eq!(sent.unwrap().sides, 2);
+            yellow.lock().unwrap().clone()
+        };
+        // The window does that as soon as it knows the form.
+        desk.after_edit();
+        let before = count(&desk);
+        assert!(before[0] > 100 && before[1] == 0, "{before:?}");
+        desk.edit(Box::new(FillField::new(1, 0, FieldValue::text("HHH"))));
+        let after = count(&desk);
+        assert!(
+            after[0].abs_diff(2 * before[0]) < 20 && after[1] == 0,
+            "{before:?}, {after:?}"
+        );
     }
 
     #[test]
