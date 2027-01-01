@@ -12,8 +12,8 @@ use blatt_text::{PdfFile, Permissions, TextDocument};
 const RUNS: usize = 21;
 
 fn main() {
-    println!("| File | MB | Print | Copy | Arrange pages | Open | Permissions |");
-    println!("|---|---:|---|---|---|---:|---:|");
+    println!("| File | MB | Print | Copy | Arrange pages | Annotate | Open | Permissions |");
+    println!("|---|---:|---|---|---|---|---:|---:|");
     let mut args = std::env::args().skip(1).peekable();
     let password = args.next_if(|arg| arg == "--password");
     let password = password.and_then(|_| args.next()).unwrap_or_default();
@@ -47,13 +47,15 @@ fn row(path: &str, password: &str) -> Result<String, Box<dyn std::error::Error>>
         print,
         copy,
         arrange,
+        annotate,
     } = doc.permissions();
     let word = |allowed| if allowed { "yes" } else { "no" };
     Ok(format!(
-        "{size:.1} | {} | {} | {} | {:.1} ms | {:.4} ms",
+        "{size:.1} | {} | {} | {} | {} | {:.1} ms | {:.4} ms",
         word(print),
         word(copy),
         word(arrange),
+        word(annotate),
         open.as_secs_f64() * 1e3,
         times[RUNS / 2].as_secs_f64() * 1e3
     ))
