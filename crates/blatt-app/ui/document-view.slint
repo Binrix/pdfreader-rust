@@ -293,6 +293,12 @@ export component DocumentView inherits Rectangle {
             shows-caret: root.shows-field-caret;
             caret: root.field-caret;
             selection: root.field-selection;
+            view: {
+                x: -root.origin-x,
+                y: -root.origin-y,
+                width: root.width / 1phx,
+                height: root.height / 1phx,
+            };
             typed(text, cursor) => { root.field-typed(text, cursor); }
             moved(anchor, cursor) => { root.field-moved(anchor, cursor); }
             key(text, ctrl, shift, alt) => { root.field-key(text, ctrl, shift, alt) }

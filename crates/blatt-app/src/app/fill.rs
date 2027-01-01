@@ -886,7 +886,7 @@ impl App {
             self.run(command);
             return true;
         }
-        match kind {
+        let is_taken = match kind {
             Kind::Text { is_multiline, .. } => self.key_in_text(key, is_multiline, ctrl, shift),
             Kind::CheckBox => {
                 if key == ' ' && !ctrl {
@@ -898,7 +898,11 @@ impl App {
             Kind::Combo { is_editable, .. } => self.key_in_combo(key, is_editable, ctrl, alt),
             Kind::List { is_multiple, .. } => self.key_in_list(key, is_multiple, ctrl, shift),
             _ => false,
+        };
+        if is_taken {
+            self.follow_caret();
         }
+        is_taken
     }
 
     /// Undoes what has been done before the user has come to this field, if they have done nothing in
@@ -967,7 +971,6 @@ impl App {
         {
             writing.goal = (up || down).then_some(goal);
         }
-        self.follow_caret();
         true
     }
 
@@ -1722,11 +1725,12 @@ mod tests {
     use blatt_pdf::{Original, PdfFile};
     use blatt_testkit::form::{self, place, sample};
     use blatt_testkit::locked;
-    use slint::ComponentHandle;
+    use slint::platform::WindowEvent;
+    use slint::{ComponentHandle, PhysicalSize};
 
     use super::*;
-    use crate::app::headless;
     use crate::app::save::Next;
+    use crate::app::{APP, headless};
     use crate::document::tests::TempFile;
     use crate::ui::Answer;
 
@@ -1806,6 +1810,35 @@ mod tests {
         let (mut app, ui) = headless::start();
         app.open_form(&file.0);
         (app, ui, file)
+    }
+
+    /// Presses a key the way the system does it, so that it gets to what has the keyboard.
+    fn press_in_window(app: App, ui: &MainWindow, key: impl Into<SharedString>) -> App {
+        let text = key.into();
+        APP.with(|place| *place.borrow_mut() = Some(app));
+        slint::platform::update_timers_and_animations();
+        for event in [
+            WindowEvent::WindowActiveChanged(true),
+            WindowEvent::KeyPressed { text: text.clone() },
+            WindowEvent::KeyReleased { text },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        APP.with(|place| place.borrow_mut().take()).unwrap()
+    }
+
+    /// Scrolls on until a field is out of view.
+    fn leave_behind(mut app: App, ui: &MainWindow, spot: Spot) -> App {
+        for _ in 0..6 {
+            app = press_in_window(app, ui, Key::PageDown);
+        }
+        // Nobody draws frames here, which would move the view.
+        let start = Instant::now();
+        while app.is_field_in_view(spot) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            app.step();
+        }
+        app
     }
 
     /// Returns what a file on the disk has in a field.
@@ -1938,32 +1971,38 @@ mod tests {
 
     #[test]
     fn writing_goes_on_where_the_field_is() {
-        let (mut app, _ui, _file) = opened("fill-scroll.pdf", &sample());
+        let (mut app, ui, _file) = opened("fill-scroll.pdf", &sample());
+        ui.window().set_size(PhysicalSize::new(1000, 900));
+        ui.show().unwrap();
         let name = spot(place::NAME, 0);
         app.click(name);
         for _ in 0..6 {
             app.run(Command::ZoomIn);
         }
-        app.select_all_in_field();
-        app.type_in("first");
-        for _ in 0..6 {
-            assert!(app.key(Key::PageDown));
-        }
-        // Nobody draws frames here, which would move the view.
-        let start = Instant::now();
-        while app.is_field_in_view(name) {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            app.step();
-        }
+        app = press_in_window(app, &ui, Key::End);
+        app = press_in_window(app, &ui, "1");
+        assert_eq!(ui.get_field_draft(), "Old Name1");
+        app = leave_behind(app, &ui, name);
         assert!(app.is_filling() && app.has_field_draft());
         // Nothing of it is a step of its own.
         assert_eq!(app.value_of(place::NAME), text("Old Name"));
-        app.type_in(" and second");
-        assert!(app.is_field_in_view(name));
+        // The keyboard is still in the field, although nobody sees it.
+        app = press_in_window(app, &ui, "2");
+        assert_eq!(ui.get_field_draft(), "Old Name12");
+        assert!(app.is_field_in_view(name) && app.is_filling());
         app.finish_field(false);
-        assert_eq!(app.value_of(place::NAME), text("first and second"));
+        assert_eq!(app.value_of(place::NAME), text("Old Name12"));
         app.run(Command::Undo);
         assert_eq!(app.value_of(place::NAME), text("Old Name"));
+
+        let box_to_tick = spot(place::AGREE, 0);
+        app.step_field(true);
+        app.step_field(true);
+        assert_eq!(app.active_spot(), Some(box_to_tick));
+        app = leave_behind(app, &ui, box_to_tick);
+        app = press_in_window(app, &ui, " ");
+        assert_eq!(app.value_of(place::AGREE), on(0));
+        assert!(app.is_field_in_view(box_to_tick));
     }
 
     #[test]

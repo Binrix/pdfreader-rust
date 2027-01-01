@@ -117,6 +117,8 @@ export component ActiveField inherits Rectangle {
     in property <[Area]> selection;
     in property <bool> shows-caret;
     in property <bool> expanded;
+    // What can be seen of the document, relative to the same origin.
+    in property <Area> view;
 
     callback typed(text: string, cursor: int);
     callback moved(anchor: int, cursor: int);
@@ -180,9 +182,12 @@ export component ActiveField inherits Rectangle {
 
     // What the field does not want must not become a shortcut while somebody fills it in. With Ctrl,
     // it is meant for the window: saving, for example.
+    //
+    // An edge of it stays in view wherever the field is. What nobody can see loses the keyboard with the
+    // next key, and that one would be lost as well.
     keys := FocusScope {
-        x: root.left;
-        y: root.top;
+        x: clamp(root.left, (root.view.x + 2) * 1phx - self.width, (root.view.x + root.view.width - 2) * 1phx);
+        y: clamp(root.top, (root.view.y + 2) * 1phx - self.height, (root.view.y + root.view.height - 2) * 1phx);
         width: root.spot.area.width * 1phx;
         height: root.spot.area.height * 1phx;
         enabled: !Modal.open;
