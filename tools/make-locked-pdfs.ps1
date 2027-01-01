@@ -284,6 +284,40 @@ function New-BookPdf([string]$name, $kind) {
     Write-Pdf $name $objects.ToArray() (Get-IdEntry $id)
 }
 
+# Writes two pages with text, the first one of which is marked. The marking has a comment with a window
+# of its own, and somebody has answered it.
+function New-MarkedPdf([string]$name, $kind) {
+    $id = Get-Fixed "$name id" 16
+    $lock = New-Lock $name $kind $user $owner $id
+    $string = { param([int]$number, [string]$text) Get-String $lock $kind $number $text }
+    $content = {
+        param([int]$number, [string]$text)
+        $content = "0 g 20 250 160 30 re f BT /F 12 Tf 20 200 Td ($text) Tj ET"
+        , (Get-Stream (Protect-Bytes $lock $kind $number $latin.GetBytes($content)))
+    }
+    $page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << /Font << /F 3 0 R >> >> '
+    $area = '/Rect [20 196 120 212] /QuadPoints [20 212 120 212 20 196 120 196]'
+    $picture = Protect-Bytes $lock $kind 10 $latin.GetBytes('/G gs 1 1 0 rg 20 196 100 16 re f')
+    Write-Pdf $name @(
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+        "$page /Contents 7 0 R /Annots [9 0 R 11 0 R 12 0 R] >>",
+        "$page /Contents 8 0 R >>",
+        $lock.Dict,
+        (& $content 7 'What is marked'),
+        (& $content 8 'What is not'),
+        ("<< /Type /Annot /Subtype /Highlight $area /C [1 1 0] /F 4 /P 4 0 R /Popup 11 0 R " +
+            "/T $(& $string 9 'The author') /Contents $(& $string 9 'The comment') " +
+            '/AP << /N 10 0 R >> >>'),
+        (Get-Stream $picture ("/Type /XObject /Subtype /Form /BBox [20 196 120 212] " +
+            '/Resources << /ExtGState << /G << /BM /Multiply >> >> >> ')),
+        '<< /Type /Annot /Subtype /Popup /Rect [130 150 190 212] /Parent 9 0 R >>',
+        ('<< /Type /Annot /Subtype /Text /Rect [130 196 146 212] /F 2 /IRT 9 0 R ' +
+            "/Contents $(& $string 12 'The answer') >>")
+    ) (Get-IdEntry $id)
+}
+
 $filters = '/CF << /StdCF << /CFM /{0} /AuthEvent /DocOpen /Length {1} >> >> /StmF /StdCF /StrF /StdCF'
 $rc4Short = @{ V = 1; R = 2; Bytes = 5 }
 $rc4      = @{ V = 2; R = 3; Bytes = 16 }
@@ -312,9 +346,17 @@ New-BookPdf 'book' $open
 # Programs do this if nobody has given them a password for the owner.
 New-LockedPdf 'rc4-128-same' $rc4 $user $user
 New-LockedPdf 'aes-256-same' $aesLong $user $user
-# These open without a password and also forbid to change anything. One has no `/ID`, which is a
+New-MarkedPdf 'rc4-128-marked' $rc4
+New-MarkedPdf 'aes-256-r5-marked' $aesLong5
+# These open without a password. The first one forbids annotations, and the second one all changes.
+$all  = $bans
+$bans = $all - 32
+New-LockedPdf 'aes-128-no-notes' $aes '' $owner
+$bans = $all - 32 - 8 - 1024
+New-LockedPdf 'aes-128-no-changes' $aes '' $owner
+# These open without a password as well and forbid to change the pages. One has no `/ID`, which is a
 # part of its key.
-$bans = $bans - 8 - 1024
+$bans = $all - 8 - 1024
 New-LockedPdf 'rc4-128-open' $rc4 '' $owner @()
 New-LockedPdf 'aes-256-open' $aesLong '' $owner
 Get-ChildItem $Out -Filter *.pdf | ForEach-Object { '{0,8}  {1}' -f $_.Length, $_.Name }
