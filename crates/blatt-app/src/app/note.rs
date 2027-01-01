@@ -439,7 +439,7 @@ impl App {
         ui.set_card_text(mark.map_or("", |mark| mark.text()).into());
         let may_write = mark.is_some_and(|mark| !mark.is_text_locked());
         ui.set_card_may_write(self.is_editing() && may_write);
-        let answers = mark.map_or(&[][..], Mark::answers).iter();
+        let answers = mark.into_iter().flat_map(Mark::answers);
         let answers: Vec<Remark> = answers
             .map(|answer| Remark {
                 author: answer.author.as_ref().into(),

@@ -70,6 +70,9 @@ pub struct Comment {
     pub author: Arc<str>,
     /// Without any control characters but for line breaks, and never empty.
     pub text: Arc<str>,
+    /// Whether only the window of the annotation says that. It goes when the annotation is to say
+    /// something else.
+    pub is_in_window: bool,
 }
 
 impl Existing {
@@ -202,7 +205,7 @@ impl<'a> List<'a> {
                     || leader != index
                     || text(dict).is_some_and(|text| !text.is_whole),
                 author: author(dict),
-                answers: self.answers(index, group),
+                answers: self.answers(index, group, &ties.windows(index)),
                 group: Arc::clone(group),
             })
         });
@@ -285,13 +288,17 @@ impl<'a> List<'a> {
         Ok(edited)
     }
 
-    /// Returns what others than the annotation at `index` say in its `group`.
-    fn answers(&self, index: usize, group: &[usize]) -> Vec<Comment> {
+    /// Returns what others than the annotation at `index` say in its `group`, and its `windows` if
+    /// that is something else.
+    fn answers(&self, index: usize, group: &[usize], windows: &BTreeSet<usize>) -> Vec<Comment> {
         let own = self.0[index].dict.as_ref().and_then(text);
         let own = own.map(|own| own.text);
         let mut seen: HashSet<Arc<str>> = own.into_iter().collect();
         let mut answers = Vec::new();
-        for other in group.iter().filter(|other| **other != index) {
+        let others = group.iter();
+        let others = others.filter(|other| **other != index && !windows.contains(other));
+        // If a window says the same as an answer, it is the answer that counts.
+        for other in others.chain(windows) {
             let Some(dict) = &self.0[*other].dict else {
                 continue;
             };
@@ -299,13 +306,18 @@ impl<'a> List<'a> {
             let text = text(dict).map(|text| text.text).or_else(|| state(dict));
             // A window can repeat what the annotation says.
             if let Some(text) = text.filter(|text| seen.insert(Arc::clone(text))) {
-                let author = author(dict);
-                answers.push(Comment { author, text });
+                answers.push(Comment {
+                    author: author(dict),
+                    text,
+                    is_in_window: windows.contains(other),
+                });
                 if answers.len() == MAX_ANSWERS {
                     break;
                 }
             }
         }
+        // That belongs to the annotation itself, so it comes before what others say.
+        answers.sort_by_key(|answer| !answer.is_in_window);
         answers
     }
 }

@@ -121,6 +121,8 @@ pub struct Mark<'a> {
     pub annotation: Cow<'a, Annotation>,
     /// What the opened file says about it, unless the user has made it.
     pub existing: Option<&'a Existing>,
+    /// Whether the user has changed what it says.
+    pub is_reworded: bool,
 }
 
 impl Mark<'_> {
@@ -154,14 +156,16 @@ impl Mark<'_> {
         self.existing.map_or("", |existing| &existing.author)
     }
 
-    /// Returns what other people have written about it.
-    pub fn answers(&self) -> &[Comment] {
-        self.existing.map_or(&[], |existing| &existing.answers)
+    /// Returns what other people have written about it. What only its window says goes with its old
+    /// text.
+    pub fn answers(&self) -> impl Iterator<Item = &Comment> {
+        let answers = self.existing.iter().flat_map(|existing| &existing.answers);
+        answers.filter(|answer| !(self.is_reworded && answer.is_in_window))
     }
 
     /// Returns whether there is something to read behind it.
     pub fn is_readable(&self) -> bool {
-        self.is_note() || !self.text().is_empty() || !self.answers().is_empty()
+        self.is_note() || !self.text().is_empty() || self.answers().next().is_some()
     }
 
     /// Returns what the user would lose with it besides what they mean to delete. Nobody has to be
@@ -169,7 +173,7 @@ impl Mark<'_> {
     pub fn losses(&self) -> impl Iterator<Item = &str> {
         let own = Some(&**self.text());
         let own = own.filter(|text| !self.is_note() && self.existing.is_some() && !text.is_empty());
-        let answers = self.answers().iter().map(|answer| &*answer.text);
+        let answers = self.answers().map(|answer| &*answer.text);
         own.into_iter().chain(answers)
     }
 
@@ -212,12 +216,14 @@ pub fn on_page<'a>(
             _ => Cow::Borrowed(&existing.annotation),
         },
         existing: Some(existing),
+        is_reworded: matches!(revision(existing), Some(Revised::Edited(edit)) if edit.text.is_some()),
     });
     let new = annotations.added().filter(|(_, new)| new.page == page);
     let new = new.map(|(id, new)| Mark {
         id,
         annotation: Cow::Borrowed(&new.annotation),
         existing: None,
+        is_reworded: false,
     });
     old.chain(new).collect()
 }
@@ -270,6 +276,7 @@ pub mod tests {
                 .map(|&text| Comment {
                     author: "".into(),
                     text: text.into(),
+                    is_in_window: text.starts_with("Window"),
                 })
                 .collect(),
             group: group.into(),
@@ -416,5 +423,23 @@ pub mod tests {
         assert_eq!(losses, [vec!["Comment", "Answer"], vec!["Answer"], vec![]]);
         assert!(marks.iter().all(Mark::is_readable));
         assert_eq!(describe(&marks[1..2]), "Note selected");
+    }
+
+    #[test]
+    fn what_only_the_window_says_goes_with_the_old_text() {
+        let in_file_ = [existing(0, 0.0, &[0], &["Window", "Answer"])];
+        let mut history = History::new(State::new(Pages::from_count(2)));
+        let said = |history: &History<State>| -> Vec<String> {
+            let marks = on_page(1, &in_file_, &history.state().annotations);
+            marks[0].losses().map(str::to_owned).collect()
+        };
+        let green = EditAnnotations::recolor([(in_file(0), [9; 3])]);
+        history.execute(Box::new(green));
+        assert_eq!(said(&history), ["Window", "Answer"]);
+        let other = EditAnnotations::new([(in_file(0), Edit::rewritten("Other"))]);
+        history.execute(Box::new(other));
+        assert_eq!(said(&history), ["Other", "Answer"]);
+        history.undo();
+        assert_eq!(said(&history), ["Window", "Answer"]);
     }
 }

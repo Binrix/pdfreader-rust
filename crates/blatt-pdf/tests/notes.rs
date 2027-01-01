@@ -273,13 +273,13 @@ fn notes_and_comments_of_acrobat_are_read_as_a_whole() {
     let answers: Vec<_> = first
         .answers
         .iter()
-        .map(|a| (&*a.author, &*a.text))
+        .map(|a| (&*a.author, &*a.text, a.is_in_window))
         .collect();
     let expected = [
-        ("", "window1"),
-        ("Ben", "answer3"),
-        ("", "window4"),
-        ("Anna", "Accepted5"),
+        ("", "window1", true),
+        ("Ben", "answer3", false),
+        ("", "window4", false),
+        ("Anna", "Accepted5", false),
     ];
     assert_eq!(answers, expected);
     assert_eq!(*first.group, [1, 2, 3, 4, 5]);
