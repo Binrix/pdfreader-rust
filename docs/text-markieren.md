@@ -33,7 +33,9 @@ Alles gilt, solange „Bearbeiten“ an ist (E).
 
 ### Kommentare
 
-Hat eine Markierung aus einem anderen Programm einen Kommentar, fragt Blatt vor dem Löschen: „Delete this marking with its comment?“ Die Frage zitiert den Kommentar und die Antworten darauf. Strg+Z holt alles zurück, solange die Datei offen ist, auch nach dem Speichern.
+Kommentare an Markierungen lassen sich lesen, schreiben und ändern, siehe [notizen.md](notizen.md#bedienung).
+
+Steht an einer Markierung aus der Datei ein Kommentar, fragt Blatt vor dem Löschen: „Delete this marking with its comment?“ Die Frage zitiert den Kommentar und die Antworten darauf. Strg+Z holt alles zurück, solange die Datei offen ist, auch nach dem Speichern.
 
 Beim Umfärben bleibt der Kommentar.
 
@@ -100,12 +102,7 @@ In eine neue Markierung schreibt Blatt nur Art, Ort, Farbe und Erscheinungsbild,
 
 Neue Pakete gibt es nicht.
 
-**Für Notizen und Freihand** (Schritte 25 und 26):
-
-- **Neue Art:** eine Variante von `blatt_pdf::Annotation` mit Erscheinungsbild in `annotation.rs`. Einfügen, Löschen, Rückgängig, Speichern und das Mitgehen mit Seiten kommen dann von selbst.
-- **Vorhandene:** `existing.rs` liefert bisher nur Markierungen von Text. Was dazukommt, lässt sich danach ebenso löschen. Für geänderten Text einer Notiz braucht `Revised` eine weitere Variante, und `needs_rewrite` muss sie wie das Löschen behandeln, weil alter Text nicht in der Datei bleiben darf.
-- **Auswahl:** `Marking::chosen` merkt sich Nummern und weiß nichts von der Art. `marks::Mark` ist auf Markierungen von Text zugeschnitten und braucht für andere Arten eine eigene Fläche zum Anklicken.
-- **Vorschau:** `touch` malt Vierecke. Freihandlinien lassen sich daraus zusammensetzen, wie jetzt schon die Wellenlinie.
+Notizen bauen seit Schritt 25 auf denselben Teilen auf. Was sich dabei geändert hat, zum Beispiel `EditAnnotations` statt `RecolorAnnotations`, und was Freihand davon nutzen kann, steht in [notizen.md](notizen.md#aufbau).
 
 ### Werkzeuge und die Plugin-Schnittstelle
 
@@ -225,9 +222,7 @@ Das letzte schreibt Kopien in den Ordner für temporäre Dateien (`blatt-bench-�
 
 **Fehlt**
 
-- **Markierungen ohne eigenes Bild** aus anderen Programmen zeigt hayro nicht, und deshalb lassen sie sich auch nicht anklicken. Das gehört zu Schritt 25, der dasselbe Problem bei Notizen löst.
-- **Kommentare lesen** kann man nur in der Frage vor dem Löschen. Auch das kommt mit Schritt 25.
 - **Mit der Tastatur allein** lässt sich nur das ganze Dokument markieren, weil sich Text in Blatt nicht mit der Tastatur auswählen lässt, siehe [textauswahl.md](textauswahl.md#bekannte-lücken).
 - **Zweimal markierter Text** wird dunkler, statt die Farbe zu wechseln. Zum Umfärben klickt man die Markierung an.
-- **Private Daten anderer Programme:** Legt ein Programm seine Kommentare außer in der Anmerkung noch unter einem eigenen Namen ab, den kein Standard kennt, bleibt diese Kopie stehen.
+- **Private Daten anderer Programme:** Legt ein Programm seine Kommentare noch an anderer Stelle als in der Anmerkung ab, die kein Standard kennt, bleibt diese Kopie stehen. Was es in der Anmerkung selbst ablegt, geht mit ihr, und seit Schritt 25 auch, wenn sich der Kommentar ändert.
 - **Spalten und Tabellen:** Markiert wird, was die [Textauswahl](textauswahl.md#wo-die-reihenfolge-falsch-wirkt) liefert, also in der Reihenfolge der Datei.
