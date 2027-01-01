@@ -4,6 +4,7 @@
 //! cargo run --release -p blatt-pdf --example corpus -- check [--break] [--out FOLDER] CORPUS
 //! cargo run --release -p blatt-pdf --example corpus -- delete [--break] [--out FOLDER] CORPUS
 //! cargo run --release -p blatt-pdf --example corpus -- marks [--break] [--out FOLDER] CORPUS
+//! cargo run --release -p blatt-pdf --example corpus -- notes [--break] [--out FOLDER] CORPUS
 //! cargo run --release -p blatt-pdf --example corpus -- time CORPUS
 //! cargo run --release -p blatt-pdf --example corpus -- damage [--rounds N] CORPUS
 //! ```
@@ -16,6 +17,8 @@
 //! - `marks` marks text in all ways, saves the file, opens it again, and then gives the marking
 //!   another color and deletes it, each time in the same way. Only the marked area may change, and
 //!   nothing may be left at the end. With `--break` the markings are in the wrong place.
+//! - `notes` does the same with a note, which is also moved and gets another text. Nothing may be left
+//!   of the old one. It also tells which kinds of annotations have no picture of their own.
 //! - `time` measures both ways of writing, one file after the other.
 //! - `damage` changes random bytes before opening the files. Nothing may crash or hang.
 
@@ -23,6 +26,7 @@ mod check;
 mod damage;
 mod delete;
 mod marks;
+mod notes;
 mod time;
 
 use std::error::Error;
@@ -57,13 +61,14 @@ fn main() -> Result<()> {
     let out = take_value(&mut args, "--out")?.map(PathBuf::from);
     let rounds = take_value(&mut args, "--rounds")?.map_or(Ok(20), |n| n.parse())?;
     let [mode, folder] = &args[..] else {
-        return Err("usage: corpus check|delete|marks|time|damage [options] FOLDER".into());
+        return Err("usage: corpus check|delete|marks|notes|time|damage [options] FOLDER".into());
     };
     let files = files_in(Path::new(folder))?;
     match mode.as_str() {
         "check" => check::run(&files, is_broken, out.as_deref()),
         "delete" => delete::run(&files, is_broken, out.as_deref()),
         "marks" => marks::run(&files, is_broken, out.as_deref()),
+        "notes" => notes::run(&files, is_broken, out.as_deref()),
         "time" => time::run(&files),
         "damage" => damage::run(&files, rounds),
         _ => Err(format!("unknown mode {mode}").into()),
