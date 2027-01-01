@@ -284,7 +284,8 @@ public class Pdf {
 
     static string Describe(byte[] data) {
         string text = Latin.GetString(data);
-        if (text.StartsWith("/G gs")) return "the highlight";
+        // In the color of the example `corpus`; the originals can have others.
+        if (text.StartsWith("/G gs 1 0.902 0.2 rg")) return "the highlight";
         using (var hash = SHA256.Create()) return "stream " + Convert.ToBase64String(hash.ComputeHash(data));
     }
 

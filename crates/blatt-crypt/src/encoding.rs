@@ -1,9 +1,28 @@
-//! PDFDocEncoding, in which passwords are encrypted up to revision 4.
+//! How PDF files write text: in Unicode or in PDFDocEncoding, in which passwords are encrypted up
+//! to revision 4.
 
 /// Encodes a text in PDFDocEncoding, or returns `None` if that lacks one of the characters.
 pub fn encode_pdf_doc(text: &str) -> Option<Vec<u8>> {
     let encode = |c| (0..=u8::MAX).find(|&b| pdf_doc_char(b) == c);
     text.chars().map(encode).collect()
+}
+
+/// Decodes a PDF text string: UTF-16 or UTF-8 with byte order mark, else PDFDocEncoding.
+pub fn decode_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c));
+        return char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    bytes.iter().map(|&b| pdf_doc_char(b)).collect()
 }
 
 /// Returns the character that `b` stands for in PDFDocEncoding.
@@ -29,6 +48,14 @@ pub fn pdf_doc_char(b: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_text_strings() {
+        assert_eq!(decode_text(b"Kapitel 1"), "Kapitel 1");
+        assert_eq!(decode_text(&[0xFE, 0xFF, 0x00, 0xDC, 0x00, 0x62]), "Üb");
+        assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF, 0xC3, 0xA4]), "ä");
+        assert_eq!(decode_text(&[0x84, 0xA0, 0xE4]), "—€ä");
+    }
 
     #[test]
     fn encodes_what_it_decodes() {

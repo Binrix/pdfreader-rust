@@ -177,7 +177,10 @@ fn carry_out<P: Printer>(
 mod tests {
     use std::cell::RefCell;
     use std::ops::Range;
+    use std::sync::{Arc, Mutex};
 
+    use blatt_doc::{AddAnnotations, NewAnnotation};
+    use blatt_pdf::{Annotation, Markup, MarkupKind, Quad};
     use blatt_print::{Area, Paper, Picture};
     use blatt_testkit::{locked, pdf};
 
@@ -196,11 +199,14 @@ mod tests {
         expects_wide: Option<Vec<bool>>,
         cancels_at: Option<(usize, CancelToken)>,
         fails_at: Option<usize>,
+        /// How much yellow there is on each page, in pixels.
+        yellow: Arc<Mutex<Vec<usize>>>,
     }
 
     impl Printer for TestPrinter {
         fn begin_page(&mut self, is_wide: bool) -> Result<Paper, Error> {
             self.pages += 1;
+            self.yellow.lock().unwrap().push(0);
             self.wide.push(is_wide);
             if let Some((page, cancel)) = &self.cancels_at
                 && *page == self.pages
@@ -218,7 +224,16 @@ mod tests {
             })
         }
 
-        fn draw(&mut self, _picture: &Picture<'_>, _area: Area) -> Result<(), Error> {
+        fn draw(&mut self, picture: &Picture<'_>, _area: Area) -> Result<(), Error> {
+            if !picture.is_gray {
+                let rows = picture
+                    .bytes
+                    .chunks(picture.bytes.len() / picture.height as usize);
+                let pixels = rows.flat_map(|row| row.as_chunks::<3>().0);
+                let is_yellow = |&&[b, g, r]: &&[u8; 3]| b < 100 && g > 200 && r > 200;
+                let count = pixels.filter(is_yellow).count();
+                *self.yellow.lock().unwrap().last_mut().unwrap() += count;
+            }
             Ok(())
         }
 
@@ -331,6 +346,17 @@ mod tests {
         desk.turn(3);
         desk.edit(delete(&[0]));
         desk.edit(move_to(&[2], 0));
+        // A third of the width and a fifth of the height of the second page of the file.
+        let areas = [Quad::upright(300.0, 500.0, 500.0, 668.0)].into();
+        let marking = Annotation::Markup(Markup {
+            kind: MarkupKind::Highlight,
+            areas,
+            color: [255, 230, 51],
+        });
+        desk.edit(Box::new(AddAnnotations::new([NewAnnotation {
+            page: 1,
+            annotation: marking,
+        }])));
         let original = Original {
             file: desk.snapshot().file().unwrap(),
             ..original(3)
@@ -345,6 +371,7 @@ mod tests {
             expects_wide: Some(vec![true, false, false]),
             ..Default::default()
         };
+        let yellow = Arc::clone(&printer.yellow);
         let sent = carry_out(
             &original,
             order,
@@ -353,6 +380,9 @@ mod tests {
             &|_| {},
         );
         assert_eq!(sent.unwrap().sides, 3);
+        // The paper has 110 by 160 pixels, and the page almost fills it.
+        let yellow = yellow.lock().unwrap();
+        assert!(matches!(yellow[..], [0, 1000..1400, 0]), "{yellow:?}");
     }
 
     #[test]

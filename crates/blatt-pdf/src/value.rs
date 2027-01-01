@@ -3,7 +3,7 @@
 use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier};
 
 use crate::traces::Entries;
-use crate::write::{self, References};
+use crate::write::{self, Reference, References};
 
 /// A value in the new file.
 pub enum Value<'a> {
@@ -11,7 +11,11 @@ pub enum Value<'a> {
     Old(MaybeRef<Object<'a>>),
     /// An object of the opened file, wherever that is in the new one.
     Reference(ObjectIdentifier),
+    /// An object that only the new file has.
+    New(Reference),
     Integer(i64),
+    /// A number of our own, see [`write::decimal`].
+    Decimal(f64),
     Name(Vec<u8>),
     String(Vec<u8>),
     Array(Vec<Value<'a>>),
@@ -51,7 +55,9 @@ impl<'a> Value<'a> {
                 let id = MaybeRef::Ref((*id).into());
                 write::value(out, &id, references);
             }
+            Self::New(reference) => write::reference(out, *reference),
             Self::Integer(number) => write::integer(out, *number),
+            Self::Decimal(number) => write::decimal(out, *number),
             Self::Name(name) => write::name(out, name),
             Self::String(text) => write::string(out, text),
             Self::Array(items) => {

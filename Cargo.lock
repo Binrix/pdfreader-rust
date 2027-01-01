@@ -574,6 +574,9 @@ dependencies = [
 [[package]]
 name = "blatt-doc"
 version = "0.1.0"
+dependencies = [
+ "blatt-pdf",
+]
 
 [[package]]
 name = "blatt-file"

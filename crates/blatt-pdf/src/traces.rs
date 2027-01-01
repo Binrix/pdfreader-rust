@@ -16,7 +16,7 @@ mod outline;
 mod resources;
 mod structure;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hayro_syntax::Pdf;
 use hayro_syntax::object::dict::keys::{
@@ -25,8 +25,10 @@ use hayro_syntax::object::dict::keys::{
 };
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
 
+use crate::existing::{Item, List};
 use crate::pages::{self, Heritage};
 use crate::value::Value;
+use crate::write::Reference;
 use crate::{Changes, Page};
 use dests::Names;
 
@@ -69,6 +71,8 @@ struct Found<'a> {
 struct Search<'a, 'c> {
     pdf: &'a Pdf,
     changes: &'c Changes,
+    /// The new places of annotations that are drawn anew, by page and place in its list.
+    recolored: &'c HashMap<(usize, usize), Reference>,
     catalog: Dict<'a>,
     /// The index of each page that is an object of its own.
     page_index: HashMap<ObjectIdentifier, usize>,
@@ -79,23 +83,39 @@ struct Search<'a, 'c> {
 }
 
 impl<'a> Traces<'a> {
-    /// Finds everything that `changes` make wrong or superfluous.
-    pub fn find(pdf: &'a Pdf, heritage: &[Heritage<'a>], changes: &Changes) -> Self {
-        let Some(mut search) = Search::new(pdf, changes) else {
+    /// Finds everything that `changes` make wrong or superfluous. The annotations `recolored` are
+    /// drawn anew, and this tells their pages where they are.
+    pub fn find(
+        pdf: &'a Pdf,
+        heritage: &[Heritage<'a>],
+        changes: &Changes,
+        recolored: &HashMap<(usize, usize), Reference>,
+    ) -> Self {
+        let Some(mut search) = Search::new(pdf, changes, recolored) else {
             return Self::default();
         };
-        if !search.is_reordered() {
+        let (is_reordered, has_deleted) = (search.is_reordered(), search.has_deleted());
+        let has_deleted_annotations = changes.has_deleted_annotations();
+        if !is_reordered && !has_deleted_annotations && recolored.is_empty() {
             return Self::default();
         }
-        search.arrange_labels();
-        search.names = search.named_pages();
+        if is_reordered {
+            search.arrange_labels();
+            search.names = search.named_pages();
+        }
         search.check_annotations();
-        search.check_opening();
-        search.check_names();
-        search.check_outline();
-        if search.has_deleted() {
+        if is_reordered {
+            search.check_opening();
+            search.check_names();
+            search.check_outline();
+        }
+        if has_deleted {
             search.check_form();
+        }
+        if has_deleted || has_deleted_annotations {
             search.check_structure();
+        }
+        if has_deleted {
             search.check_resources(heritage);
             search.check_file();
         }
@@ -105,7 +125,8 @@ impl<'a> Traces<'a> {
     /// Finds what is needed to show the pages in their new order, which has to be quick: only
     /// their labels.
     pub fn find_labels(pdf: &'a Pdf, changes: &Changes) -> Self {
-        let Some(mut search) = Search::new(pdf, changes) else {
+        let recolored = HashMap::new();
+        let Some(mut search) = Search::new(pdf, changes, &recolored) else {
             return Self::default();
         };
         if search.is_reordered() {
@@ -122,7 +143,11 @@ impl<'a> Traces<'a> {
 }
 
 impl<'a, 'c> Search<'a, 'c> {
-    fn new(pdf: &'a Pdf, changes: &'c Changes) -> Option<Self> {
+    fn new(
+        pdf: &'a Pdf,
+        changes: &'c Changes,
+        recolored: &'c HashMap<(usize, usize), Reference>,
+    ) -> Option<Self> {
         let pages = pdf.pages();
         let mut is_kept = vec![false; pages.len()];
         for page in &changes.pages {
@@ -133,6 +158,7 @@ impl<'a, 'c> Search<'a, 'c> {
         Some(Self {
             pdf,
             changes,
+            recolored,
             catalog: pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())?,
             page_index: page_index.collect(),
             is_kept,
@@ -193,26 +219,53 @@ impl<'a, 'c> Search<'a, 'c> {
         Value::Reference(id)
     }
 
-    /// Finds the annotations that go along with deleted pages, and on the others those that lead
-    /// to such a page.
+    /// Finds the annotations that go, alone or along with deleted pages, and those that lead to
+    /// such a page.
     fn check_annotations(&mut self) {
-        let annotations = |page: usize| -> Vec<MaybeRef<Object<'a>>> {
-            let annotations = self.pdf.pages()[page].raw().get::<Array<'_>>(ANNOTS);
-            annotations.map_or_else(Vec::new, |annotations| annotations.raw_iter().collect())
+        let list = |page: usize| List::of(self.pdf, &self.pdf.pages()[page]).0;
+        let deleted: HashMap<usize, BTreeSet<usize>> = self
+            .changes
+            .pages
+            .iter()
+            .filter(|change| !change.revised.is_empty())
+            .map(|change| {
+                let page = &self.pdf.pages()[change.source];
+                (change.source, List::of(self.pdf, page).deleted(change))
+            })
+            .collect();
+        let is_deleted = |page: usize, index: usize| {
+            let deleted = deleted.get(&page);
+            self.is_deleted(page) || deleted.is_some_and(|deleted| deleted.contains(&index))
         };
-        if self.has_deleted() {
-            let id = |value: &MaybeRef<Object<'_>>| Some(value.as_obj_ref()?.into());
-            let ids = |page| annotations(page).iter().filter_map(id).collect::<Vec<_>>();
-            let kept: HashSet<ObjectIdentifier> = self.kept_pages().flat_map(ids).collect();
-            let deleted = (0..self.is_kept.len()).filter(|page| self.is_deleted(*page));
-            let gone = deleted.flat_map(ids).filter(|id| !kept.contains(id));
-            self.traces.gone = gone.collect();
+        if self.has_deleted() || deleted.values().any(|deleted| !deleted.is_empty()) {
+            let (mut kept, mut gone) = (HashSet::new(), HashSet::new());
+            for page in 0..self.is_kept.len() {
+                for (index, value) in list(page).into_iter().enumerate() {
+                    let id = value.value.as_obj_ref().map(ObjectIdentifier::from);
+                    match is_deleted(page, index) {
+                        true => gone.extend(id),
+                        false => kept.extend(id),
+                    }
+                }
+            }
+            self.traces.gone = gone.difference(&kept).copied().collect();
         }
+        let is_reordered = self.is_reordered();
         for page in self.kept_pages() {
             let mut has_changed = false;
             let mut left = Vec::new();
-            for value in annotations(page) {
-                let Some(found) = self.found(&value) else {
+            for (index, Item { value, .. }) in list(page).into_iter().enumerate() {
+                if deleted.get(&page).is_some_and(|d| d.contains(&index)) {
+                    has_changed = true;
+                    continue;
+                }
+                if let Some(place) = self.recolored.get(&(page, index)) {
+                    left.push(Value::New(*place));
+                    has_changed = true;
+                    continue;
+                }
+                let found = self.found(&value).filter(|_| is_reordered);
+                let Some(found) = found else {
                     left.push(Value::Old(value));
                     continue;
                 };
@@ -229,7 +282,8 @@ impl<'a, 'c> Search<'a, 'c> {
             }
             let entries = self.traces.pages.entry(page).or_default();
             if has_changed {
-                entries.insert(ANNOTS, Some(Value::Array(left)));
+                let left = (!left.is_empty()).then_some(Value::Array(left));
+                entries.insert(ANNOTS, left);
             }
             if self.is_kept.contains(&false) {
                 let raw = self.pdf.pages()[page].raw();

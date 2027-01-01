@@ -1,6 +1,6 @@
 # Fahrplan
 
-Stand: 31. Dezember 2026. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
+Stand: 1. Januar 2027. Renderer ist hayro, Oberfläche ist Slint. PDFium bleibt nur zum Vergleich im Workspace und wird nicht ausgeliefert.
 
 Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte „wartet auf“ zeigt, was vorher fertig sein muss.
 
@@ -30,6 +30,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 21 | PDFs schreiben | `blatt-pdf` hängt Änderungen an oder schreibt die Datei neu, noch ohne Oberfläche: Seiten drehen, umsortieren, weglassen, Text markieren. Anhängen dauert mit erneutem Öffnen im Median 0,03 ms, bei 1.298 Seiten 11 ms. Von 100 Testdateien lassen sich 83 ergänzen und 87 neu schreiben, pixelgleich und zusammen etwas kleiner als vorher. Verschlüsselte kamen mit Schritt 28 dazu. [pdf-schreiben.md](pdf-schreiben.md) |
 | 22 | Drehen, rückgängig, speichern | Seiten drehen, einzeln oder mehrere auf einmal, mit Strg+Z auch über das Speichern hinweg. Eine gedrehte Textseite steht nach 4 ms da und ist nach 9 bis 21 ms neu gezeichnet. Strg+S dauert bei 18 MB 18 ms und lässt das Original bei jedem Abbruch heil. Vor ungespeicherten, signierten und beschädigten Dateien fragt Blatt. 87 der 100 Testdateien lassen sich drehen und speichern. Start und Bildrate unverändert. [drehen-speichern.md](drehen-speichern.md) |
 | 23 | Seiten löschen und verschieben | In den Miniaturen mit Ziehen, Tasten und Mehrfachauswahl, rückgängig auch nach dem Speichern. Nach 1 bis 3 ms steht alles scharf da. Suche, Links, Gliederung, Seitennamen und Lesestelle gehen mit. Beim Speichern verschwindet auch, was Formular, Gliederung und Struktur über gelöschte Seiten sagen; in 23 von 23 mehrseitigen Testdateien bleibt nichts zurück. Start, Bildrate und Drehen unverändert. [seiten-loeschen.md](seiten-loeschen.md) |
+| 24 | Text markieren | Textmarker, Unterstreichen und Durchstreichen in vier Farben, mit Maus und Tastatur. Anklicken, umfärben und löschen geht auch bei Markierungen aus anderen Programmen. Die Markierung steht im nächsten Bild und ist in Textdokumenten nach 16 bis 29 ms neu gezeichnet. Eine gelöschte verschwindet samt Kommentar aus der Datei. 94 der 100 Testdateien kommen durch Markieren, Umfärben und Löschen. Start, Bildrate, Textauswahl und Drehen unverändert. [text-markieren.md](text-markieren.md) |
 | 28 | Verschlüsselte Dateien speichern | Geschützte Dateien lassen sich ändern und bleiben geschützt, mit denselben Passwörtern und Verboten, für RC4, AES-128 und AES-256. Alle Verfahren kommen aus RustCrypto, auch die der Passwortabfrage. .NET und der PDF-Leser von Windows bestätigen das Ergebnis. Passt der Schlüssel nicht zur Datei, speichert Blatt nicht. Unverschlüsselte Dateien ergeben dieselben Bytes, Start unverändert. [verschluesselt-speichern.md](verschluesselt-speichern.md) |
 
 ### Code-Bewertung
@@ -64,13 +65,12 @@ Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [K
 
 ## Bearbeiten 0.2
 
-Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Die Schritte 21 bis 23 und 28 sind erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
+Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Die Schritte 21 bis 24 und 28 sind erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
 
 | # | Schritt | wartet auf |
 |---|---|---|
-| 24 | Text markieren | – |
-| 25 | Notizen | 24 |
-| 26 | Freihand | 24 |
+| 25 | Notizen | – |
+| 26 | Freihand | – |
 | 27 | Formulare ausfüllen | – |
 | 29 | Seiten aus einer anderen PDF einfügen | – |
 | 30 | Nach einem Absturz wiederherstellen | – |

@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use blatt_crypt::Encryption;
-use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, Page, PdfFile, Rect};
+use blatt_pdf::{
+    Annotation, Changes, EditError, Markup, MarkupKind, Original, Page, PdfFile, Quad, Revised,
+};
 use blatt_testkit::{locked, pdf};
 use blatt_text::TextDocument;
 use hayro_syntax::Pdf;
@@ -29,13 +31,9 @@ fn locked(data: &[u8], password: &str) -> PdfFile {
 fn changes(pages: usize) -> Changes {
     let mut changes = Changes::none(pages);
     changes.pages[0].quarter_turns = 1;
-    changes.pages[0].annotations = vec![Annotation::Highlight(Highlight {
-        areas: vec![Rect {
-            x0: 10.0,
-            y0: 10.0,
-            x1: 50.0,
-            y1: 20.0,
-        }],
+    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
+        kind: MarkupKind::Highlight,
+        areas: [Quad::upright(10.0, 10.0, 50.0, 20.0)].into(),
         color: [255, 230, 51],
     })];
     changes.pages.reverse();
@@ -555,4 +553,55 @@ fn every_exception_stays_one() {
     }
     // Packed, the strings would be encrypted in another way than the file has for them.
     assert!(!contains(&[rewritten.to_vec()], "/ObjStm"));
+}
+
+#[test]
+fn markings_with_comments_change_and_go_without_leaving_anything_readable() {
+    let color = [140, 235, 140];
+    for (name, data) in locked::MARKED {
+        let original = Original::open(&locked(data, locked::USER)).expect(name);
+        let [marking] = &original.annotations(0)[..] else {
+            panic!("{name}: one marking");
+        };
+        assert_eq!(marking.comments, ["The comment", "The answer"], "{name}");
+        assert_eq!(marking.group, [0, 1, 2], "{name}");
+
+        let mut changes = Changes::none(2);
+        let recolored = Revised::Recolored(color);
+        changes.pages[0].revised.insert(marking.index, recolored);
+        let appended = original.append(&changes).unwrap();
+        let rewritten = original.rewrite(&changes).unwrap();
+        for (new, start) in [(appended, data.len()), (rewritten, 0)] {
+            let all = texts(&open(&new, locked::OWNER));
+            let readable = readable(&new, start, locked::USER);
+            for text in locked::COMMENT {
+                assert!(contains(&all, text), "{name}: {text}");
+                assert!(!contains(&readable, text), "{name}: {text}");
+            }
+            assert!(!contains(&readable, DRAWING), "{name}");
+            let again = Original::open(&locked(&new, locked::USER)).unwrap();
+            let again = again.annotations(0);
+            assert_eq!(again[0].annotation, marking.annotation.in_color(color));
+            assert_eq!(again[0].comments, marking.comments);
+        }
+
+        changes.pages[0]
+            .revised
+            .insert(marking.index, Revised::Deleted);
+        assert!(original.needs_rewrite(&changes));
+        let new = original.rewrite(&changes).unwrap();
+        for password in [locked::USER, locked::OWNER] {
+            let all = texts(&open(&new, password));
+            assert!(contains(&all, "What is marked"), "{name}");
+            for text in locked::COMMENT {
+                assert!(!contains(&all, text), "{name}: {text}");
+            }
+        }
+        assert!(
+            Original::open(&locked(&new, locked::USER))
+                .unwrap()
+                .annotations(0)
+                .is_empty()
+        );
+    }
 }

@@ -12,13 +12,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::thread;
 
-use blatt_doc::{Command, History, Moment, PageRef, Pages};
-use blatt_pdf::{Changes, EditError, Original, Page};
+use blatt_doc::{Annotations, Command, History, Moment, PageRef, Pages, State};
+use blatt_pdf::{Changes, EditError, Existing, Original, Page};
 use blatt_render::{PdfFile, Renderer};
 use blatt_render_hayro::HayroRenderer;
 use blatt_save::Stamp;
 
 use crate::document::{Message, Outbox};
+use crate::marks::{self, Mark};
 use crate::page_map::PageMap;
 use crate::requests::Requests;
 use crate::spot::Spot;
@@ -39,7 +40,7 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Forbidden => {
-                f.write_str("The author of this document does not allow changing its pages")
+                f.write_str("The author of this document does not allow changing it")
             }
             Self::Edit(EditError::Encrypted) => {
                 f.write_str("This document is encrypted, and Blatt cannot change such files yet")
@@ -66,25 +67,41 @@ impl std::error::Error for Refusal {}
 pub struct Prepared {
     original: Arc<Original>,
     is_signed: bool,
+    allowed: Allowed,
+    /// The annotations of each page that can be changed.
+    annotations: Vec<Vec<Existing>>,
+}
+
+/// What a document allows to change, which are two permissions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Allowed {
+    /// Turning, moving and deleting pages.
+    pub pages: bool,
+    /// Adding, changing and deleting annotations.
+    pub annotations: bool,
 }
 
 /// Everything that is known about the changes to one document.
 pub struct Edits {
-    history: History<Pages>,
+    history: History<State>,
     /// Where the pages of the history are in the opened file.
     map: Arc<PageMap>,
     /// How many pages that has.
     file_len: usize,
     /// `None` until the user wants to change something, since it takes a while.
     editor: Option<Editor>,
+    /// Nothing until then.
+    allowed: Allowed,
+    /// The annotations that the opened file has, by its pages. Empty until then.
+    in_file: Vec<Vec<Existing>>,
     /// Whether the original is being read.
     is_preparing: bool,
     /// Counts the edits, with each step of undoing and redoing.
     number: u64,
     /// Pages whose new look is still being worked out, and the edit that has changed them last.
     awaited: HashMap<u32, u64>,
-    /// The pages as they were with the last edit that has been worked out.
-    done: Pages,
+    /// The document as it was with the last edit that has been worked out.
+    done: State,
     /// The pages as they are on the disk.
     on_disk: Pages,
     /// The file on the disk, as far as Blatt knows.
@@ -106,25 +123,54 @@ impl Edits {
     /// Begins with a document of `pages` pages that is on the disk as `stamp` tells.
     pub fn new(pages: u32, stamp: Stamp) -> Self {
         let file_len = pages as usize;
-        let pages = Pages::from_count(pages);
+        let state = State::new(Pages::from_count(pages));
         Self {
-            map: Arc::new(PageMap::new(&pages, file_len)),
+            map: Arc::new(PageMap::new(&state.pages, file_len)),
             file_len,
-            on_disk: pages.clone(),
-            history: History::new(pages.clone()),
+            on_disk: state.pages.clone(),
+            history: History::new(state.clone()),
             editor: None,
+            allowed: Allowed::default(),
+            in_file: Vec::new(),
             is_preparing: false,
             number: 0,
             awaited: HashMap::new(),
-            done: pages,
+            done: state,
             stamp,
             is_warned: false,
         }
     }
 
+    /// Returns the document as it is now.
+    pub fn state(&self) -> &State {
+        self.history.state()
+    }
+
     /// Returns the pages as they are now.
     pub fn pages(&self) -> &Pages {
-        self.history.state()
+        &self.state().pages
+    }
+
+    /// Returns which annotations differ from those of the opened file.
+    pub fn annotations(&self) -> &Annotations {
+        &self.state().annotations
+    }
+
+    /// Returns the annotations that a page of the opened file has there. There are none before the
+    /// document [is ready](Self::is_ready).
+    pub fn in_file(&self, page: u32) -> &[Existing] {
+        self.in_file.get(page as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the markings that can be seen on a page of the opened file, in the order in which
+    /// they are drawn.
+    pub fn marks(&self, page: u32) -> Vec<Mark<'_>> {
+        marks::on_page(page, self.in_file(page), self.annotations())
+    }
+
+    /// Returns what the document allows, which is nothing before it is ready.
+    pub fn allowed(&self) -> Allowed {
+        self.allowed
     }
 
     /// Returns which page of the opened file each of them is.
@@ -172,13 +218,18 @@ impl Edits {
         outbox: Outbox,
     ) -> Result<(), Refusal> {
         self.is_preparing = false;
-        let editor = Editor::new(result?, generation, renderer, threads, outbox)?;
-        self.editor = Some(editor);
+        let mut prepared = result?;
+        let in_file = std::mem::take(&mut prepared.annotations);
+        let allowed = prepared.allowed;
+        self.editor = Some(Editor::new(
+            prepared, generation, renderer, threads, outbox,
+        )?);
+        (self.allowed, self.in_file) = (allowed, in_file);
         Ok(())
     }
 
     /// Carries out a command. Returns `false` if it has changed nothing.
-    pub fn execute(&mut self, command: Box<dyn Command<Pages>>) -> bool {
+    pub fn execute(&mut self, command: Box<dyn Command<State>>) -> bool {
         self.is_ready() && self.change(|history| history.execute(command))
     }
 
@@ -190,7 +241,7 @@ impl Edits {
         self.change(History::redo)
     }
 
-    fn change(&mut self, change: impl FnOnce(&mut History<Pages>) -> bool) -> bool {
+    fn change(&mut self, change: impl FnOnce(&mut History<State>) -> bool) -> bool {
         let has_changed = change(&mut self.history);
         if has_changed {
             self.map = Arc::new(PageMap::new(self.pages(), self.file_len));
@@ -224,7 +275,7 @@ impl Edits {
             self.awaited.insert(page, self.number);
         }
         if let Some(editor) = &self.editor {
-            editor.want(self.number, self.pages());
+            editor.want(self.number, self.state());
         }
     }
 
@@ -233,17 +284,22 @@ impl Edits {
         self.awaited.contains_key(&page)
     }
 
-    /// Notes that the edit with this number has been worked out, which led to `pages`.
-    pub fn revised(&mut self, number: u64, pages: Pages) {
+    /// Notes that the edit with this number has been worked out, which led to `state`.
+    pub fn revised(&mut self, number: u64, state: State) {
         self.awaited.retain(|_, edit| *edit > number);
-        self.done = pages;
+        self.done = state;
+    }
+
+    /// Takes back the last edit for good, because the user has meant something else by it.
+    pub fn take_back(&mut self) -> bool {
+        self.change(History::withdraw)
     }
 
     /// Takes back all edits since the last one that has been worked out, because one of them has
     /// turned out to be impossible. Returns `false` if there are none.
     pub fn withdraw(&mut self) -> bool {
         let mut has_changed = false;
-        while *self.pages() != self.done && self.change(History::withdraw) {
+        while *self.state() != self.done && self.change(History::withdraw) {
             has_changed = true;
         }
         has_changed
@@ -265,7 +321,7 @@ impl Edits {
         Snapshot {
             is_latest: number == self.number,
             shown,
-            original: original.map(|original| (original, changes(self.pages()))),
+            original: original.map(|original| (original, changes(self.state()))),
             time: Time {
                 moment: self.history.moment(),
                 pages: self.pages().clone(),
@@ -358,9 +414,14 @@ impl Snapshot {
     }
 }
 
-/// Reads the opened file if it may be changed.
+/// Reads the opened file if anything about it may be changed.
 fn read(source: &Source) -> Result<Prepared, Refusal> {
-    if !source.permissions().arrange {
+    let permissions = source.permissions();
+    let allowed = Allowed {
+        pages: permissions.arrange,
+        annotations: permissions.annotate,
+    };
+    if allowed == Allowed::default() {
         return Err(Refusal::Forbidden);
     }
     let original = Original::open(source.file()).map_err(Refusal::Edit)?;
@@ -371,19 +432,42 @@ fn read(source: &Source) -> Result<Prepared, Refusal> {
     }
     Ok(Prepared {
         is_signed: original.is_signed(),
+        allowed,
+        annotations: (0..original.page_count())
+            .map(|page| original.annotations(page))
+            .collect(),
         original: Arc::new(original),
     })
 }
 
-/// Returns what `blatt-pdf` has to change to get these pages.
-fn changes(pages: &Pages) -> Changes {
+/// Returns what `blatt-pdf` has to change to get this document.
+fn changes(state: &State) -> Changes {
     let page = |page: &PageRef| Page {
         quarter_turns: page.rotation.quarters(),
         ..Page::new(page.source as usize)
     };
-    Changes {
-        pages: pages.iter().map(page).collect(),
+    let mut changes = Changes {
+        pages: state.pages.iter().map(page).collect(),
+    };
+    if state.annotations.is_empty() {
+        return changes;
     }
+    // Annotations of pages that have been deleted wait for these to come back.
+    let sources = state.pages.iter().map(|page| page.source);
+    let places: HashMap<u32, usize> = sources.zip(0..).collect();
+    for (_, new) in state.annotations.added() {
+        if let Some(place) = places.get(&new.page) {
+            let annotations = &mut changes.pages[*place].annotations;
+            annotations.push(new.annotation.clone());
+        }
+    }
+    for (page, index, revised) in state.annotations.revised() {
+        if let Some(place) = places.get(&page) {
+            let annotations = &mut changes.pages[*place].revised;
+            annotations.insert(index as usize, revised);
+        }
+    }
+    changes
 }
 
 /// Returns the changed file as fast as possible, since the user is waiting to see it. It opens with
@@ -398,10 +482,17 @@ fn changed_file(original: &Original, changes: &Changes) -> Result<PdfFile, EditE
 }
 
 /// An edit to be worked out.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Wanted {
     number: u64,
-    pages: Pages,
+    state: State,
+}
+
+// No two edits share a number.
+impl PartialEq for Wanted {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
 }
 
 /// The thread that works out what comes of the edits; dropping this ends it.
@@ -422,6 +513,7 @@ impl Editor {
         let Prepared {
             original,
             is_signed,
+            ..
         } = prepared;
         let requests = Arc::new(Requests::default());
         let editor = Self {
@@ -433,12 +525,12 @@ impl Editor {
             .name("edit".into())
             .spawn(move || {
                 while let Some(wanted) = requests.next(None) {
-                    let Wanted { number, pages } = &wanted;
-                    let version = version(&original, *number, pages, renderer, threads);
+                    let Wanted { number, state } = &wanted;
+                    let version = version(&original, *number, state, renderer, threads);
                     let news = Message::Revised {
                         generation,
                         number: *number,
-                        pages: pages.clone(),
+                        state: state.clone(),
                         version: version.map(Box::new),
                     };
                     requests.arrived(|request| *request == wanted);
@@ -452,10 +544,10 @@ impl Editor {
     }
 
     /// Asks for the latest edit. Those before it that nobody has begun with are left out.
-    fn want(&self, number: u64, pages: &Pages) {
+    fn want(&self, number: u64, state: &State) {
         self.requests.replace(&[Wanted {
             number,
-            pages: pages.clone(),
+            state: state.clone(),
         }]);
     }
 }
@@ -470,13 +562,13 @@ impl Drop for Editor {
 fn version(
     original: &Original,
     number: u64,
-    pages: &Pages,
+    state: &State,
     renderer: HayroRenderer,
     threads: usize,
 ) -> Result<Version, EditError> {
-    let file = changed_file(original, &changes(pages))?;
+    let file = changed_file(original, &changes(state))?;
     let doc = renderer.open(&file).map_err(|_| EditError::Unreadable)?;
-    let (expected, found) = (pages.len(), renderer.page_count(&doc) as usize);
+    let (expected, found) = (state.pages.len(), renderer.page_count(&doc) as usize);
     if expected != found {
         return Err(EditError::WrongPageCount { expected, found });
     }
@@ -488,7 +580,10 @@ pub mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use blatt_doc::{RotatePages, Rotation};
+    use blatt_doc::{
+        AddAnnotations, DeleteAnnotations, NewAnnotation, RecolorAnnotations, RotatePages, Rotation,
+    };
+    use blatt_pdf::{Annotation, Markup, MarkupKind, Quad};
     use blatt_testkit::{locked, pdf};
 
     use super::*;
@@ -560,7 +655,7 @@ pub mod tests {
             loop {
                 let Message::Revised {
                     number,
-                    pages,
+                    state,
                     version,
                     ..
                 } = self.wait(is_revised)
@@ -568,7 +663,7 @@ pub mod tests {
                     unreachable!();
                 };
                 self.document.latest.replace(*version.unwrap());
-                self.document.edits.revised(number, pages);
+                self.document.edits.revised(number, state);
                 if number == edit {
                     return;
                 }
@@ -641,7 +736,7 @@ pub mod tests {
         let third = desk.turn(0);
         desk.document
             .edits
-            .revised(second, desk.document.edits.pages().clone());
+            .revised(second, desk.document.edits.state().clone());
         let edits = &desk.document.edits;
         assert!(edits.is_awaited(0) && !edits.is_awaited(1));
         desk.settle(third);
@@ -686,7 +781,7 @@ pub mod tests {
 
     #[test]
     fn refusals_tell_why() {
-        const NO_CHANGES: i64 = -4 - 8 - 1024;
+        const NO_CHANGES: i64 = -4 - 8 - 32 - 1024;
         let page = [("/MediaBox [0 0 200 300]", "")];
         let forbidden = refusal("ban.pdf", &pdf::protected(NO_CHANGES, page), "");
         assert_eq!(forbidden, Refusal::Forbidden);
@@ -761,20 +856,148 @@ pub mod tests {
 
     #[test]
     fn a_ban_on_changes_holds_for_all_but_the_owner() {
-        for (name, data) in locked::OPEN {
+        // Some of them ban one kind of changes only.
+        let notes = Allowed {
+            annotations: true,
+            ..Allowed::default()
+        };
+        let pages = Allowed {
+            pages: true,
+            ..Allowed::default()
+        };
+        let [first, second] = locked::OPEN.map(|(name, data)| (name, data, notes));
+        for (name, data, expected) in [
+            first,
+            second,
+            ("no notes", locked::NO_NOTES, pages),
+            ("no changes", locked::NO_CHANGES, Allowed::default()),
+        ] {
             let source = |password| Source::new(PdfFile::new(data).with_password(password));
             for password in ["", "Not this one"] {
-                let refused = read(&source(password)).err();
-                assert_eq!(refused, Some(Refusal::Forbidden), "{name}");
+                let found = read(&source(password)).map(|prepared| prepared.allowed);
+                let is_nothing = expected == Allowed::default();
+                let expected = if is_nothing {
+                    Err(Refusal::Forbidden)
+                } else {
+                    Ok(expected)
+                };
+                assert_eq!(found, expected, "{name}");
             }
-            let original = read(&source(locked::OWNER)).expect(name).original;
+            let prepared = read(&source(locked::OWNER)).expect(name);
+            let all = Allowed {
+                pages: true,
+                annotations: true,
+            };
+            assert_eq!(prepared.allowed, all, "{name}");
+            let original = prepared.original;
             let mut changes = Changes::none(original.page_count());
             changes.pages[0].quarter_turns = 1;
             let changed = changed_file(&original, &changes).unwrap();
             // What the owner has saved forbids the same as before.
-            let may_change = |file| Source::new(file).permissions().arrange;
-            assert!(!may_change(changed.with_password("")), "{name}");
-            assert!(may_change(changed), "{name}");
+            let allowed = |file| {
+                let permissions = Source::new(file).permissions();
+                Allowed {
+                    pages: permissions.arrange,
+                    annotations: permissions.annotate,
+                }
+            };
+            assert_eq!(allowed(changed.with_password("")), expected, "{name}");
+            assert_eq!(allowed(changed), all, "{name}");
+        }
+    }
+
+    /// A line of text that is marked.
+    fn marking(page: u32, kind: MarkupKind) -> NewAnnotation {
+        let areas = [Quad::upright(20.0, 30.0, 90.0, 42.0)].into();
+        let color = [255, 230, 51];
+        NewAnnotation {
+            page,
+            annotation: Annotation::Markup(Markup { kind, areas, color }),
+        }
+    }
+
+    fn mark(pages: &[u32]) -> Box<dyn Command<State>> {
+        let new = pages
+            .iter()
+            .map(|page| marking(*page, MarkupKind::Highlight));
+        Box::new(AddAnnotations::new(new))
+    }
+
+    /// Returns how many markings each page of a file has.
+    fn marked(file: &PdfFile) -> Vec<usize> {
+        let original = Original::open(file).unwrap();
+        let pages = 0..original.page_count();
+        pages.map(|page| original.annotations(page).len()).collect()
+    }
+
+    #[test]
+    fn markings_go_along_with_pages_and_come_back_after_a_save() {
+        let file = TempFile::new("mark.pdf", &four_pages());
+        let mut desk = Desk::new(&file, "").unwrap();
+        desk.edit(mark(&[1, 2]));
+        desk.edit(Box::new(RotatePages::new([1], Rotation::R90)));
+        desk.edit(move_to(&[1], 4));
+        let edit = desk.edit(delete(&[1]));
+        desk.settle(edit);
+        // The window has 0, 3, 1. Nothing is left of page 2, and nobody waits for its marking.
+        assert_eq!(marked(&desk.document.latest.file()), [0, 0, 1]);
+        let snapshot = desk.snapshot();
+        let time = snapshot.time.clone();
+        let saved = snapshot.file_to_save().unwrap();
+        assert_eq!(
+            (marked(&saved), heights(&saved)),
+            (vec![0, 0, 1], vec![100, 130, 200])
+        );
+        let edits = &mut desk.document.edits;
+        edits.saved(time, edits.stamp);
+
+        // Although the page is not on the disk any more.
+        assert!(edits.undo() && edits.is_unsaved());
+        let edit = desk.after_edit();
+        desk.settle(edit);
+        let saved = desk.snapshot().file_to_save().unwrap();
+        assert_eq!(marked(&saved), [0, 1, 0, 1]);
+        let edits = &mut desk.document.edits;
+        while edits.undo() {}
+        let edit = desk.after_edit();
+        desk.settle(edit);
+        let saved = desk.snapshot().file_to_save().unwrap();
+        assert_eq!(saved.data()[..], four_pages());
+    }
+
+    #[test]
+    fn a_marking_of_the_opened_file_goes_for_good_and_comes_back() {
+        for (name, data) in locked::MARKED {
+            let file = TempFile::new("marked.pdf", data);
+            let mut desk = Desk::new(&file, locked::USER).expect(name);
+            let edits = &desk.document.edits;
+            let [mark] = &edits.marks(0)[..] else {
+                panic!("{name}: one marking");
+            };
+            assert_eq!(mark.comments(), ["The comment", "The answer"]);
+            let id = mark.id;
+            let green = [140, 235, 140];
+            desk.edit(Box::new(RecolorAnnotations::new([(id, green)])));
+            assert_eq!(desk.document.edits.marks(0)[0].markup.color, green);
+            // Nothing is lost with another color, so the file is only appended to.
+            let saved = desk.snapshot().file_to_save().unwrap();
+            assert!(saved.data().starts_with(data));
+
+            let edit = desk.edit(Box::new(DeleteAnnotations::new([id])));
+            desk.settle(edit);
+            assert!(desk.document.edits.marks(0).is_empty());
+            let snapshot = desk.snapshot();
+            let time = snapshot.time.clone();
+            let saved = snapshot.file_to_save().unwrap();
+            assert!(!saved.data().starts_with(data), "{name}");
+            assert_eq!(marked(&saved), [0, 0], "{name}");
+            let edits = &mut desk.document.edits;
+            edits.saved(time, edits.stamp);
+            assert!(edits.undo() && edits.undo());
+            let edit = desk.after_edit();
+            desk.settle(edit);
+            let saved = desk.snapshot().file_to_save().unwrap();
+            assert_eq!(saved.data()[..], *data, "{name}");
         }
     }
 
@@ -810,7 +1033,7 @@ pub mod tests {
 
     impl Desk {
         /// Carries out a command and tells the number of the edit.
-        pub fn edit(&mut self, command: Box<dyn Command<Pages>>) -> u64 {
+        pub fn edit(&mut self, command: Box<dyn Command<State>>) -> u64 {
             assert!(self.document.edits.execute(command));
             self.after_edit()
         }

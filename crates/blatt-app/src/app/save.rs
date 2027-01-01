@@ -1,7 +1,8 @@
-//! Saving the document, and what the user has to be asked for that.
+//! Saving the document, and what the user has to be asked for that and before something is lost.
 
 use std::path::PathBuf;
 
+use blatt_doc::AnnotationId;
 use slint::ComponentHandle;
 
 use super::App;
@@ -32,6 +33,8 @@ enum Question {
     Changed(PathBuf),
     /// Where to save instead, because it does not work here.
     Failed,
+    /// Whether to delete markings although their comments go as well.
+    Comments(Vec<AnnotationId>),
 }
 
 /// Everything about saving the open document.
@@ -240,7 +243,13 @@ impl App {
         self.ask_about(question, &name.unwrap_or_default(), "");
     }
 
-    /// Asks a question about the file `name`; `reason` tells why something has failed.
+    /// Asks whether to delete markings that people have commented on.
+    pub(super) fn ask_about_comments(&mut self, ids: Vec<AnnotationId>, comments: &[String]) {
+        self.ask_about(Question::Comments(ids), "", &quoted(comments));
+    }
+
+    /// Asks a question about the file `name`; `reason` tells why something has failed, or what
+    /// would be lost.
     fn ask_about(&mut self, question: Question, name: &str, reason: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
         let words = question.words(name, reason);
@@ -266,6 +275,8 @@ impl App {
             ui.set_asks_question(false);
         }
         match (question, answer) {
+            (Question::Comments(ids), Answer::First) => self.delete_marks_now(ids),
+            (Question::Comments(_), _) => {}
             (_, Answer::Cancel) => self.saving.next = None,
             (Question::Unsaved, Answer::First) => self.save(),
             (Question::Unsaved, Answer::Second) => self.give_up(),
@@ -323,6 +334,26 @@ struct Words {
     second: &'static str,
 }
 
+/// Repeats comments for the user, at least the beginning of some of them.
+fn quoted(comments: &[String]) -> String {
+    const MOST: usize = 3;
+    const LONGEST: usize = 120;
+    let quote = |comment: &String| {
+        let line = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+        match line.char_indices().nth(LONGEST) {
+            Some((end, _)) => format!("“{} …”", line[..end].trim_end()),
+            None => format!("“{line}”"),
+        }
+    };
+    let mut text = comments.iter().take(MOST).map(quote).collect::<Vec<_>>();
+    match comments.len().saturating_sub(MOST) {
+        0 => {}
+        1 => text.push("and one more comment.".into()),
+        more => text.push(format!("and {more} more comments.")),
+    }
+    text.join("\n")
+}
+
 impl Question {
     fn words(&self, name: &str, reason: &str) -> Words {
         let (title, text, first, second) = match self {
@@ -360,6 +391,15 @@ impl Question {
                 "Save as…",
                 "",
             ),
+            Self::Comments(ids) => (
+                match ids.len() {
+                    1 => "Delete this marking with its comment?".into(),
+                    count => format!("Delete {count} markings with their comments?"),
+                },
+                format!("{reason}\nCtrl+Z brings it back as long as the file is open."),
+                "Delete",
+                "",
+            ),
         };
         Words {
             title,
@@ -373,6 +413,22 @@ impl Question {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_are_quoted_before_they_go() {
+        let comments =
+            |texts: &[&str]| -> Vec<String> { texts.iter().map(|&text| text.into()).collect() };
+        assert_eq!(quoted(&comments(&["Why?\n  Really?"])), "“Why? Really?”");
+        let many = quoted(&comments(&["a", "b", "c", "d", "e"]));
+        assert_eq!(many, "“a”\n“b”\n“c”\nand 2 more comments.");
+        let long = quoted(&["ü".repeat(200)]);
+        assert_eq!(long.chars().filter(|c| *c == 'ü').count(), 120);
+        assert!(long.ends_with(" …”"));
+        let id = AnnotationId::New(1);
+        let words = Question::Comments(vec![id]).words("", "“Why?”");
+        assert!(words.title.contains("its comment") && words.text.starts_with("“Why?”"));
+        assert_eq!((words.first, words.second), ("Delete", ""));
+    }
 
     #[test]
     fn every_question_names_the_file() {

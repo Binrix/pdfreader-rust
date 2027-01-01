@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use blatt_pdf::{Annotation, Changes, Highlight, Original, PdfFile, Rect};
+use blatt_pdf::{Annotation, Changes, Markup, MarkupKind, Original, PdfFile, Quad};
 use blatt_render::{CancelToken, Priority, Renderer, TileGrid, TileRequest};
 use blatt_render_hayro::HayroRenderer;
 
@@ -53,13 +53,9 @@ fn measure(source: &PdfFile) -> Option<(usize, [f64; 9])> {
     let original = Original::open(source).ok()?;
     let pages = original.page_count();
     let mut marked = Changes::none(pages);
-    marked.pages[0].annotations = vec![Annotation::Highlight(Highlight {
-        areas: vec![Rect {
-            x0: 100.0,
-            y0: 100.0,
-            x1: 300.0,
-            y1: 112.0,
-        }],
+    marked.pages[0].annotations = vec![Annotation::Markup(Markup {
+        kind: MarkupKind::Highlight,
+        areas: [Quad::upright(100.0, 100.0, 300.0, 112.0)].into(),
         color: [255, 230, 51],
     })];
     let file = source.with_data(original.append(&marked).ok()?);

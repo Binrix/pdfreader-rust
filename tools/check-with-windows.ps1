@@ -8,6 +8,10 @@
 #   cargo run --release -p blatt-pdf --example corpus -- check --out C:\temp\changed corpus
 #   tools\check-with-windows.ps1 -Changed C:\temp\changed [-Corpus corpus]
 #
+# With -Marks, for text that has been marked, recolored and deleted:
+#   cargo run --release -p blatt-pdf --example corpus -- marks --out C:\temp\marked corpus
+#   tools\check-with-windows.ps1 -Changed C:\temp\marked [-Corpus corpus] -Marks
+#
 # Files that need a password are opened with one of $Passwords. Windows does not know the latest
 # encryption, revision 6.
 
@@ -18,6 +22,7 @@ param(
     # ASCII, because Windows PowerShell reads others by the settings of the system.
     [string[]]$Passwords = @('view', "Schl$([char]0xFC)ssel"),
     [int]$Processes = 8,
+    [switch]$Marks,
     # Only for the processes that this script starts itself.
     [int]$Part = -1
 )
@@ -27,11 +32,17 @@ $Changed = (Resolve-Path $Changed).Path
 $Corpus  = (Resolve-Path $Corpus).Path
 
 $checks = 'Highlight', 'Turn', 'Order', 'Rewrite', 'RewriteHighlight', 'RewriteOrder'
+$tools  = 'highlight', 'underline', 'strikeout', 'squiggly'
+$steps  = 'new', 'recolored', 'deleted'
+if ($Marks) { $checks = foreach ($tool in $tools) { foreach ($step in $steps) { "$tool-$step" } } }
 
 # Every file is opened seven times, so the work is shared among several processes.
 if ($Part -lt 0) {
     $jobs = 0..($Processes - 1) | ForEach-Object {
-        Start-Job -FilePath $PSCommandPath -ArgumentList $Changed, $Corpus, $Passwords, $Processes, $_
+        Start-Job -ArgumentList $PSCommandPath, $Changed, $Corpus, $Passwords, $Processes, $Marks, $_ -ScriptBlock {
+            & $args[0] -Changed $args[1] -Corpus $args[2] -Passwords $args[3] -Processes $args[4] `
+                -Marks:$args[5] -Part $args[6]
+        }
     }
     $rows = $jobs | Receive-Job -Wait -AutoRemoveJob | Sort-Object File
     '| File | Pages | ' + ($checks -join ' | ') + ' |'
@@ -89,6 +100,77 @@ public static class Pictures {
         }
         return new[] { outside, inside, visible };
     }
+
+    static readonly int[] Around = { 0, 1, 3, 2 };
+
+    /// Returns whether a point is in one of the shapes, which have eight numbers each: x and y of
+    /// the corners, top left, top right, bottom left and bottom right.
+    static bool IsIn(double[] shapes, double x, double y) {
+        for (int s = 0; s < shapes.Length; s += 8) if (IsIn(shapes, s, x, y)) return true;
+        return false;
+    }
+
+    static bool IsIn(double[] shapes, int s, double x, double y) {
+        bool left = false, right = false;
+        for (int i = 0; i < 4; i++) {
+            int a = s + 2 * Around[i], b = s + 2 * Around[(i + 1) % 4];
+            double side = (shapes[b] - shapes[a]) * (y - shapes[a + 1])
+                - (shapes[b + 1] - shapes[a + 1]) * (x - shapes[a]);
+            left |= side < 0;
+            right |= side > 0;
+        }
+        return left != right;
+    }
+
+    /// Returns which pixels have their center in one of the shapes.
+    static bool[] Inside(double[] shapes, int width, int height) {
+        var inside = new bool[width * height];
+        for (int s = 0; s < shapes.Length; s += 8) {
+            double x0 = width, y0 = height, x1 = 0, y1 = 0;
+            for (int i = s; i < s + 8; i += 2) {
+                x0 = System.Math.Min(x0, shapes[i]); x1 = System.Math.Max(x1, shapes[i]);
+                y0 = System.Math.Min(y0, shapes[i + 1]); y1 = System.Math.Max(y1, shapes[i + 1]);
+            }
+            int right = System.Math.Min(width, (int)x1 + 1), bottom = System.Math.Min(height, (int)y1 + 1);
+            for (int y = System.Math.Max(0, (int)y0); y < bottom; y++)
+                for (int x = System.Math.Max(0, (int)x0); x < right; x++)
+                    if (!inside[y * width + x]) inside[y * width + x] = IsIn(shapes, s, x + 0.5, y + 0.5);
+        }
+        return inside;
+    }
+
+    /// Does the same as `Highlight` for shapes of any kind in pixels. The color is blue, green and
+    /// red, and covers what is below it unless that `shines` through.
+    public static int[] Marks(
+        byte[] before, byte[] after, int width, int height, double[] shapes, int[] color, bool shines
+    ) {
+        const double Edge = 2;
+        int outside = 0, inside = 0, visible = 0;
+        bool[] all = Inside(shapes, width, height);
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int i = (y * width + x) * 4;
+            bool marked = all[y * width + x], wrong = false, differs = false;
+            for (int c = 0; c < 3; c++) {
+                double want = before[i + c];
+                if (marked) want = shines ? want * color[c] / 255.0 : color[c];
+                wrong |= System.Math.Abs(want - after[i + c]) > 5;
+                differs |= marked && System.Math.Abs(want - before[i + c]) > 5;
+            }
+            if (differs) visible++;
+            if (!wrong) continue;
+            // No need to look at all of them once it is clear that the picture is another one.
+            if (outside + inside > 1000) return new[] { outside, inside, visible };
+            bool isEdge = false;
+            for (double d = Edge / 8; d <= Edge && !isEdge; d += Edge / 8) for (int n = 0; n < 8; n++) {
+                double dx = d * System.Math.Cos(n * System.Math.PI / 4);
+                double dy = d * System.Math.Sin(n * System.Math.PI / 4);
+                isEdge |= IsIn(shapes, x + 0.5 + dx, y + 0.5 + dy) != marked;
+            }
+            if (isEdge) continue;
+            if (marked) inside++; else outside++;
+        }
+        return new[] { outside, inside, visible };
+    }
 }
 '@
 
@@ -126,12 +208,12 @@ function Open-Pdf([string]$path) {
     throw $reason
 }
 
-# Draws a page 400 pixels wide and returns its size and the bytes of all pixels.
+# Draws a page and returns its size and the bytes of all pixels. Lines need more of them.
 function Get-Picture($pdf, [int]$number) {
     $page    = $pdf.GetPage($number)
     $stream  = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
     $options = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-    $options.DestinationWidth = 400
+    $options.DestinationWidth = if ($Marks) { 1200 } else { 400 }
     Wait-Task ($waitForEnd.Invoke($null, @($page.RenderToStreamAsync($stream, $options))))
     $bitmap = New-Object Drawing.Bitmap ([IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream))
     $all    = New-Object Drawing.Rectangle 0, 0, $bitmap.Width, $bitmap.Height
@@ -168,6 +250,12 @@ function Compare-Pictures($before, $after, [bool]$isStable) {
 function Compare-Highlight($before, $after, [bool]$isStable) {
     if ($before.Bytes.Length -ne $after.Bytes.Length) { return 'WRONG SIZE' }
     $r = [Pictures]::Highlight($before.Bytes, $after.Bytes, $before.Width, $before.Height)
+    Get-Verdict $r $isStable
+}
+
+# Tells what is wrong, from how many pixels differ outside and inside of a marking, and how many can
+# be seen of it.
+function Get-Verdict([int[]]$r, [bool]$isStable) {
     if ($r[0] + $r[1] -gt 0) {
         if (-not $isStable) { return "$unstable ($($r[0] + $r[1]) pixels)" }
         return "DIFFERS ($($r[0]) outside, $($r[1]) inside)"
@@ -175,9 +263,50 @@ function Compare-Highlight($before, $after, [bool]$isStable) {
     if ($r[2] -eq 0) { 'ok, invisible' } else { 'ok' }
 }
 
+# Checks the files that the example has written with markings for one document.
+function Test-Marks([string]$name, [string]$path) {
+    $list = Get-Content -LiteralPath (Join-Path $Changed "$name.txt")
+    $page = [int]$list[0]
+    $row = [ordered]@{ File = $name; Pages = '' }
+    try { $old = Open-Pdf $path } catch {
+        foreach ($check in $checks) { $row[$check] = Test-File $check $name 0 {} }
+        return [pscustomobject]$row
+    }
+    $row.Pages = $old.PageCount
+    $before    = Get-Picture $old $page
+    $isStable  = [Pictures]::Same($before.Bytes, (Get-Picture $old $page).Bytes)
+    # As blue, green and red.
+    $colors = @{ new = 51, 230, 255; recolored = 140, 235, 140 }
+    foreach ($tool in $tools) {
+        $shapes = foreach ($line in $list -like "$tool *") {
+            $numbers = @($line.Substring($tool.Length + 1).Split(' ') | ForEach-Object {
+                [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+            for ($n = 0; $n -lt 8; $n += 2) { $numbers[$n] * $before.Width; $numbers[$n + 1] * $before.Height }
+        }
+        foreach ($step in $steps) {
+            $row["$tool-$step"] = Test-File "$tool-$step" $name $old.PageCount {
+                param($pdf)
+                $after = Get-Picture $pdf $page
+                if ($before.Bytes.Length -ne $after.Bytes.Length) { return 'WRONG SIZE' }
+                if ($step -eq 'deleted') { return Compare-Pictures $before $after $isStable }
+                $r = [Pictures]::Marks($before.Bytes, $after.Bytes, $before.Width, $before.Height,
+                    [double[]]$shapes, [int[]]$colors[$step], $tool -eq 'highlight')
+                Get-Verdict $r $isStable
+            }
+        }
+    }
+    [pscustomobject]$row
+}
+
 $files = @(Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Object Name)
 for ($i = $Part; $i -lt $files.Count; $i += $Processes) {
     $name = $files[$i].Name
+    if ($Marks) {
+        if (Test-Path -LiteralPath (Join-Path $Changed "$name.txt")) {
+            Test-Marks $name $files[$i].FullName
+        }
+        continue
+    }
     # Only files that Blatt can change.
     if (-not (Test-Path -LiteralPath (Join-Path $Changed "rewrite-$name"))) { continue }
     $row = [ordered]@{ File = $name; Pages = '' }

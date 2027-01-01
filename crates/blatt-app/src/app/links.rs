@@ -51,6 +51,11 @@ struct Jumped {
 }
 
 impl Links {
+    /// Forgets the last click, because it was none.
+    pub(super) fn forget_click(&mut self) {
+        self.click = None;
+    }
+
     /// Forgets what depends on where the pages are, because they have been arranged anew.
     pub(super) fn forget_positions(&mut self) {
         self.click = None;
@@ -102,8 +107,12 @@ impl App {
 
     /// Returns what the mouse points at, which decides how it looks.
     pub fn pointed_at(&self, at: (f32, f32)) -> PointedAt {
-        if self.link_at(at).is_some() {
+        // With a tool in hand, text is what counts.
+        let has_tool = self.marking.tool().is_some();
+        if !has_tool && self.link_at(at).is_some() {
             PointedAt::Link
+        } else if !has_tool && self.is_mark_at(at) {
+            PointedAt::Mark
         } else if self.has_text_at(at) {
             PointedAt::Text
         } else {
@@ -135,6 +144,7 @@ impl App {
         let Some(mouse) = self.links.mouse else {
             return;
         };
+        self.hover_mark(mouse);
         let hovered = self.link_at(mouse);
         // Without a link here, the address can still be there from before the mouse has left.
         if hovered == self.links.hovered && (hovered.is_some() || self.links.address.is_none()) {
@@ -179,6 +189,8 @@ impl App {
     }
 
     /// Follows the link that has been clicked, as soon as text and links of its page are there.
+    /// While editing, a click anywhere else selects the marking there, and with a tool in hand
+    /// links are like any other text.
     pub(super) fn follow_click(&mut self) {
         let (Some(click), Some(document)) = (self.links.click, &self.document) else {
             return;
@@ -193,8 +205,14 @@ impl App {
         }
         self.links.click = None;
         self.selector.follow(&document.page_texts);
+        if self.selector.span().is_some() {
+            return;
+        }
         let link = self.link_on_page(click.pressed);
-        if self.selector.span().is_some() || link != self.link_on_page(click.released) {
+        if self.is_editing() && (link.is_none() || self.marking.tool().is_some()) {
+            return self.click_mark(click.pressed, click.released);
+        }
+        if link != self.link_on_page(click.released) {
             return;
         }
         if let Some((page, link)) = link

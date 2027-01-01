@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, Page, Rect};
+use blatt_pdf::{Annotation, Changes, EditError, Markup, MarkupKind, Original, Page, Quad};
 use blatt_render::{PdfFile, Renderer, Tile, TileRequest};
 use blatt_render_hayro::HayroRenderer;
 use blatt_testkit::backend::{BLACK_CORNER, a4_with_black_corner, pixel, render, whole_page};
@@ -78,14 +78,10 @@ fn turned(quarter_turns: u8) -> Changes {
 }
 
 fn highlighted(areas: &[[f32; 4]]) -> Changes {
-    let area = |[x0, y0, x1, y1]: &[f32; 4]| Rect {
-        x0: *x0,
-        y0: *y0,
-        x1: *x1,
-        y1: *y1,
-    };
+    let area = |[x0, y0, x1, y1]: &[f32; 4]| Quad::upright(*x0, *y0, *x1, *y1);
     let mut changes = Changes::none(1);
-    changes.pages[0].annotations = vec![Annotation::Highlight(Highlight {
+    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
+        kind: MarkupKind::Highlight,
         areas: areas.iter().map(area).collect(),
         color: YELLOW,
     })];
@@ -391,8 +387,7 @@ fn a_removed_page_leaves_the_file_when_it_is_rewritten() {
     let pdf = parse(&written);
     let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
     assert!(!catalog.contains_key("OpenAction"));
-    let links = pdf.pages()[1].raw().get::<Array<'_>>("Annots").unwrap();
-    assert_eq!(links.raw_iter().count(), 0);
+    assert!(!pdf.pages()[1].raw().contains_key("Annots"));
 }
 
 #[test]

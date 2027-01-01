@@ -186,11 +186,11 @@ pub mod tests {
         }
     }
 
-    pub fn delete(pages: &[usize]) -> Box<dyn Command<Pages>> {
+    pub fn delete<S: AsMut<Pages>>(pages: &[usize]) -> Box<dyn Command<S>> {
         Box::new(DeletePages::new(pages.iter().copied()))
     }
 
-    pub fn move_to(pages: &[usize], before: usize) -> Box<dyn Command<Pages>> {
+    pub fn move_to<S: AsMut<Pages>>(pages: &[usize], before: usize) -> Box<dyn Command<S>> {
         Box::new(MovePages::new(pages.iter().copied(), before))
     }
 

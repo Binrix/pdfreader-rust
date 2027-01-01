@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use blatt_pdf::{Annotation, Changes, Highlight, Original, PdfFile, Rect};
+use blatt_pdf::{Annotation, Changes, Markup, MarkupKind, Original, PdfFile, Quad};
 use blatt_testkit::damage::Damage;
 
 use crate::{Result, in_parallel, name, read};
@@ -67,13 +67,9 @@ fn write_all(file: &PdfFile) -> Vec<String> {
     }
     changes.pages.reverse();
     changes.pages[0].quarter_turns = 1;
-    changes.pages[0].annotations = vec![Annotation::Highlight(Highlight {
-        areas: vec![Rect {
-            x0: 100.0,
-            y0: 100.0,
-            x1: 300.0,
-            y1: 112.0,
-        }],
+    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
+        kind: MarkupKind::Highlight,
+        areas: [Quad::upright(100.0, 100.0, 300.0, 112.0)].into(),
         color: [255, 230, 51],
     })];
     let appended = original.append(&changes);

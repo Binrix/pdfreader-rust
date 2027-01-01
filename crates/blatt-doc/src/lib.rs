@@ -4,10 +4,16 @@
 //! same undo/redo and change tracking. [`History`] holds the state and knows the net
 //! changes since the last save; [`ChangeLog`] is the opt-in history that travels with the file.
 
+mod annotations;
 mod changelog;
 mod history;
 mod pages;
+mod state;
 
+pub use annotations::{
+    AddAnnotations, AnnotationId, Annotations, DeleteAnnotations, NewAnnotation, RecolorAnnotations,
+};
 pub use changelog::{ChangeLog, Entry, Recording};
 pub use history::{Change, Command, History, Moment};
 pub use pages::{DeletePages, MovePages, PageRef, Pages, RotatePages, Rotation};
+pub use state::State;

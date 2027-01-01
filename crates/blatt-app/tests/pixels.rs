@@ -118,6 +118,7 @@ fn check(folder: &Path, pdf: &Path, percent: u32, page: u32, arrangement: &str) 
         ("SELECTION", 2),
         ("MIXED", 1),
         ("TARGETS", 1),
+        ("MARKINGS", 1),
         ("LISTS", 1),
     ] {
         let line = report.lines().find(|l| l.starts_with(name));

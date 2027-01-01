@@ -11,6 +11,7 @@
 //! blatt --bench-matches file.pdf   scroll through the list of matches, also while searching
 //! blatt --bench-links file.pdf   move the mouse over the links near the end of the document
 //! blatt --bench-edit file.pdf   turn pages, undo it, and save copies to the folder for temporary files
+//! blatt --bench-mark file.pdf   mark text, recolor and delete it, mark everything, and save copies
 //! blatt --bench-pages file.pdf   scroll and zoom pairs of pages, turn pages, change the arrangement
 //! ```
 //!
@@ -30,11 +31,13 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use blatt_pdf::MarkupKind;
 use blatt_view::{Arrangement, Rect};
 use slint::{Timer, TimerMode};
 
 use crate::app::{App, with_app};
 use crate::keys::Command;
+use crate::marks::Ink;
 use crate::pixels::Frame;
 use crate::zoom::ZoomMode;
 use crate::{PointedAt, SidebarTab};
@@ -96,6 +99,8 @@ enum Act {
     SelectPages,
     /// Saves the document to another file and reports how long that took.
     Save,
+    /// Marks what is selected and reports how long it took until the changed file was there.
+    Mark,
     /// Waits until everything in view is sharp.
     Sharp,
     /// Reports how long the zooms since the last report took, and the memory.
@@ -737,6 +742,63 @@ fn edit_script() -> VecDeque<Act> {
     script
 }
 
+/// Marks passages, recolors and deletes them, then marks the whole document, and saves in between.
+fn mark_script() -> VecDeque<Act> {
+    let pause = [Act::Sharp, Act::Wait(0.15)];
+    let press = |command| [&[Act::Press(command)], &pause[..]].concat();
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::GoTo(0.5),
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(0.7),
+        Act::Press(Command::ToggleEditing),
+        Act::Sharp,
+        Act::Wait(0.7),
+        Act::ChangeReport,
+    ]);
+    for (name, kind) in [
+        ("highlight", MarkupKind::Highlight),
+        ("underline", MarkupKind::Underline),
+    ] {
+        script.push_back(Act::Phase(name));
+        for nth in 0..9 {
+            let y = 0.1 + 0.08 * nth as f32;
+            script.extend([
+                Act::Drag {
+                    from: (0.3, y),
+                    to: (0.7, y + 0.1),
+                    seconds: 0.1,
+                },
+                Act::Wait(0.1),
+            ]);
+            script.extend(press(Command::Mark(kind)));
+        }
+        script.extend([Act::ChangeReport, Act::Phase("another color")]);
+        for ink in [Ink::Green, Ink::Blue, Ink::Red, Ink::Yellow, Ink::Green] {
+            script.extend(press(Command::PickInk(ink)));
+        }
+        script.extend([Act::ChangeReport, Act::Phase("delete and undo")]);
+        script.extend([press(Command::Delete), press(Command::Undo)].concat());
+        script.extend([press(Command::Undo), press(Command::Undo)].concat());
+        script.push_back(Act::ChangeReport);
+    }
+    script.push_back(Act::Phase("save"));
+    script.extend([[Act::Save, Act::Wait(0.1)]; 7].concat());
+    script.extend([Act::SelectAll, Act::Phase("mark everything"), Act::Mark]);
+    script.extend(press(Command::PickInk(Ink::Blue)));
+    script.extend([
+        Act::Wait(2.0),
+        Act::ChangeReport,
+        Act::Save,
+        Act::Phase("scroll through marked pages"),
+        Act::Scroll {
+            speed: SPEED,
+            seconds: 3.0,
+        },
+    ]);
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -926,6 +988,49 @@ fn check_script() -> VecDeque<Act> {
         ]);
         script.extend([Act::Hold(Command::Undo, 0.5), Act::Wait(0.1)]);
     }
+    // Everything is marked, which is selected until then, and passages with the tool in hand.
+    let mark = |kind| Act::Press(Command::Mark(kind));
+    script.extend([
+        mark(MarkupKind::Highlight),
+        Act::Wait(0.5),
+        Act::Press(Command::PickInk(Ink::Green)),
+        wheel(125.0, 0.04, 0.4),
+        Act::Press(Command::Undo),
+        Act::Press(Command::Undo),
+        mark(MarkupKind::Highlight),
+    ]);
+    for (zoom, kind) in [
+        (100, MarkupKind::Underline),
+        (33, MarkupKind::StrikeOut),
+        (150, MarkupKind::Highlight),
+        (67, MarkupKind::Highlight),
+    ] {
+        script.extend([
+            Act::Zoom("with markings", zoom),
+            Act::Wait(0.1),
+            drag((0.2, 0.2), (0.7, 0.5), 0.2),
+            drag((0.8, 0.9), (0.4, 0.6), 0.2),
+            Act::Press(Command::PickInk(Ink::Blue)),
+            drag((0.3, 0.3), (0.6, 0.8), 0.2),
+            wheel(125.0, 0.04, 0.3),
+            Act::Click((0.4, 0.4), 2),
+            Act::Wait(0.1),
+            Act::Click((0.45, 0.6), 3),
+            Act::Press(Command::RotateRight),
+            wheel(-125.0, 0.04, 0.3),
+            Act::Press(Command::PreviousMark),
+            Act::Wait(0.1),
+            Act::Press(Command::PickInk(Ink::Red)),
+            Act::Wait(0.05),
+            Act::Press(Command::Delete),
+            Act::FindStep(1),
+            Act::Press(Command::NextMark),
+            wheel(125.0, 0.04, 0.2),
+            Act::Hold(Command::Undo, 0.2),
+            mark(kind),
+        ]);
+    }
+    script.extend([Act::Hold(Command::Undo, 0.7), Act::SelectAll]);
     script.push_back(Act::SelectPages);
     for command in [Command::RotateRight, Command::RotateLeft, Command::Undo] {
         script.extend([Act::Press(command), wheel(250.0, 0.04, 0.4)]);
@@ -985,6 +1090,7 @@ impl Bench {
                 Some("--bench-matches") => script = Some(matches_script()),
                 Some("--bench-links") => script = Some(links_script()),
                 Some("--bench-edit") => script = Some(edit_script()),
+                Some("--bench-mark") => script = Some(mark_script()),
                 Some("--bench-pages") => script = Some(pages_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
@@ -1353,6 +1459,23 @@ impl Bench {
                 Act::Click(at, count) => Some(Order::Click(at, count)),
                 Act::SelectAll => Some(Order::SelectAll),
                 Act::SelectPages => Some(Order::SelectPages),
+                Act::Mark if self.notches == 0 => {
+                    self.notches = 1;
+                    self.changed("everything".into());
+                    return Order::Run(Command::Mark(MarkupKind::Highlight));
+                }
+                Act::Mark if self.zooms.last().is_some_and(|z| z.revised.is_none()) => {
+                    return Order::Nothing;
+                }
+                Act::Mark => {
+                    self.notches = 0;
+                    println!(
+                        "MARK {:.0} ms | private {} MB",
+                        elapsed * 1000.0,
+                        memory().1
+                    );
+                    None
+                }
                 Act::Save if self.notches == 0 => {
                     self.notches = 1;
                     self.saved = None;

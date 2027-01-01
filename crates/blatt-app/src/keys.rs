@@ -2,7 +2,10 @@
 
 use slint::platform::Key;
 
+use blatt_pdf::MarkupKind;
+
 use crate::Action;
+use crate::marks::Ink;
 
 /// Returns the character that `text` consists of, or `None` if it is longer or empty.
 fn single_char(text: &str) -> Option<char> {
@@ -73,8 +76,23 @@ pub enum Command {
     /// Turn the selected pages clockwise; only while the tools are there.
     RotateRight,
     RotateLeft,
-    /// The same for deleting them, and for moving them by one place or all the way.
+    /// Mark the selected text, or take a tool in hand to mark with; only while the tools are there.
+    /// This goes for all of the next ones.
+    Mark(MarkupKind),
+    /// Choose the color of the selected markings and of the tool.
+    PickInk(Ink),
+    /// Select the next marking in the document, and go there.
+    NextMark,
+    PreviousMark,
+    /// Select the marking that the context menu is about.
+    SelectMark,
+    /// Delete that one, or the selected ones.
+    DeleteMark,
+    /// Delete what is selected: markings or else pages.
+    Delete,
+    /// Delete the selected pages, or the current one if none is selected.
     DeletePages,
+    /// Move them by one place or all the way.
     MovePagesUp,
     MovePagesDown,
     MovePagesFirst,
@@ -175,12 +193,18 @@ impl Command {
             'e' | 'E' if !shift => Self::ToggleEditing,
             'r' | 'R' if shift => Self::RotateLeft,
             'r' | 'R' => Self::RotateRight,
+            'h' | 'H' if !shift => Self::Mark(MarkupKind::Highlight),
+            'u' | 'U' if !shift => Self::Mark(MarkupKind::Underline),
+            's' | 'S' if !shift => Self::Mark(MarkupKind::StrikeOut),
+            'm' | 'M' if shift => Self::PreviousMark,
+            'm' | 'M' => Self::NextMark,
+            '1'..='4' => Self::PickInk(Ink::ALL[key as usize - '1' as usize]),
             ' ' if shift => Self::ScreenUp,
             ' ' => Self::ScreenDown,
             _ if is(Key::Escape) => Self::Leave,
-            _ if is(Key::Delete) && !shift => Self::DeletePages,
+            _ if is(Key::Delete) && !shift => Self::Delete,
             // The only key of that name on most keyboards for the Mac.
-            _ if is(Key::Backspace) && cfg!(target_os = "macos") => Self::DeletePages,
+            _ if is(Key::Backspace) && cfg!(target_os = "macos") => Self::Delete,
             _ if is(Key::F3) && shift => Self::FindPrevious,
             _ if is(Key::F3) => Self::FindNext,
             _ if is(Key::F4) => Self::ToggleSidebar,
@@ -208,6 +232,11 @@ impl From<Action> for Command {
             Action::Redo => Self::Redo,
             Action::RotateRight => Self::RotateRight,
             Action::RotateLeft => Self::RotateLeft,
+            Action::Highlight => Self::Mark(MarkupKind::Highlight),
+            Action::Underline => Self::Mark(MarkupKind::Underline),
+            Action::StrikeOut => Self::Mark(MarkupKind::StrikeOut),
+            Action::SelectMark => Self::SelectMark,
+            Action::DeleteMark => Self::DeleteMark,
             Action::DeletePages => Self::DeletePages,
             Action::MovePagesUp => Self::MovePagesUp,
             Action::MovePagesDown => Self::MovePagesDown,
@@ -268,7 +297,7 @@ mod tests {
     fn the_arrangement_has_the_keys_next_to_those_of_the_zoom() {
         assert_eq!(ctrl('3'), Some(Command::TogglePairs));
         assert_eq!(ctrl('4'), Some(Command::TogglePaged));
-        assert_eq!((plain('3'), ctrl('5')), (None, None));
+        assert_eq!(ctrl('5'), None);
     }
 
     #[test]
@@ -355,7 +384,7 @@ mod tests {
             };
             Command::from_key(&char::from(key).to_string(), modifiers)
         };
-        assert_eq!(plain(Key::Delete), Some(Command::DeletePages));
+        assert_eq!(plain(Key::Delete), Some(Command::Delete));
         assert_eq!(key(Key::Delete, false, true), None);
         let is_mac = cfg!(target_os = "macos");
         assert_eq!(plain(Key::Backspace).is_some(), is_mac);
@@ -367,6 +396,30 @@ mod tests {
         assert_eq!(key(Key::Home, true, false), Some(Command::MovePagesFirst));
         assert_eq!(key(Key::End, true, false), Some(Command::MovePagesLast));
         assert_eq!(key(Key::End, true, true), None);
+    }
+
+    #[test]
+    fn marking_has_letters_and_digits() {
+        let mark = |kind| Some(Command::Mark(kind));
+        // With Caps Lock on as well.
+        assert_eq!(
+            (plain('h'), plain('H')),
+            (mark(MarkupKind::Highlight), plain('h'))
+        );
+        assert_eq!(plain('u'), mark(MarkupKind::Underline));
+        assert_eq!(plain('s'), mark(MarkupKind::StrikeOut));
+        assert_eq!(ctrl('s'), Some(Command::Save));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let shifted = |key| Command::from_key(key, shift);
+        assert_eq!(plain('m'), Some(Command::NextMark));
+        assert_eq!(shifted("M"), Some(Command::PreviousMark));
+        assert_eq!(shifted("H"), None);
+        assert_eq!(plain('1'), Some(Command::PickInk(Ink::Yellow)));
+        assert_eq!(plain('4'), Some(Command::PickInk(Ink::Red)));
+        assert_eq!((plain('0'), plain('5')), (None, None));
     }
 
     #[test]

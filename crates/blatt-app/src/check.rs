@@ -53,6 +53,8 @@ pub struct Expected {
     pub highlights: [[bool; 2]; 2],
     /// Whether the target of a link is shown.
     pub shows_target: bool,
+    /// Whether a marking in view is selected.
+    pub shows_markings: bool,
     /// Whether the list of matches is beside the document.
     pub lists_matches: bool,
 }
@@ -68,6 +70,7 @@ impl Expected {
             pages: Vec::new(),
             highlights: Default::default(),
             shows_target: false,
+            shows_markings: false,
             lists_matches: false,
         }
     }
@@ -282,6 +285,8 @@ pub struct PixelCheck {
     mixed: usize,
     /// Frames with the target of a link.
     targets: usize,
+    /// Frames with a selected marking.
+    markings: usize,
     /// Frames with the list of matches.
     lists: usize,
     /// Frames with light pixels at the edges of dark pages, and the most in one of them.
@@ -300,6 +305,7 @@ impl PixelCheck {
             highlighted: Default::default(),
             mixed: 0,
             targets: 0,
+            markings: 0,
             lists: 0,
             light_edges: (0, 0),
             wrong: Vec::new(),
@@ -323,6 +329,7 @@ impl PixelCheck {
                 .all(|forms| forms.contains(&true)),
         );
         self.targets += usize::from(expected.shows_target);
+        self.markings += usize::from(expected.shows_markings);
         self.lists += usize::from(expected.lists_matches);
         if !self.read_screen(api, expected.width, expected.height) {
             return;
@@ -408,6 +415,7 @@ impl PixelCheck {
         }
         println!("MIXED {} frames", self.mixed);
         println!("TARGETS {} frames", self.targets);
+        println!("MARKINGS {} frames", self.markings);
         println!("LISTS {} frames", self.lists);
         let (frames, most) = self.light_edges;
         println!("EDGES light in {frames} frames | at most {most} pixels");

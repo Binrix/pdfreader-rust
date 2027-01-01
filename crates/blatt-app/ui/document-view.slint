@@ -1,5 +1,6 @@
 import { Theme, Modal } from "theme.slint";
 import { ScrollBar } from "controls.slint";
+import { Action } from "toolbar.slint";
 
 // Device pixels relative to a movable origin near the view. Document
 // coordinates would outgrow 32-bit floats in long documents.
@@ -19,7 +20,7 @@ component Hit inherits Rectangle {
 }
 
 // What the mouse is on.
-export enum PointedAt { nothing, text, link }
+export enum PointedAt { nothing, text, link, mark }
 
 // Highlights of one color.
 export struct MarkSet {
@@ -91,7 +92,13 @@ export component DocumentView inherits Rectangle {
     in property <int> current-hit-first;
     in property <int> current-hit-end;
     in property <MarkSet> selected;
+    in property <color> selection-tint: Theme.selection;
     in property <bool> has-selection;
+    // Around each of the selected markings.
+    in property <[Area]> mark-frames;
+    // Whether text can be marked now, and whether the mouse is on a marking, or was when the menu opened.
+    in property <bool> may-mark;
+    in property <bool> has-mark;
     // Whether the mouse is on a link whose address can be copied, or was when the menu opened.
     in property <bool> has-link-address;
     // Changes whenever the text of a page has arrived.
@@ -116,6 +123,7 @@ export component DocumentView inherits Rectangle {
     // What is at a position; the other arguments tell when to ask again.
     pure callback pointed-at(x: length, y: length, origin-x: float, origin-y: float, version: int) -> PointedAt;
     callback copy;
+    callback run(action: Action);
     callback copy-link-address;
     callback select-all;
 
@@ -190,7 +198,16 @@ export component DocumentView inherits Rectangle {
         }
         Highlights {
             set: root.selected;
-            tint: Theme.selection;
+            tint: root.selection-tint;
+        }
+        for frame in root.mark-frames: Rectangle {
+            x: frame.x * 1phx;
+            y: frame.y * 1phx;
+            width: frame.width * 1phx;
+            height: frame.height * 1phx;
+            border-radius: 3px;
+            border-width: 2px;
+            border-color: Theme.accent;
         }
     }
     ContextMenuArea {
@@ -200,6 +217,26 @@ export component DocumentView inherits Rectangle {
                 title: @tr("Copy");
                 enabled: root.has-selection;
                 activated => { root.copy(); }
+            }
+            if root.may-mark && root.has-selection: MenuItem {
+                title: @tr("Highlight");
+                activated => { root.run(Action.highlight); }
+            }
+            if root.may-mark && root.has-selection: MenuItem {
+                title: @tr("Underline");
+                activated => { root.run(Action.underline); }
+            }
+            if root.may-mark && root.has-selection: MenuItem {
+                title: @tr("Strike out");
+                activated => { root.run(Action.strike-out); }
+            }
+            if root.may-mark && root.has-mark: MenuItem {
+                title: @tr("Select marking");
+                activated => { root.run(Action.select-mark); }
+            }
+            if root.may-mark && root.has-mark: MenuItem {
+                title: @tr("Delete marking");
+                activated => { root.run(Action.delete-mark); }
             }
             if root.has-link-address: MenuItem {
                 title: @tr("Copy link address");
@@ -219,7 +256,7 @@ export component DocumentView inherits Rectangle {
         touch := TouchArea {
             enabled: !Modal.open;
             property <PointedAt> pointed-at: self.pressed && root.has-selection ? PointedAt.text : root.pointed-at(self.mouse-x, self.mouse-y, root.origin-x, root.origin-y, root.text-version);
-            mouse-cursor: self.pointed-at == PointedAt.link ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
+            mouse-cursor: self.pointed-at == PointedAt.link || self.pointed-at == PointedAt.mark ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
             changed has-hover => {
                 if !self.has-hover { root.leave-view(); }
             }

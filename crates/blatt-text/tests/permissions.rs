@@ -137,6 +137,22 @@ fn pages_can_be_arranged_with_either_of_two_permissions() {
 }
 
 #[test]
+fn annotations_have_a_permission_of_their_own() {
+    let (change, annotate, assemble) = (8, 32, 1024);
+    for (permissions, arrange, notes) in [
+        (ALL, true, true),
+        (ALL - annotate, true, false),
+        (ALL - change - assemble, false, true),
+        (ALL - change - assemble - annotate, false, false),
+    ] {
+        let file = PdfFile::new(protected(permissions));
+        let found = TextDocument::open(&file).unwrap().permissions();
+        let found = (found.arrange, found.annotate);
+        assert_eq!(found, (arrange, notes), "/P {permissions}");
+    }
+}
+
+#[test]
 fn files_without_encryption_allow_everything() {
     assert_eq!(read(unprotected().into()), (true, true));
     assert_eq!(read(with_xref_stream(unprotected()).into()), (true, true));

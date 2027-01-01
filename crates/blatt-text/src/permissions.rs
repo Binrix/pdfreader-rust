@@ -13,6 +13,8 @@ pub struct Permissions {
     pub copy: bool,
     /// Whether pages may be rotated, moved, inserted and deleted.
     pub arrange: bool,
+    /// Whether annotations may be added, changed and deleted.
+    pub annotate: bool,
 }
 
 impl Permissions {
@@ -21,6 +23,7 @@ impl Permissions {
         print: true,
         copy: true,
         arrange: true,
+        annotate: true,
     };
 
     /// Reads what a file allows to those who have opened it with the password for users.
@@ -40,6 +43,8 @@ impl Permissions {
             print: is_set(3),
             copy: is_set(5),
             arrange: is_set(4) || revision >= 3 && is_set(11),
+            // The one for changes of any kind does not include this one.
+            annotate: is_set(6),
         }
     }
 }

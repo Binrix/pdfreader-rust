@@ -64,8 +64,9 @@ impl App {
 
     /// Takes in a click on a thumbnail. While editing, Ctrl and Shift select pages.
     fn click_thumb(&mut self, page: u32, ctrl: bool, shift: bool) {
+        self.marking.goes_on();
         let current = self.current_page();
-        if self.is_editing() && (ctrl || shift) {
+        if self.is_arranging() && (ctrl || shift) {
             return self.select_pages(|selected| {
                 if shift {
                     selected.extend(page, current);
@@ -86,13 +87,13 @@ impl App {
 
     /// Notes which thumbnail the context menu is about.
     pub(super) fn point_at_thumb(&mut self, page: u32) {
-        if self.is_editing() {
+        if self.is_arranging() {
             self.select_pages(|selected| selected.point_at(page));
         }
     }
 
     pub fn select_all_pages(&mut self) {
-        if let Some(document) = self.document.as_ref().filter(|_| self.is_editing()) {
+        if let Some(document) = self.document.as_ref().filter(|_| self.is_arranging()) {
             let count = document.viewer.sizes().len() as u32;
             self.select_pages(|selected| selected.select_all(count));
         }
@@ -111,7 +112,7 @@ impl App {
     /// Goes to a page with a key that has been pressed in the thumbnails. While editing, Shift
     /// selects all pages up to it, and with Ctrl the selection stays.
     pub(super) fn step_to_thumb(&mut self, page: u32, ctrl: bool, shift: bool) {
-        if self.is_editing() {
+        if self.is_arranging() {
             let current = self.current_page();
             if shift {
                 self.selected_pages.extend(page, current);
@@ -126,7 +127,7 @@ impl App {
     /// Carries out a key that selects pages instead of going to one. Returns `false` if it is
     /// none of these.
     pub(super) fn selection_key(&mut self, key: ListKey, ctrl: bool) -> bool {
-        if !self.is_editing() || !ctrl {
+        if !self.is_arranging() || !ctrl {
             return false;
         }
         match key {
@@ -142,7 +143,7 @@ impl App {
 
     /// Deletes the selected pages, or the current one if none is selected.
     pub(super) fn delete_pages(&mut self) {
-        if !self.is_editing() {
+        if !self.may_arrange() {
             return;
         }
         let pages = self.chosen_pages();
@@ -169,7 +170,7 @@ impl App {
 
     /// Moves the selected pages, or the current one if none is selected.
     pub(super) fn move_pages(&mut self, way: Way) {
-        if !self.is_editing() {
+        if !self.may_arrange() {
             return;
         }
         let pages = self.chosen_pages();
@@ -204,12 +205,12 @@ impl App {
 
     /// Takes in where the mouse is while its button is held.
     pub(super) fn drag_thumbs(&mut self, at: (f32, f32)) {
-        let is_editing = self.is_editing();
+        let is_arranging = self.is_arranging();
         let Some(drag) = &mut self.drag else { return };
         drag.at = at;
         if !drag.is_moving {
             let distance = (at.0 - drag.press.0).hypot(at.1 - drag.press.1);
-            if !is_editing || distance <= CLICK_DISTANCE {
+            if !is_arranging || distance <= CLICK_DISTANCE {
                 return;
             }
             drag.is_moving = true;

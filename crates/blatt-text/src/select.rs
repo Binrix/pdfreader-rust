@@ -166,6 +166,29 @@ impl SelectableText {
         out
     }
 
+    /// Returns the corners of the lines of a passage, which is what a marking in the file needs:
+    /// top left, top right, bottom left and bottom right, as somebody sees them who reads the line.
+    ///
+    /// Unlike [`areas`](Self::areas), tilted lines are in one piece, and lines can overlap.
+    pub fn quads(&self, chars: Range<usize>) -> Vec<[Point; 4]> {
+        let mut out = Vec::new();
+        for line in self.first_line(chars.start)..self.page.lines.len() {
+            let whole = self.page.line_chars(&self.page.lines[line]);
+            if whole.start >= chars.end {
+                break;
+            }
+            let part = whole.start.max(chars.start)..whole.end.min(chars.end);
+            let place = &self.lines[line];
+            let words = self.page.words[self.page.lines[line].words.clone()].iter();
+            let along = words
+                .flat_map(|w| w.chars.start.max(part.start)..w.chars.end.min(part.end))
+                .map(|char| place.extent(&self.page.chars[char]))
+                .reduce(widen);
+            out.extend(along.map(|along| place.corners(along)));
+        }
+        out
+    }
+
     /// Returns the text of a passage for the clipboard.
     ///
     /// A soft hyphen at the end of a line joins the two parts of the word, and
@@ -371,6 +394,23 @@ impl Place {
             }),
         );
         [a.min(b), a.max(b)]
+    }
+
+    /// Returns the corners of a part of the line, as high as all of it.
+    fn corners(&self, along: [f32; 2]) -> [Point; 4] {
+        let (dx, dy) = self.direction;
+        // The way back from `along` and `across`.
+        let at = |along: f32, across: f32| Point {
+            x: along * dx - across * dy,
+            y: along * dy + across * dx,
+        };
+        let ([start, end], [top, bottom]) = (along, self.across);
+        [
+            at(start, top),
+            at(end, top),
+            at(start, bottom),
+            at(end, bottom),
+        ]
     }
 
     /// Returns how far `p` is outside, 0 inside.
@@ -891,5 +931,37 @@ mod tests {
         assert_eq!(e.text, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
         assert!((e.chars, e.unknown) == (5, 3) && e.is_mostly_unknown());
         assert!(!Excerpt::default().is_mostly_unknown());
+    }
+
+    #[test]
+    fn corners_are_those_that_a_reader_of_the_line_sees() {
+        let lines = ["first line", "second"];
+        // “line” and “sec”.
+        let chars = 5..12;
+        let upright = text(&lines).quads(chars.clone());
+        let areas = text(&lines).areas(chars.clone());
+        let corners = |r: &Rect| [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)];
+        let expected = areas.iter().map(|r| corners(r).map(|(x, y)| at(x, y)));
+        assert_eq!(upright, expected.collect::<Vec<_>>());
+        assert_eq!(upright.len(), 2);
+
+        // A line that runs down has its top on the right side, and so on.
+        for turn in [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (0.8, 0.6)] {
+            let rotate = |p: Point| at(p.x * turn.0 - p.y * turn.1, p.x * turn.1 + p.y * turn.0);
+            let found = turned(&lines, turn).quads(chars.clone());
+            assert_eq!(found.len(), 2);
+            for (found, upright) in found.iter().zip(&upright) {
+                for (found, upright) in found.iter().zip(upright) {
+                    let expected = rotate(*upright);
+                    let distance = (found.x - expected.x).hypot(found.y - expected.y);
+                    assert!(
+                        distance < 0.01,
+                        "{turn:?}: {found:?} instead of {expected:?}"
+                    );
+                }
+            }
+        }
+        assert!(text(&lines).quads(3..3).is_empty());
+        assert!(text(&[]).quads(0..usize::MAX).is_empty());
     }
 }

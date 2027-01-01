@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use blatt_crypt::pdf_doc_char;
+use blatt_crypt::decode_text;
 use hayro_interpret::hayro_syntax::object::dict::keys::{
     A, ANNOTS, COUNT, D, DEST, DESTS, F, FIRST, KIDS, N, NAMES, NEXT, NUMS, OUTLINES, P,
     PAGE_LABELS, QUADPOINTS, RECT, S, ST, SUBTYPE, TITLE, URI,
@@ -544,24 +544,6 @@ fn letters(n: i64) -> String {
     std::iter::repeat_n(letter, index / 26 + 1).collect()
 }
 
-/// Decodes a PDF text string: UTF-16 or UTF-8 with byte order mark, else PDFDocEncoding.
-pub(crate) fn decode_text(bytes: &[u8]) -> String {
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_be_bytes(c));
-        return char::decode_utf16(units)
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(rest).into_owned();
-    }
-    bytes.iter().map(|&b| pdf_doc_char(b)).collect()
-}
-
 /// Decodes a URI, which should be ASCII but can be anything, and cuts it at [`MAX_URI`].
 fn decode_uri(bytes: &[u8]) -> String {
     let mut uri = match std::str::from_utf8(bytes) {
@@ -575,14 +557,6 @@ fn decode_uri(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_text_strings() {
-        assert_eq!(decode_text(b"Kapitel 1"), "Kapitel 1");
-        assert_eq!(decode_text(&[0xFE, 0xFF, 0x00, 0xDC, 0x00, 0x62]), "Üb");
-        assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF, 0xC3, 0xA4]), "ä");
-        assert_eq!(decode_text(&[0x84, 0xA0, 0xE4]), "—€ä");
-    }
 
     #[test]
     fn decodes_uris_and_cuts_endless_ones() {

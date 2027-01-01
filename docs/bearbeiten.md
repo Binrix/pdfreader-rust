@@ -1,6 +1,6 @@
 # Bearbeiten 0.2: Plan
 
-Stand: 31. Dezember 2026 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)), 22 ([drehen-speichern.md](drehen-speichern.md)), 23 ([seiten-loeschen.md](seiten-loeschen.md)) und 28 ([verschluesselt-speichern.md](verschluesselt-speichern.md))
+Stand: 1. Januar 2027 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)), 22 ([drehen-speichern.md](drehen-speichern.md)), 23 ([seiten-loeschen.md](seiten-loeschen.md)), 24 ([text-markieren.md](text-markieren.md)) und 28 ([verschluesselt-speichern.md](verschluesselt-speichern.md))
 
 Mit 0.2 lassen sich in Blatt Seiten drehen, löschen, verschieben und einfügen, Text markieren, Notizen und Freihandlinien setzen, Formulare ausfüllen und alles in derselben PDF speichern.
 
@@ -33,7 +33,8 @@ Alles Weitere richtet sich nach dem [Konzept](konzept.html).
 | Rückgängig, Wiederholen | Strg+Z, Strg+Y |
 | Speichern, Speichern unter | Strg+S, Strg+Umschalt+S |
 | Seiten drehen, löschen, verschieben | in den Miniaturen, auch mehrere auf einmal |
-| Markieren, Notiz, Freihand | Werkzeuge in der Leiste, oder erst Text auswählen und dann markieren |
+| Markieren | H, U, S oder Werkzeuge in der Leiste; oder erst Text auswählen und dann markieren |
+| Notiz, Freihand | Werkzeuge in der Leiste |
 | Formular ausfüllen | ins Feld klicken, Tab geht zum nächsten |
 
 - **Ungespeichertes** zeigt ein Punkt vor dem Dateinamen. Beim Schließen und beim Öffnen einer anderen Datei fragt Blatt: speichern, verwerfen oder abbrechen.
@@ -50,7 +51,7 @@ Liste der Änderungen┘                              └─→ Strg+S ─→ Da
 
 - **Zustand:** `blatt-doc` hält die Änderungen seit dem Öffnen: Reihenfolge und Drehung der Seiten, Anmerkungen, Feldwerte. Jede Änderung ist ein `Command`, wie heute schon beim Drehen, Löschen und Verschieben von Seiten. Rückgängig gibt es dadurch für alles, auch über das Speichern hinweg.
 - **Anhang:** `blatt-pdf` berechnet daraus jedes Mal den ganzen Anhang neu. Er wächst also nicht mit jedem Klick und nicht mit jedem Strg+S.
-- **Anzeige:** hayro öffnet die neuen Bytes. Neu gezeichnet werden nur die betroffenen Seiten. Bis das neue Bild da ist, bleibt das alte stehen, damit nichts flackert; auf einer gedrehten Seite dreht es sich mit. Während man zieht oder zeichnet, malt die Oberfläche selbst.
+- **Anzeige:** hayro öffnet die neuen Bytes. Neu gezeichnet werden nur die betroffenen Seiten. Bis das neue Bild da ist, bleibt das alte stehen, damit nichts flackert; auf einer gedrehten Seite dreht es sich mit. Während man zieht oder zeichnet, malt die Oberfläche selbst. Eine neue Markierung malt sie schon in das alte Bild, damit man auch bei Scans nicht wartet.
 - **Speichern:** in eine zweite Datei daneben, dann austauschen. Bricht etwas ab, bleibt das Original heil. Vorher öffnet Blatt das Ergebnis noch einmal und vergleicht die Seitenzahl. Stimmt sie nicht, wird nicht gespeichert.
 
 Zwei Schreibwege reichen für alles:
@@ -103,7 +104,7 @@ Wie bisher bekommt jeder Schritt eine eigene Sitzung und einen eigenen Branch.
 | 21 | PDFs schreiben, erledigt | groß | – |
 | 22 | Drehen, rückgängig, speichern, erledigt | groß | 21 |
 | 23 | Seiten löschen und verschieben, erledigt | mittel | 22 |
-| 24 | Text markieren | mittel | 22 |
+| 24 | Text markieren, erledigt | mittel | 22 |
 | 25 | Notizen | mittel | 24 |
 | 26 | Freihand | mittel | 24 |
 | 27 | Formulare ausfüllen | groß | 22 |
@@ -138,7 +139,9 @@ Fertig, wenn der Text einer gelöschten Seite nach dem Speichern nirgends mehr i
 
 ### 24 Text markieren
 
-Textmarker, Unterstreichen und Durchstreichen auf der vorhandenen Textauswahl, in wenigen Farben. Anmerkungen lassen sich anklicken, umfärben und löschen, auch die aus anderen Programmen.
+**Erledigt**, siehe [text-markieren.md](text-markieren.md). Eine Markierung steht im nächsten Bild und ist in Textdokumenten nach 16 bis 29 ms neu gezeichnet. Auch von fremden Markierungen bleibt nach dem Löschen nichts in der Datei.
+
+Textmarker, Unterstreichen und Durchstreichen auf der vorhandenen Textauswahl, in wenigen Farben. Markierungen lassen sich anklicken, umfärben und löschen, auch die aus anderen Programmen. Hat eine davon kein eigenes Bild, zeigt hayro sie nicht; das löst Schritt 25 zusammen mit den Notizen.
 
 ### 25 Notizen
 
@@ -190,7 +193,7 @@ Code-Bewertung wie nach Schritt 7, alle Messungen noch einmal, „Bereinigt spei
 ## Risiken
 
 - **Speicher:** Solange es Änderungen gibt, liegt die Datei zweimal im Speicher. Gemessen bei 500 MB: 1,1 GB statt 0,6, und für rund 0,1 s nach jeder Änderung 1,6 GB. Zu überlegen ist, ob Blatt vor sehr großen Dateien warnt.
-- **Große Scans:** Das Zeichnen einer Seite mit großen Bildern dauert länger als 50 ms, bei der Zeitschrift 135 ms. Beim Drehen fällt das nicht auf, weil sich das alte Bild mitdreht. Ob es auch beim Markieren reicht, zeigt Schritt 24.
+- **Große Scans:** Das Zeichnen einer Seite mit großen Bildern dauert länger als 50 ms, bei der Zeitschrift 135 ms. Beim Drehen und Markieren fällt das nicht auf, weil sich das alte Bild mitdreht und die Markierung sofort darin steht. Ob das auch für Notizen und Freihand reicht, zeigen Schritt 25 und 26.
 - **US-Steuerformulare in Acrobat:** Sie tragen eine Freischaltung von Adobe, die durch jede Änderung ungültig wird. Acrobat könnte warnen. Vermutlich muss Blatt sie entfernen, das ist in Schritt 27 zu prüfen.
 - **Schriften in Formularen:** Geplant sind die Standardschriften mit westeuropäischen Zeichen. Für Kyrillisch oder Chinesisch müsste Blatt eine Schrift einbetten. Das kommt mit den Systemschriften (Schritt 8).
 

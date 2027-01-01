@@ -4,18 +4,20 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Arc;
 
+use hayro_syntax::Pdf;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{
-    DECODE_PARMS, FILTER, ID, INDEX, LENGTH, PREV, SIZE, TYPE, W, XREF_STM,
+    ANNOTS, DECODE_PARMS, FILTER, ID, INDEX, LENGTH, PREV, SIZE, TYPE, W, XREF_STM,
 };
 
-use crate::annotation::Objects;
+use crate::annotation::Drawing;
+use crate::existing::{Item, List};
 use crate::pages::{self, Heritage, Position};
 use crate::traces::{Entries, Traces};
 use crate::value::Value;
 use crate::write::{self, Reference, Unchanged};
 use crate::xref::{self, Form, HIGHEST_NUMBER, Newest, Place};
-use crate::{Changes, EditError, Original, id};
+use crate::{Changes, EditError, Original, Page, id};
 
 pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
     let (data, pdf) = (&original.data, &original.pdf);
@@ -68,28 +70,14 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         if !change.is_changed() && !is_moved {
             continue;
         }
-        let mut annotations = Vec::new();
-        for annotation in &change.annotations {
-            let objects = Objects::new(annotation, page)?;
-            let (annotation, appearance) = (tail.new_reference()?, tail.new_reference()?);
-            tail.add(annotation, |out| {
-                objects.write_annotation(out, id, appearance)
-            })?;
-            tail.add_stream(appearance, &objects.appearance, &objects.content)?;
-            annotations.push(annotation);
+        let mut entries = Entries::new();
+        if !change.annotations.is_empty() || !change.revised.is_empty() {
+            let annotations = annotations(&mut tail, pdf, change, id, &mut unchanged)?;
+            entries.insert(ANNOTS, annotations);
         }
         let position = position.as_ref();
         tail.add(id, |out| {
-            let entries = &Entries::new();
-            pages::write(
-                out,
-                page,
-                change,
-                &annotations,
-                position,
-                entries,
-                &mut unchanged,
-            );
+            pages::write(out, page, change, position, &entries, &mut unchanged);
         })?;
     }
     if let Some((tree, _)) = tree {
@@ -151,6 +139,50 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         return Err(EditError::TooLarge);
     }
     Ok(joined(data, &out))
+}
+
+/// Adds the annotations that are new or have another color to `tail`, and returns the list of all
+/// that the page has then, or `None` if none are left. The page has the number `id`.
+fn annotations<'a>(
+    tail: &mut Tail<'_>,
+    pdf: &'a Pdf,
+    change: &Page,
+    id: Reference,
+    unchanged: &mut Unchanged,
+) -> Result<Option<Value<'a>>, EditError> {
+    let page = &pdf.pages()[change.source];
+    let old = List::of(pdf, page);
+    let deleted = old.deleted(change);
+    let mut recolored = old.recolored(change, page)?.into_iter().peekable();
+    let mut list = Vec::new();
+    for (index, Item { value, id, dict }) in old.0.into_iter().enumerate() {
+        if deleted.contains(&index) {
+            continue;
+        }
+        let drawing = recolored.next_if(|(recolored, _)| *recolored == index);
+        let Some(((_, drawing), dict)) = drawing.zip(dict) else {
+            list.push(Value::Old(value));
+            continue;
+        };
+        let annotation = match id.and_then(Reference::to) {
+            Some(id) => id,
+            None => tail.new_reference()?,
+        };
+        let appearance = tail.new_reference()?;
+        let redrawn = drawing.redrawn(&dict, appearance);
+        tail.add(annotation, |out| redrawn.write(out, unchanged))?;
+        tail.add_stream(appearance, &drawing.appearance, &drawing.content)?;
+        list.push(Value::New(annotation));
+    }
+    for annotation in &change.annotations {
+        let drawing = Drawing::new(annotation, 1.0, page)?;
+        let (new, appearance) = (tail.new_reference()?, tail.new_reference()?);
+        let value = drawing.annotation(annotation, page, id, appearance);
+        tail.add(new, |out| value.write(out, unchanged))?;
+        tail.add_stream(appearance, &drawing.appearance, &drawing.content)?;
+        list.push(Value::New(new));
+    }
+    Ok((!list.is_empty()).then_some(Value::Array(list)))
 }
 
 /// What comes after the original.

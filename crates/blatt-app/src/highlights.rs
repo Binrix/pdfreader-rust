@@ -153,7 +153,7 @@ impl Highlights {
 
     /// Highlights the selected text in `scene`.
     pub fn show_selection(&mut self, ui: &MainWindow, marked: &MarkedPages, scene: &Scene) {
-        let color = ui.global::<Theme>().get_selection();
+        let color = ui.get_selection_tint();
         self.selected.show(scene, marked, color);
     }
 
