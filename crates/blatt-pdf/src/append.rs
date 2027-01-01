@@ -7,17 +7,19 @@ use std::sync::Arc;
 use hayro_syntax::Pdf;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{
-    ANNOTS, DECODE_PARMS, FILTER, ID, INDEX, LENGTH, PREV, SIZE, TYPE, W, XREF_STM,
+    ACRO_FORM, ANNOTS, DECODE_PARMS, FILTER, ID, INDEX, LENGTH, PERMS, PREV, SIZE, TYPE, W,
+    XREF_STM,
 };
 
 use crate::annotation::Drawing;
 use crate::existing::{Item, List};
+use crate::form::{self, Filled};
 use crate::pages::{self, Heritage, Position};
 use crate::traces::{Entries, Traces};
 use crate::value::Value;
 use crate::write::{self, Reference, Unchanged};
 use crate::xref::{self, Form, HIGHEST_NUMBER, Newest, Place};
-use crate::{Changes, EditError, Original, Page, id};
+use crate::{Changes, EditError, Original, Page, id, signed};
 
 pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditError> {
     let (data, pdf) = (&original.data, &original.pdf);
@@ -31,18 +33,28 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
         .collect();
     let sources = changes.pages.iter().map(|page| page.source);
     let is_reordered = !sources.eq(0..original.page_count());
+    let mut unchanged = Unchanged {
+        is_encrypted: original.protection.is_some(),
+    };
+    let mut tail = Tail::new(original, newest);
+    let mut filled = match changes.filling() {
+        Some(filling) => form::fill(pdf, original.form(), &filling, || tail.new_reference())?,
+        None => Filled::default(),
+    };
+    let has_moved = |page: &Page| {
+        filled
+            .moved
+            .keys()
+            .any(|(source, _)| *source == page.source)
+    };
+    let is_changed = |page: &Page| page.is_changed() || has_moved(page);
     // A page that is only a part of the tree cannot change without the tree.
     let needs_tree = is_reordered
         || changes
             .pages
             .iter()
             .zip(&ids)
-            .any(|(page, id)| page.is_changed() && id.is_none());
-
-    let mut unchanged = Unchanged {
-        is_encrypted: original.protection.is_some(),
-    };
-    let mut tail = Tail::new(original, newest);
+            .any(|(page, id)| is_changed(page) && id.is_none());
     let tree = match needs_tree {
         true => {
             let id = pages::tree_id(pdf).and_then(Reference::to);
@@ -67,12 +79,12 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
             None => tail.new_reference()?,
         };
         kids.push(id);
-        if !change.is_changed() && !is_moved {
+        if !is_changed(change) && !is_moved {
             continue;
         }
         let mut entries = Entries::new();
-        if !change.annotations.is_empty() || !change.revised.is_empty() {
-            let annotations = annotations(&mut tail, pdf, change, id, &mut unchanged)?;
+        if !change.annotations.is_empty() || !change.revised.is_empty() || has_moved(change) {
+            let annotations = annotations(&mut tail, pdf, change, id, &filled, &mut unchanged)?;
             entries.insert(ANNOTS, annotations);
         }
         let position = position.as_ref();
@@ -83,17 +95,45 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
     if let Some((tree, _)) = tree {
         tail.add(tree, |out| pages::write_tree(out, &kids))?;
     }
+    for (reference, value) in std::mem::take(&mut filled.added) {
+        let mut body = Vec::new();
+        value.write(&mut body, &mut unchanged);
+        match value {
+            Value::Stream { data, .. } => tail.add_stream(reference, &body, &data)?,
+            _ => tail.add(reference, |out| out.extend(body))?,
+        }
+    }
+    for (id, change) in std::mem::take(&mut filled.changed) {
+        let dict = pdf.xref().get::<Dict<'_>>(id);
+        let (dict, id) = dict.zip(Reference::to(id)).ok_or(EditError::Damaged)?;
+        let value = change.apply(Value::with(&dict, Entries::new()));
+        tail.add(id, |out| value.write(out, &mut unchanged))?;
+    }
     // Labels count the pages in their old order.
-    let entries = Traces::find_labels(pdf, changes).catalog;
+    let mut entries = Traces::find_labels(pdf, changes).catalog;
+    let id = pdf.xref().root_id();
+    let catalog = pdf.xref().get::<Dict<'_>>(id);
+    if filled.changes_form() {
+        let form = catalog.as_ref().and_then(|c| c.get::<Dict<'_>>(ACRO_FORM));
+        let form = form.unwrap_or_default();
+        entries.extend(filled.of_catalog());
+        let value = filled.form(Value::with(&form, Entries::new()), &form);
+        let id = catalog.as_ref().and_then(|c| c.get_ref(ACRO_FORM));
+        match id.and_then(|id| Reference::to(id.into())) {
+            Some(id) => tail.add(id, |out| value.write(out, &mut unchanged))?,
+            None => {
+                entries.insert(ACRO_FORM, Some(value));
+            }
+        }
+    }
+    if tail.places.is_empty() && entries.is_empty() {
+        return Ok(Arc::clone(data));
+    }
+    entries.extend(signed::without_rights(pdf).map(|rights| (PERMS, rights)));
     if !entries.is_empty() {
-        let id = pdf.xref().root_id();
-        let catalog = pdf.xref().get::<Dict<'_>>(id);
         let (catalog, id) = catalog.zip(Reference::to(id)).ok_or(EditError::Damaged)?;
         let catalog = Value::with(&catalog, entries);
         tail.add(id, |out| catalog.write(out, &mut unchanged))?;
-    }
-    if tail.places.is_empty() {
-        return Ok(Arc::clone(data));
     }
 
     // Everything else in the trailer goes on, as the standard asks for. None of it is encrypted.
@@ -142,12 +182,14 @@ pub fn append(original: &Original, changes: &Changes) -> Result<Arc<[u8]>, EditE
 }
 
 /// Adds the annotations that are new or have been edited to `tail`, and returns the list of all that
-/// the page has then, or `None` if none are left. The page has the number `id`.
+/// the page has then, or `None` if none are left. The page has the number `id`, and some of its
+/// fields can be objects of their own now.
 fn annotations<'a>(
     tail: &mut Tail<'_>,
     pdf: &'a Pdf,
     change: &Page,
     id: Reference,
+    filled: &Filled<'_>,
     unchanged: &mut Unchanged,
 ) -> Result<Option<Value<'a>>, EditError> {
     let page = &pdf.pages()[change.source];
@@ -161,7 +203,8 @@ fn annotations<'a>(
             continue;
         }
         let Some((_, successor)) = successor else {
-            list.push(Value::Old(value));
+            let moved = filled.moved.get(&(change.source, index));
+            list.push(moved.map_or(Value::Old(value), |moved| Value::New(*moved)));
             continue;
         };
         let annotation = match id.and_then(Reference::to) {

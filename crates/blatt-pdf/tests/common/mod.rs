@@ -1,6 +1,8 @@
 //! What the tests of annotations share: changing a file in both ways, and looking at what comes of
 //! it.
 
+#![allow(dead_code, reason = "no test needs all of it")]
+
 use std::sync::Arc;
 
 use blatt_pdf::{Changes, Original, Page, PdfFile};

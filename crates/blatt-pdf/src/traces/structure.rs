@@ -4,14 +4,16 @@
 //! element can say in words what it stands for, for example what a picture shows. So an element
 //! goes with its last piece, and one that has lost only some of them loses its words: nobody can
 //! tell which of them are about the deleted page. The same goes for one with an annotation whose
-//! text is another one now, since the words can repeat the old one.
+//! text is another one now, since the words can repeat the old one. Those of a form field are mostly
+//! its name, so they only go if they do repeat what has been in it.
 
 use std::collections::HashSet;
 
+use blatt_crypt::decode_text;
 use hayro_syntax::object::dict::keys::{
     A, ACTUAL_TEXT, AF, ALT, E, ID_TREE, K, MCID, NUMS, OBJ, PARENT_TREE, PG, STRUCT_TREE_ROOT, T,
 };
-use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier};
+use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier, String as PdfString};
 
 use super::{Entries, Found, MAX_DEPTH, Search};
 use crate::value::Value;
@@ -27,7 +29,11 @@ struct Rest<'a> {
     has_lost: bool,
     /// Whether one of them is an annotation that says something else now.
     is_reworded: bool,
-    /// How it has to change if it has lost any, or if that is so.
+    /// Whether one of them is a field that has another value now, and whether an element has
+    /// repeated the old one.
+    is_refilled: bool,
+    has_repeated: bool,
+    /// How it has to change if it has lost any, or if one of these is so.
     entries: Entries<'a>,
 }
 
@@ -106,6 +112,8 @@ impl<'a> Search<'a, '_> {
                     }
                     rest.has_kept = true;
                     rest.is_reworded |= object.is_some_and(|id| self.reworded.contains(&id.into()));
+                    let refilled = &self.filled.refilled;
+                    rest.is_refilled |= object.is_some_and(|id| refilled.contains(&id.into()));
                     left.push(Value::Old(part));
                 }
                 Some(Object::Dict(dict)) => {
@@ -126,9 +134,11 @@ impl<'a> Search<'a, '_> {
                     rest.has_kept |= below.has_kept;
                     rest.has_lost |= below.has_lost;
                     rest.is_reworded |= below.is_reworded;
+                    rest.is_refilled |= below.is_refilled;
+                    rest.has_repeated |= below.has_repeated;
                     if below.has_lost && !below.has_kept {
                         self.traces.gone.extend(&walk.order[start..]);
-                    } else if below.has_lost || below.is_reworded {
+                    } else if below.has_lost || below.is_reworded || below.has_repeated {
                         let found = Found { id, dict };
                         left.push(self.replace(&found, below.entries));
                     } else {
@@ -144,8 +154,12 @@ impl<'a> Search<'a, '_> {
                 _ => {}
             }
         }
-        if rest.has_lost || rest.is_reworded {
+        let loses_all = rest.has_lost || rest.is_reworded;
+        let repeats = |key: &[u8]| rest.is_refilled && self.repeats_value(element, key);
+        rest.has_repeated |= WORDS.iter().any(|key| repeats(key));
+        if loses_all || rest.has_repeated {
             let words = WORDS.into_iter().filter(|key| element.contains_key(key));
+            let words = words.filter(|key| loses_all || repeats(key));
             rest.entries = words.map(|key| (key, None)).collect();
             rest.entries.insert(K, Some(Value::Array(left)));
             if has_own && is_deleted {
@@ -153,6 +167,21 @@ impl<'a> Search<'a, '_> {
             }
         }
         rest
+    }
+
+    /// Returns whether an entry of an element has what has been in a field until now.
+    fn repeats_value(&self, element: &Dict<'a>, key: &[u8]) -> bool {
+        /// From how many letters on a value is not part of another word by chance.
+        const LONG: usize = 4;
+        let Some(words) = element.get::<PdfString<'_>>(key) else {
+            return false;
+        };
+        let words = decode_text(words.as_bytes());
+        let mut values = self.filled.overwritten.iter();
+        values.any(|value| match value.chars().count() {
+            LONG.. => words.contains(value),
+            _ => words.trim() == value.trim(),
+        })
     }
 
     /// Checks an entry of the table that leads from the pieces of a page to their elements. It

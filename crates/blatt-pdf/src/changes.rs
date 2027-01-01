@@ -1,7 +1,9 @@
 //! What can be changed in a file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+use crate::form::{FieldId, FieldKind, FieldValue, Filling, Form};
 
 /// Everything that is to be different from the file as it was opened.
 ///
@@ -11,6 +13,14 @@ use std::sync::Arc;
 pub struct Changes {
     /// All pages of the new file in their order. Pages that are missing here are left out.
     pub pages: Vec<Page>,
+    /// What is in the fields of the form that somebody has filled in, by their places in
+    /// [`Form::fields`](crate::Form::fields).
+    pub fields: BTreeMap<FieldId, FieldValue>,
+    /// Whether fields get a picture of which the file has none, or an outdated one. Then every
+    /// reader shows what is in them.
+    pub draws_fields: bool,
+    /// Fields that nobody is to see, because something else is shown in their place.
+    pub hidden_fields: BTreeSet<FieldId>,
 }
 
 impl Changes {
@@ -18,7 +28,34 @@ impl Changes {
     pub fn none(page_count: usize) -> Self {
         Self {
             pages: (0..page_count).map(Page::new).collect(),
+            ..Self::default()
         }
+    }
+
+    /// Takes out what nobody is to save: the passwords in fields for these. Whoever has written one
+    /// still sees that there is something in it.
+    pub fn forget_passwords(&mut self, form: &Form) {
+        for (id, value) in &mut self.fields {
+            let kind = form.field(*id).map(|field| &field.kind);
+            if let Some(FieldKind::Text {
+                is_password: true, ..
+            }) = kind
+            {
+                *value = FieldValue::text("");
+            }
+        }
+    }
+
+    /// Returns what is to be different about the form, or `None` if that is nothing.
+    pub(crate) fn filling(&self) -> Option<Filling> {
+        let is_needed =
+            !self.fields.is_empty() || self.draws_fields || !self.hidden_fields.is_empty();
+        is_needed.then(|| Filling {
+            values: self.fields.clone(),
+            draws_fields: self.draws_fields,
+            hidden: self.hidden_fields.clone(),
+            pages: self.pages.iter().map(|page| page.source as u32).collect(),
+        })
     }
 
     /// Returns whether something that an annotation of the opened file says is not to be in the new

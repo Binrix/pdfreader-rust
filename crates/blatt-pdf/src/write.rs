@@ -153,6 +153,11 @@ fn number(out: &mut Vec<u8>, number: Number) {
     }
 }
 
+/// Writes a value that is there already.
+pub fn written(out: &mut Vec<u8>, value: &[u8]) {
+    token(out, value);
+}
+
 pub fn reference(out: &mut Vec<u8>, reference: Reference) {
     let Reference { number, generation } = reference;
     token(out, format!("{number} {generation} R").as_bytes());

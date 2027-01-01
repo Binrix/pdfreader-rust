@@ -357,6 +357,7 @@ impl Test {
         let sources = order.iter().map(|page| (page + shift) % count);
         let changes = Changes {
             pages: sources.map(Page::new).collect(),
+            ..Changes::default()
         };
         let file = write(&changes)?;
         keep(&file);

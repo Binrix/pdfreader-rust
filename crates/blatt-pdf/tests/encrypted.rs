@@ -431,6 +431,7 @@ fn only_the_attachment_is_encrypted_if_the_file_wants_it_so() {
 fn order(sources: &[usize]) -> Changes {
     Changes {
         pages: sources.iter().copied().map(Page::new).collect(),
+        ..Changes::default()
     }
 }
 

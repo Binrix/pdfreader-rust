@@ -26,6 +26,7 @@ use hayro_syntax::object::dict::keys::{
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
 
 use crate::existing::{Item, List};
+use crate::form::Filled;
 use crate::pages::{self, Heritage};
 use crate::value::Value;
 use crate::write::Reference;
@@ -75,6 +76,8 @@ struct Search<'a, 'c> {
     edited: &'c HashMap<(usize, usize), Reference>,
     /// Those of them that say something else now.
     reworded: HashSet<ObjectIdentifier>,
+    /// What changes about the fields.
+    filled: &'c Filled<'a>,
     catalog: Dict<'a>,
     /// The index of each page that is an object of its own.
     page_index: HashMap<ObjectIdentifier, usize>,
@@ -86,18 +89,20 @@ struct Search<'a, 'c> {
 
 impl<'a> Traces<'a> {
     /// Finds everything that `changes` make wrong or superfluous. The annotations `edited` are
-    /// written anew, and this tells their pages where they are.
+    /// written anew, and this tells their pages where they are. `filled` is what changes about the
+    /// fields.
     pub fn find(
         pdf: &'a Pdf,
         heritage: &[Heritage<'a>],
         changes: &Changes,
         edited: &HashMap<(usize, usize), Reference>,
+        filled: &Filled<'a>,
     ) -> Self {
-        let Some(mut search) = Search::new(pdf, changes, edited) else {
+        let Some(mut search) = Search::new(pdf, changes, edited, filled) else {
             return Self::default();
         };
         let (is_reordered, has_deleted) = (search.is_reordered(), search.has_deleted());
-        let has_lost_words = changes.has_lost_words();
+        let has_lost_words = changes.has_lost_words() || !filled.overwritten.is_empty();
         if !is_reordered && !has_lost_words && edited.is_empty() {
             return Self::default();
         }
@@ -127,8 +132,8 @@ impl<'a> Traces<'a> {
     /// Finds what is needed to show the pages in their new order, which has to be quick: only
     /// their labels.
     pub fn find_labels(pdf: &'a Pdf, changes: &Changes) -> Self {
-        let edited = HashMap::new();
-        let Some(mut search) = Search::new(pdf, changes, &edited) else {
+        let (edited, filled) = (HashMap::new(), Filled::default());
+        let Some(mut search) = Search::new(pdf, changes, &edited, &filled) else {
             return Self::default();
         };
         if search.is_reordered() {
@@ -149,6 +154,7 @@ impl<'a, 'c> Search<'a, 'c> {
         pdf: &'a Pdf,
         changes: &'c Changes,
         edited: &'c HashMap<(usize, usize), Reference>,
+        filled: &'c Filled<'a>,
     ) -> Option<Self> {
         let pages = pdf.pages();
         let mut is_kept = vec![false; pages.len()];
@@ -162,6 +168,7 @@ impl<'a, 'c> Search<'a, 'c> {
             changes,
             edited,
             reworded: HashSet::new(),
+            filled,
             catalog: pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())?,
             page_index: page_index.collect(),
             is_kept,

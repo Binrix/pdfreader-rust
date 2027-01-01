@@ -6,19 +6,22 @@ use std::hash::{DefaultHasher, Hasher};
 use blatt_crypt::Cipher;
 use hayro_syntax::Pdf;
 use hayro_syntax::metadata::Metadata;
-use hayro_syntax::object::dict::keys::{ANNOTS, INFO, LENGTH, PAGE, PAGES, PIECE_INFO, TYPE};
+use hayro_syntax::object::dict::keys::{
+    ACRO_FORM, ANNOTS, FIELDS, INFO, LENGTH, PAGE, PAGES, PERMS, PIECE_INFO, TYPE,
+};
 use hayro_syntax::object::{DateTime, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use crate::annotation::Drawing;
 use crate::existing::List;
+use crate::form::{self, Filled};
 use crate::pages::{self, Heritage, Position};
 use crate::protection::{self, Protection};
-use crate::traces::Traces;
+use crate::traces::{Entries, Traces};
 use crate::value::Value;
 use crate::write::{self, Reference, References};
 use crate::xref::{self, PACKING, Place};
-use crate::{Changes, EditError, MAX_LEN, Original, Version, id, parse_header};
+use crate::{Changes, EditError, MAX_LEN, Original, Version, id, parse_header, signed};
 
 /// How many objects are packed together. A reader has to unpack all of them to get at one.
 const PACKED_TOGETHER: usize = 200;
@@ -51,8 +54,14 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     numbers
         .places
         .extend(ids.iter().flatten().map(|id| (*id, None)));
-    let edited = numbers.edited(pdf, changes)?;
-    let mut traces = Traces::find(pdf, &heritage, changes, &edited);
+    let mut edited = numbers.edited(pdf, changes)?;
+    let mut filled = match changes.filling() {
+        Some(filling) => form::fill(pdf, original.form(), &filling, || Ok(numbers.next()))?,
+        None => Filled::default(),
+    };
+    edited.extend(filled.moved.iter().map(|(place, new)| (*place, *new)));
+    let mut traces = Traces::find(pdf, &heritage, changes, &edited, &filled);
+    fill_in(pdf, &mut traces, &mut filled);
     numbers
         .places
         .extend(traces.gone.iter().map(|id| (*id, None)));
@@ -79,6 +88,15 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         // Packed, the PDF reader of Windows does not find it in files that need a password.
         Some(protection) => file.add_apart(protection, catalog, &body),
         None => file.add(catalog, &body, &mut numbers),
+    }
+
+    for (new, value) in filled.added {
+        let mut body = Vec::new();
+        value.write(&mut body, &mut numbers);
+        match value {
+            Value::Stream { data, .. } => file.add_stream(new, &body, &data),
+            _ => file.add(new, &body, &mut numbers),
+        }
     }
 
     let mut body = Vec::new();
@@ -207,6 +225,52 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         .filter(|()| out.len() <= MAX_LEN)
         .ok_or(EditError::TooLarge)?;
     Ok(out)
+}
+
+/// Brings what fields have now together with what becomes of them because of deleted pages.
+fn fill_in<'a>(pdf: &'a Pdf, traces: &mut Traces<'a>, filled: &mut Filled<'a>) {
+    traces
+        .catalog
+        .extend(signed::without_rights(pdf).map(|rights| (PERMS, rights)));
+    let as_it_was = |dict: &Dict<'a>| Value::with(dict, Entries::new());
+    for (id, change) in std::mem::take(&mut filled.changed) {
+        if traces.gone.contains(&id) {
+            continue;
+        }
+        let old = || pdf.xref().get::<Dict<'_>>(id).map(|dict| as_it_was(&dict));
+        if let Some(value) = traces.changed.remove(&id).or_else(old) {
+            traces.changed.insert(id, change.apply(value));
+        }
+    }
+    if !filled.changes_form() {
+        return;
+    }
+    traces.catalog.extend(filled.of_catalog());
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id());
+    let catalog = catalog.unwrap_or_default();
+    let form = catalog.get::<Dict<'_>>(ACRO_FORM).unwrap_or_default();
+    let mut id = catalog.get_ref(ACRO_FORM).map(ObjectIdentifier::from);
+    let value = match traces.catalog.remove(ACRO_FORM) {
+        // None of the fields that it has listed is left.
+        Some(None) => Value::with(&form, Entries::from([(FIELDS, Some(Value::Array(vec![])))])),
+        Some(Some(Value::Dict(entries))) => {
+            id = None;
+            Value::Dict(entries)
+        }
+        _ => {
+            let changed = id.and_then(|id| traces.changed.remove(&id));
+            changed.unwrap_or_else(|| as_it_was(&form))
+        }
+    };
+    let value = filled.form(value, &form);
+    match id {
+        Some(id) => {
+            traces.changed.insert(id, value);
+        }
+        None => {
+            traces.catalog.insert(ACRO_FORM, Some(value));
+        }
+    }
 }
 
 /// Returns what the file says about itself, for example its title.

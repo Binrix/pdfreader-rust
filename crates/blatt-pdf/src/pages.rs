@@ -217,16 +217,20 @@ pub fn write(
         }
     }
     if turns != 0 {
-        let degrees = match page.rotation() {
-            page::Rotation::None => 0,
-            page::Rotation::Horizontal => 90,
-            page::Rotation::Flipped => 180,
-            page::Rotation::FlippedHorizontal => 270,
-        };
         out.extend(b"/Rotate");
-        write::integer(out, (degrees + 90 * turns) % 360);
+        write::integer(out, (degrees(page) + 90 * turns) % 360);
     }
     out.extend(b">>");
+}
+
+/// Returns by how many degrees the opened file turns a page clockwise.
+pub fn degrees(page: &page::Page<'_>) -> i64 {
+    match page.rotation() {
+        page::Rotation::None => 0,
+        page::Rotation::Horizontal => 90,
+        page::Rotation::Flipped => 180,
+        page::Rotation::FlippedHorizontal => 270,
+    }
 }
 
 /// Writes the root of a page tree that has all `pages` directly below it.

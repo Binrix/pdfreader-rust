@@ -1,0 +1,615 @@
+//! Works out what has to be different in a file so that its fields have other values, and other
+//! pictures with them.
+//!
+//! An old value must not stay anywhere. It can be in the field and above it, in the picture, in a
+//! second version with bold and colored letters, in entries that only one program knows, and in the
+//! description of the form for programs of Adobe.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use blatt_crypt::{decode_text, encode_text};
+use hayro_syntax::Pdf;
+use hayro_syntax::object::dict::keys::{
+    ACRO_FORM, AP, AS, DR, DV, F, FIELDS, FONT, I, M, N, NEED_APPEARANCES, RV, TI, V, XFA,
+};
+use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier, String as PdfString};
+
+use super::draw::Drawing;
+use super::face::Source;
+use super::style::{Style, raw};
+use super::tree::{Picture, picture};
+use super::{Field, FieldId, FieldKind, FieldValue, Form, Node, Widget};
+use crate::EditError;
+use crate::traces::Entries;
+use crate::value::Value;
+use crate::write::Reference;
+
+/// Entry of the catalog that has programs of Adobe draw the pages from the second description of the
+/// form.
+const NEEDS_RENDERING: &[u8] = b"NeedsRendering";
+/// The flag of annotations that nobody gets to see.
+const HIDDEN: i64 = 1 << 1;
+/// Entries that the standard has for fields and widgets, and that are strings. All others can be a
+/// copy of the value.
+const STRINGS: [&[u8]; 9] = [
+    b"T",
+    b"TU",
+    b"TM",
+    b"DA",
+    b"DS",
+    b"V",
+    b"DV",
+    b"NM",
+    b"Contents",
+];
+
+/// What to change about the fields of a file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filling {
+    /// Their new values.
+    pub values: BTreeMap<FieldId, FieldValue>,
+    /// Whether those without a picture get one, and those with an outdated one another.
+    pub draws_fields: bool,
+    /// Those that are not to be seen.
+    pub hidden: BTreeSet<FieldId>,
+    /// The pages that the new file has. Nobody needs a picture of a field on another one, and it
+    /// would say what is in there.
+    pub pages: HashSet<u32>,
+}
+
+/// How an object changes.
+#[derive(Default)]
+pub struct Change<'a> {
+    pub entries: Entries<'a>,
+    /// Entries that no standard knows, and that go.
+    private: Vec<Vec<u8>>,
+}
+
+impl<'a> Change<'a> {
+    /// Returns what becomes of `value`, which is a dictionary.
+    pub fn apply(self, value: Value<'a>) -> Value<'a> {
+        let mut value = value.amended(self.entries);
+        if let Value::Dict(entries) = &mut value {
+            entries.retain(|(key, _)| !self.private.contains(key));
+        }
+        value
+    }
+}
+
+/// What is different then.
+#[derive(Default)]
+pub struct Filled<'a> {
+    /// Objects of the opened file that change.
+    pub changed: BTreeMap<ObjectIdentifier, Change<'a>>,
+    /// Objects that only the new file has.
+    pub added: Vec<(Reference, Value<'a>)>,
+    /// Widgets that have been no objects of their own until now, by page and place in its list.
+    pub moved: HashMap<(usize, usize), Reference>,
+    /// The entries of the form that change, without its list of fields.
+    pub form: Entries<'a>,
+    /// Fields that are missing in that list: those of the opened file, and new ones.
+    pub loose: BTreeSet<ObjectIdentifier>,
+    pub new_fields: Vec<Reference>,
+    /// Widgets of fields with another value, and the texts that they have had.
+    pub refilled: HashSet<ObjectIdentifier>,
+    pub overwritten: Vec<String>,
+}
+
+/// Returns whether the file would still have what nobody is to find there any more, if something
+/// were only appended to it.
+pub fn loses_values(form: &Form, values: &BTreeMap<FieldId, FieldValue>) -> bool {
+    let had_value = |id: &FieldId| form.field(*id).is_some_and(|field| field.had_value);
+    !values.is_empty() && form.has_xfa || values.keys().any(had_value)
+}
+
+/// Works out how to fill in the `form` of a file. `new` returns numbers for new objects.
+///
+/// # Errors
+///
+/// Returns [`EditError::InvalidChanges`] if a value does not fit its field.
+pub fn fill<'a>(
+    pdf: &'a Pdf,
+    form: &Form,
+    filling: &Filling,
+    new: impl FnMut() -> Result<Reference, EditError>,
+) -> Result<Filled<'a>, EditError> {
+    let mut writer = Writer {
+        pdf,
+        form,
+        pages: &filling.pages,
+        new,
+        filled: Filled::default(),
+        fonts: HashMap::new(),
+    };
+    for (id, value) in &filling.values {
+        let field = form.field(*id);
+        let field = field.ok_or(EditError::InvalidChanges("a field that does not exist"))?;
+        check(form, *id, field, value)?;
+        // One that goes with its pages takes its value along.
+        if writer.is_there(field) {
+            writer.fill(field, value)?;
+        }
+    }
+    writer.hand_down(&filling.values);
+    let undrawn = form.undrawn().filter(|id| !filling.values.contains_key(id));
+    let undrawn: Vec<_> = undrawn.filter(|_| filling.draws_fields).collect();
+    for id in &undrawn {
+        if let Some(field) = form.field(*id) {
+            writer.draw(field, &field.value, false)?;
+        }
+    }
+    for field in filling.hidden.iter().filter_map(|id| form.field(*id)) {
+        writer.hide(field)?;
+    }
+    let has_values = !filling.values.is_empty();
+    if has_values && form.has_xfa {
+        writer.filled.form.insert(XFA, None);
+    }
+    // All pictures are right now, and programs that draw their own would show something else.
+    if form.needs_pictures && filling.draws_fields && (has_values || !undrawn.is_empty()) {
+        writer.filled.form.insert(NEED_APPEARANCES, None);
+    }
+    Ok(writer.filled)
+}
+
+fn check(form: &Form, id: FieldId, field: &Field, value: &FieldValue) -> Result<(), EditError> {
+    let problem = if !field.is_open() {
+        "a value into a field that is locked"
+    } else if !field.fits(value) {
+        "a value that does not fit its field"
+    } else if let FieldValue::Text(text) = value {
+        let most = match field.kind {
+            FieldKind::Text {
+                max_len: Some(most),
+                ..
+            } => most as usize,
+            _ => super::MAX_FIELD_TEXT,
+        };
+        if text.chars().count() > most {
+            "more text than a field can have"
+        } else if !form.unwritable(id, text).is_empty() {
+            "characters that the fonts do not have"
+        } else {
+            return Ok(());
+        }
+    } else {
+        return Ok(());
+    };
+    Err(EditError::InvalidChanges(problem))
+}
+
+struct Writer<'a, 'f, New> {
+    pdf: &'a Pdf,
+    form: &'f Form,
+    pages: &'f HashSet<u32>,
+    new: New,
+    filled: Filled<'a>,
+    /// Standard fonts that have been added to the file, by their places in the form.
+    fonts: HashMap<usize, Reference>,
+}
+
+impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
+    fn dict(&self, id: ObjectIdentifier) -> Option<Dict<'a>> {
+        match self.pdf.xref().get::<Object<'_>>(id)? {
+            Object::Dict(dict) => Some(dict),
+            _ => None,
+        }
+    }
+
+    fn is_there(&self, field: &Field) -> bool {
+        let mut pages = field.widgets.iter().map(|widget| widget.page);
+        pages.any(|page| self.pages.contains(&page))
+    }
+
+    fn entries(&mut self, id: ObjectIdentifier) -> &mut Entries<'a> {
+        &mut self.filled.changed.entry(id).or_default().entries
+    }
+
+    /// Gives a field another value, which goes into all objects that stand for it.
+    fn fill(&mut self, field: &Field, value: &FieldValue) -> Result<(), EditError> {
+        let old = match &field.value {
+            FieldValue::Text(text) => text.as_ref(),
+            _ => "",
+        };
+        let entries = || value_entries(field, value);
+        for node in &field.nodes {
+            self.entries(node.id).extend(entries());
+            self.forget(node.id, old, false);
+            for above in &node.above {
+                self.forget(*above, old, true);
+            }
+            self.list(node);
+        }
+        for widget in &field.widgets {
+            let nodes = field.nodes.iter().map(|node| node.id);
+            let is_node = |id: ObjectIdentifier| nodes.clone().any(|node| node == id);
+            // Values belong to the field, but some files have them everywhere.
+            let others = widget.id.iter().chain(&widget.between);
+            for id in others.copied().filter(|id| !is_node(*id)) {
+                let dict = self.dict(id);
+                let has = |key: &&[u8]| dict.as_ref().is_some_and(|dict| dict.contains_key(key));
+                let gone = [V, RV, I].into_iter().filter(has).map(|key| (key, None));
+                let gone: Vec<_> = gone.collect();
+                self.entries(id).extend(gone);
+                self.forget(id, old, false);
+            }
+            self.filled.refilled.extend(widget.id);
+        }
+        if !old.is_empty() {
+            self.filled.overwritten.push(old.to_owned());
+        }
+        self.draw(field, value, true)
+    }
+
+    /// Takes away what else an object of a field can say about its old value.
+    fn forget(&mut self, id: ObjectIdentifier, old: &str, is_above: bool) {
+        let Some(dict) = self.dict(id) else { return };
+        let mut gone: Vec<&'static [u8]> = Vec::new();
+        if !old.is_empty() {
+            let is_old = |key: &[u8]| {
+                let text = dict.get::<PdfString<'_>>(key);
+                text.is_some_and(|text| is_same_text(&decode_text(text.as_bytes()), old))
+            };
+            // What the form begins with is nobody's input. But if it is the same, nobody can tell.
+            gone.extend([DV].into_iter().filter(|key| is_old(key)));
+        }
+        if !is_above && dict.contains_key(M) {
+            gone.push(M);
+        }
+        self.entries(id)
+            .extend(gone.into_iter().map(|key| (key, None)));
+        if !old.is_empty() {
+            self.keep_out(id, &dict, old);
+        }
+    }
+
+    /// Takes those entries of an object away that no standard knows and that repeat its old value.
+    fn keep_out(&mut self, id: ObjectIdentifier, dict: &Dict<'a>, old: &str) {
+        let others = dict.entries().map(|(key, _)| key.as_ref().to_vec());
+        let others = others.filter(|key| !STRINGS.contains(&key.as_slice()));
+        let copies = others.filter(|key| {
+            let text = dict.get::<PdfString<'_>>(key);
+            text.is_some_and(|text| is_same_text(&decode_text(text.as_bytes()), old))
+        });
+        let copies: Vec<_> = copies.collect();
+        self.filled
+            .changed
+            .entry(id)
+            .or_default()
+            .private
+            .extend(copies);
+    }
+
+    /// Notes that the form has to list a field, if it does not do so.
+    fn list(&mut self, node: &Node) {
+        if node.is_loose {
+            let top = node.above.last().copied().unwrap_or(node.id);
+            self.filled.loose.insert(top);
+        }
+    }
+
+    /// Takes values away from nodes that have several fields below them, and gives them to those of
+    /// the fields that keep them.
+    fn hand_down(&mut self, values: &BTreeMap<FieldId, FieldValue>) {
+        let changed = values.keys().filter_map(|id| self.form.field(*id));
+        let above: BTreeSet<ObjectIdentifier> = changed
+            .flat_map(|field| &field.nodes)
+            .flat_map(|node| node.above.iter().copied())
+            .collect();
+        for id in above {
+            let Some(dict) = self.dict(id).filter(|dict| dict.contains_key(V)) else {
+                continue;
+            };
+            let others = self.form.fields.iter().zip(0..);
+            let others = others.filter(|(_, other)| !values.contains_key(other));
+            let heirs: Vec<ObjectIdentifier> = others
+                .flat_map(|(field, _)| &field.nodes)
+                .filter(|node| {
+                    let way = node.above.iter().take_while(|above| **above != id);
+                    let mut way = way.chain([&node.id]);
+                    node.above.contains(&id)
+                        && !way.any(|id| self.dict(*id).is_some_and(|dict| dict.contains_key(V)))
+                })
+                .map(|node| node.id)
+                .collect();
+            for heir in heirs {
+                let inherited = [V, RV, I].into_iter();
+                let inherited =
+                    inherited.filter_map(|key| Some((key, Some(Value::Old(raw(&dict, key)?)))));
+                let inherited: Vec<_> = inherited.collect();
+                self.entries(heir).extend(inherited);
+            }
+            self.entries(id).extend([V, RV, I].map(|key| (key, None)));
+        }
+    }
+
+    /// Draws all widgets of a field as they are with a `value`.
+    fn draw(&mut self, field: &Field, value: &FieldValue, is_new: bool) -> Result<(), EditError> {
+        let widgets = field.widgets.iter().enumerate();
+        for (nth, widget) in widgets.filter(|(_, w)| self.pages.contains(&w.page)) {
+            let dict = self.widget_dict(widget);
+            let Some(dict) = dict else { continue };
+            let mut entries = Entries::new();
+            match field.kind {
+                FieldKind::CheckBox | FieldKind::Radio { .. } => {
+                    let is_on = field.is_on(nth, value);
+                    let state = if is_on { &widget.state[..] } else { b"Off" };
+                    entries.insert(AS, Some(Value::Name(state.to_vec())));
+                    if let Some(pictures) = self.states(field, nth, &dict)? {
+                        entries.insert(AP, Some(pictures));
+                    }
+                }
+                FieldKind::Signature => continue,
+                _ => {
+                    let Some(drawing) = self.form.drawing(field, nth, value, [0.0; 2]) else {
+                        continue;
+                    };
+                    let picture = self.add_picture(&widget.style, drawing)?;
+                    // Other ones, for when the mouse is on it, can have the old text.
+                    let pictures = Value::Dict(vec![(N.to_vec(), Value::New(picture))]);
+                    entries.insert(AP, Some(pictures));
+                }
+            }
+            self.change_widget(field, widget, entries, is_new, value)?;
+        }
+        Ok(())
+    }
+
+    fn widget_dict(&self, widget: &Widget) -> Option<Dict<'a>> {
+        match widget.id {
+            Some(id) => self.dict(id),
+            None => {
+                let page = self.pdf.pages().get(widget.page as usize)?;
+                let mut list = super::tree::widgets_on(page).into_iter();
+                list.find(|(index, _)| *index == widget.index)?.1.dict
+            }
+        }
+    }
+
+    /// Changes the entries of a widget. One that is no object of its own becomes one, and then it is
+    /// a field as well.
+    fn change_widget(
+        &mut self,
+        field: &Field,
+        widget: &Widget,
+        mut entries: Entries<'a>,
+        is_new: bool,
+        value: &FieldValue,
+    ) -> Result<(), EditError> {
+        if let Some(id) = widget.id {
+            self.entries(id).extend(entries);
+            return Ok(());
+        }
+        let Some(dict) = self.widget_dict(widget) else {
+            return Ok(());
+        };
+        if is_new {
+            entries.extend(value_entries(field, value));
+            entries.insert(M, None);
+        }
+        let place = (widget.page as usize, widget.index);
+        let reference = (self.new)()?;
+        self.filled
+            .added
+            .push((reference, Value::with(&dict, entries)));
+        self.filled.moved.insert(place, reference);
+        self.filled.new_fields.push(reference);
+        Ok(())
+    }
+
+    /// Returns the pictures of a button for its states, or `None` if the file has all of them.
+    fn states(
+        &mut self,
+        field: &Field,
+        nth: usize,
+        widget: &Dict<'a>,
+    ) -> Result<Option<Value<'a>>, EditError> {
+        let Widget { state, style, .. } = &field.widgets[nth];
+        let old = picture(widget);
+        let has = |name: &[u8]| match &old {
+            Picture::States(states) => states.contains_key(name),
+            _ => false,
+        };
+        if has(state) {
+            return Ok(None);
+        }
+        let mut pictures: Vec<(Vec<u8>, Value<'a>)> = match &old {
+            Picture::States(states) => states
+                .entries()
+                .map(|(name, picture)| (name.as_ref().to_vec(), Value::Old(picture)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let is_new = pictures.is_empty();
+        for (name, value) in [
+            (&state[..], FieldValue::Button(Some(nth as u32))),
+            (b"Off", FieldValue::Button(None)),
+        ] {
+            if (is_new || name == state)
+                && let Some(drawing) = self.form.drawing(field, nth, &value, [0.0; 2])
+            {
+                let picture = self.add_picture(style, drawing)?;
+                pictures.push((name.to_vec(), Value::New(picture)));
+            }
+        }
+        Ok(Some(Value::Dict(vec![(N.to_vec(), Value::Dict(pictures))])))
+    }
+
+    fn add_picture(&mut self, style: &Style, drawing: Drawing) -> Result<Reference, EditError> {
+        let mut fonts = Vec::new();
+        for (nth, font) in drawing.fonts.into_iter().enumerate() {
+            if let Some(font) = font {
+                let font = self.font(font)?;
+                fonts.push((format!("F{nth}").into_bytes(), font));
+            }
+        }
+        let picture = (self.new)()?;
+        let entries = Box::new(picture_entries(style, fonts));
+        let data = drawing.content;
+        self.filled
+            .added
+            .push((picture, Value::Stream { entries, data }));
+        Ok(picture)
+    }
+
+    /// Returns what stands for a font of the form in the new file.
+    fn font(&mut self, font: usize) -> Result<Value<'a>, EditError> {
+        let face = &self.form.faces[font];
+        if let Some(dict) = face.dictionary() {
+            if let Some(known) = self.fonts.get(&font) {
+                return Ok(Value::New(*known));
+            }
+            let reference = (self.new)()?;
+            self.fonts.insert(font, reference);
+            self.filled.added.push((reference, dict));
+            return Ok(Value::New(reference));
+        }
+        Ok(font_in_file(self.pdf, &face.source).unwrap_or(Value::Name(b"None".to_vec())))
+    }
+
+    fn hide(&mut self, field: &Field) -> Result<(), EditError> {
+        let pages = self.pages;
+        for widget in field.widgets.iter().filter(|w| pages.contains(&w.page)) {
+            let flags = self.widget_dict(widget).and_then(|dict| dict.get::<u32>(F));
+            let flags = i64::from(flags.unwrap_or(0)) | HIDDEN;
+            let entries = Entries::from([(F, Some(Value::Integer(flags)))]);
+            self.change_widget(field, widget, entries, false, &field.value)?;
+        }
+        Ok(())
+    }
+}
+
+/// Returns whether two texts are the same but for how their lines end.
+fn is_same_text(a: &str, b: &str) -> bool {
+    crate::existing::clean(a) == crate::existing::clean(b)
+}
+
+/// Returns the entries of a field with this value.
+fn value_entries<'a>(field: &Field, value: &FieldValue) -> Entries<'a> {
+    let text = |text: &str| Value::String(encode_text(&text.replace('\n', "\r")));
+    let options = field.kind.options();
+    let mut entries = Entries::from([(V, None), (RV, None)]);
+    match value {
+        // The standard wants nobody to save a password.
+        FieldValue::Text(_)
+            if matches!(
+                field.kind,
+                FieldKind::Text {
+                    is_password: true,
+                    ..
+                }
+            ) => {}
+        FieldValue::Text(words) => {
+            entries.insert(V, (!words.is_empty()).then(|| text(words)));
+            if !options.is_empty() {
+                entries.insert(I, None);
+            }
+        }
+        FieldValue::Button(on) => {
+            let on = on.and_then(|on| field.widgets.get(on as usize));
+            let state = on.map_or(b"Off".to_vec(), |widget| widget.state.clone());
+            entries.insert(V, Some(Value::Name(state)));
+        }
+        FieldValue::Options { chosen, top } => {
+            let chosen_options = chosen.iter().filter_map(|i| options.get(*i as usize));
+            let mut values: Vec<_> = chosen_options.map(|option| text(&option.value)).collect();
+            let value = match values.len() {
+                0 | 1 => values.pop(),
+                _ => Some(Value::Array(values)),
+            };
+            entries.insert(V, value);
+            let indices = chosen.iter().map(|i| Value::Integer(i64::from(*i)));
+            let indices = Value::Array(indices.collect());
+            entries.insert(I, (!chosen.is_empty()).then_some(indices));
+            if matches!(field.kind, FieldKind::List { .. }) {
+                let top = (*top > 0).then(|| Value::Integer(i64::from(*top)));
+                entries.insert(TI, top);
+            }
+        }
+    }
+    entries
+}
+
+/// Describes the stream with a picture of a widget that writes with these fonts.
+pub fn picture_entries<'a>(style: &Style, fonts: Vec<(Vec<u8>, Value<'a>)>) -> Value<'a> {
+    let name = |name: &[u8]| Value::Name(name.to_vec());
+    let numbers = |numbers: &[f32]| {
+        let numbers = numbers
+            .iter()
+            .map(|number| Value::Decimal(f64::from(*number)));
+        Value::Array(numbers.collect())
+    };
+    let mut resources = Vec::new();
+    if !fonts.is_empty() {
+        resources.push((FONT.to_vec(), Value::Dict(fonts)));
+    }
+    let mut entries = vec![
+        (b"Type".to_vec(), name(b"XObject")),
+        (b"Subtype".to_vec(), name(b"Form")),
+        (b"Resources".to_vec(), Value::Dict(resources)),
+        (
+            b"BBox".to_vec(),
+            numbers(&[0.0, 0.0, style.width, style.height]),
+        ),
+    ];
+    if let Some(matrix) = style.matrix() {
+        entries.push((b"Matrix".to_vec(), numbers(&matrix)));
+    }
+    Value::Dict(entries)
+}
+
+/// Returns a font as the opened file has it.
+pub fn font_in_file<'a>(pdf: &'a Pdf, source: &Source) -> Option<Value<'a>> {
+    match source {
+        Source::Object(id) => Some(Value::Reference(*id)),
+        Source::Named(name) => {
+            let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())?;
+            let form = catalog.get::<Dict<'_>>(ACRO_FORM)?;
+            let fonts = form.get::<Dict<'_>>(DR)?.get::<Dict<'_>>(FONT)?;
+            raw(&fonts, name).map(Value::Old)
+        }
+        Source::Standard(_) => None,
+    }
+}
+
+impl<'a> Filled<'a> {
+    /// Returns whether the form itself has to change.
+    pub fn changes_form(&self) -> bool {
+        !(self.form.is_empty() && self.loose.is_empty() && self.new_fields.is_empty())
+    }
+
+    /// Returns the entries of the catalog that change with the form.
+    pub fn of_catalog(&self) -> Entries<'a> {
+        // It asks for the description of the form that is about to go.
+        let has_lost_xfa = self.form.contains_key(XFA);
+        let entry = has_lost_xfa.then_some((NEEDS_RENDERING, None));
+        entry.into_iter().collect()
+    }
+
+    /// Returns what becomes of the form itself. `now` is how it would be written otherwise, and `old`
+    /// how the opened file has it.
+    pub fn form(&mut self, mut now: Value<'a>, old: &Dict<'a>) -> Value<'a> {
+        let mut entries = std::mem::take(&mut self.form);
+        let loose = std::mem::take(&mut self.loose)
+            .into_iter()
+            .map(Value::Reference);
+        let new = std::mem::take(&mut self.new_fields)
+            .into_iter()
+            .map(Value::New);
+        let mut more = loose.chain(new).peekable();
+        if more.peek().is_some() {
+            let mut fields = match now.take(FIELDS) {
+                // Some of them have just gone with their pages.
+                Some(Value::Array(left)) => left,
+                _ => {
+                    let fields = old.get::<Array<'_>>(FIELDS);
+                    let fields = fields.iter().flat_map(Array::raw_iter);
+                    fields.map(Value::Old).collect()
+                }
+            };
+            fields.extend(more);
+            entries.insert(FIELDS, Some(Value::Array(fields)));
+        }
+        now.amended(entries)
+    }
+}

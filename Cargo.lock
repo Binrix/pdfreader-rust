@@ -592,6 +592,7 @@ dependencies = [
  "blatt-render-hayro",
  "blatt-testkit",
  "blatt-text",
+ "hayro-font",
  "hayro-syntax",
  "miniz_oxide 0.8.9",
 ]
