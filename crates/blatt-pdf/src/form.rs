@@ -194,6 +194,11 @@ pub struct Field {
     pub(crate) had_value: bool,
     /// Whether the file does not have a picture for what is in it, or only an outdated one.
     pub(crate) is_undrawn: bool,
+    /// Whether a picture of it in the file shows any text.
+    pub(crate) has_drawn_text: bool,
+    /// Places in the form of the fonts that its pictures in the file are written with. They have the
+    /// characters of its text, which those of the form itself need not have.
+    pub(crate) spare: Vec<usize>,
     /// The objects that the tree has for it: more than one if several have the same name.
     pub(crate) nodes: Vec<Node>,
 }
@@ -292,6 +297,21 @@ impl Field {
         }
     }
 
+    /// Returns the places in the form of the fonts that a widget of this style is written with.
+    fn fonts(&self, style: &Style) -> impl Iterator<Item = usize> {
+        let usual = [style.font, style.fallback].into_iter();
+        usual.chain(self.spare.iter().copied())
+    }
+
+    /// Returns whether a text is the one that the file has in the field, or what is left of it after
+    /// deleting some characters. That can always be there, also if it is too long for the field or the
+    /// fonts do not have all of it.
+    pub fn is_left_over(&self, text: &str) -> bool {
+        let old = self.shown(&self.value);
+        let mut old = old.chars();
+        text.chars().all(|c| old.any(|other| other == c))
+    }
+
     /// Returns whether the field can have such a value.
     pub fn fits(&self, value: &FieldValue) -> bool {
         let count = self.kind.options().len();
@@ -381,28 +401,37 @@ impl Form {
             .map(|(_, id)| id)
     }
 
-    /// Returns what the fonts of a field have for its text.
-    fn faces(&self, style: &Style) -> [&Face; 2] {
-        [style.font, style.fallback].map(|font| &self.faces[font])
+    /// Returns the fonts of a field as its style has them, the preferred one first.
+    fn faces(&self, field: &Field, style: &Style) -> Vec<&Face> {
+        let fonts = field.fonts(style);
+        fonts.map(|font| &self.faces[font]).collect()
     }
 
-    /// Returns the characters of `text` that cannot be written in this field, each of them once.
+    /// Returns the characters of `text` that no font of this field has, each of them once. Pictures
+    /// have a box in place of each.
     pub fn unwritable(&self, id: FieldId, text: &str) -> Vec<char> {
-        let Some(field) = self.field(id) else {
+        let Some(field) = self.field(id).filter(|_| self.has_faces()) else {
             return Vec::new();
         };
-        let Some(widget) = field.widgets.first().filter(|_| self.has_faces()) else {
-            return Vec::new();
-        };
-        let faces = self.faces(&widget.style);
         let mut missing = Vec::new();
-        for c in text.chars() {
-            let is_space = matches!(c, '\n' | '\t' | ' ');
-            if !is_space && !faces.iter().any(|face| face.has(c)) && !missing.contains(&c) {
-                missing.push(c);
+        for widget in &field.widgets {
+            let faces = self.faces(field, &widget.style);
+            for c in text.chars() {
+                let is_space = matches!(c, '\n' | '\t' | ' ');
+                if !is_space && !faces.iter().any(|face| face.has(c)) && !missing.contains(&c) {
+                    missing.push(c);
+                }
             }
         }
         missing
+    }
+
+    /// Returns whether a field of the file can get this value. Everything can that somebody writes who
+    /// heeds [`MAX_FIELD_TEXT`] and the length that the field is for, and that deletes some of a
+    /// longer text.
+    pub fn accepts(&self, id: FieldId, value: &FieldValue) -> bool {
+        let field = self.field(id);
+        field.is_some_and(|field| write::check(field, value).is_ok())
     }
 
     /// Returns whether everything is there to draw fields.
@@ -414,7 +443,7 @@ impl Form {
     pub fn layout(&self, id: FieldId, widget: usize, text: &str) -> Option<Layout> {
         let field = self.field(id).filter(|_| self.has_faces())?;
         let style = &field.widgets.get(widget)?.style;
-        Some(Layout::new(field, style, self.faces(style), text))
+        Some(Layout::new(field, style, &self.faces(field, style), text))
     }
 }
 

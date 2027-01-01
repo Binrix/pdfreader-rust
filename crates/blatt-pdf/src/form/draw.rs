@@ -1,7 +1,9 @@
 //! Draws the pictures of fields, so that every reader shows the same.
 
+use std::collections::BTreeMap;
+
 use super::face::Face;
-use super::layout::{Layout, Letter};
+use super::layout::{BOX, Layout, Letter};
 use super::style::{BorderKind, Style};
 use super::{Field, FieldKind, FieldValue, Form};
 use crate::write;
@@ -21,8 +23,10 @@ const TICK: f32 = 0.8;
 #[derive(Debug, Clone, Default)]
 pub struct Drawing {
     pub content: Vec<u8>,
-    /// Places in the form of the fonts that it uses. They are called `F0` and `F1`.
-    pub fonts: [Option<usize>; 2],
+    /// Places in the form of the fonts that it uses. They are called `F0`, `F1` and so on.
+    pub fonts: BTreeMap<usize, usize>,
+    /// Whether it has boxes in place of characters that no font has.
+    pub has_boxes: bool,
 }
 
 /// What writes the operators of a picture.
@@ -136,7 +140,15 @@ impl Form {
                     .lines
                     .iter()
                     .map(|line| (line.baseline, &line.letters[..]));
-                self.text(&mut pen, &mut drawing, style, layout.size, letters, moved);
+                self.text(
+                    &mut pen,
+                    &mut drawing,
+                    field,
+                    style,
+                    layout.size,
+                    letters,
+                    moved,
+                );
             }
         }
         drawing.content = pen.out;
@@ -150,17 +162,19 @@ impl Form {
                     align: super::style::Align::Center,
                     ..style.clone()
                 };
-                Layout::new(field, &style, self.faces(&style), text)
+                Layout::new(field, &style, &self.faces(field, &style), text)
             }
-            _ => Layout::new(field, style, self.faces(style), text),
+            _ => Layout::new(field, style, &self.faces(field, style), text),
         }
     }
 
     /// Writes lines of text in the inside of the box.
+    #[expect(clippy::too_many_arguments, reason = "all of it is about one text")]
     fn text<'l>(
         &self,
         pen: &mut Pen,
         drawing: &mut Drawing,
+        field: &Field,
         style: &Style,
         size: f32,
         lines: impl Iterator<Item = (f32, &'l [Letter])>,
@@ -181,29 +195,44 @@ impl Form {
             pen.out.extend(b"W n\nBT\n");
             pen.out.extend(style.ink.as_bytes());
             pen.out.push(b'\n');
-            let fonts = [style.font, style.fallback];
+            let fonts: Vec<usize> = field.fonts(style).collect();
+            let faces = self.faces(field, style);
+            let mut boxes = Vec::new();
             let mut face = None;
             let mut at = [0.0, 0.0];
             for (baseline, letters) in lines {
-                for run in runs(letters, self.faces(style), size) {
-                    if face != Some(run[0].face) {
-                        face = Some(run[0].face);
-                        drawing.fonts[run[0].face] = Some(fonts[run[0].face]);
-                        pen.out.extend(format!("/F{} ", run[0].face).as_bytes());
+                for run in runs(letters, &faces, size) {
+                    let to = [run[0].x + right, baseline + up];
+                    let Some(nth) = run[0].face else {
+                        boxes.push(to);
+                        continue;
+                    };
+                    if face != Some(nth) {
+                        face = Some(nth);
+                        drawing.fonts.insert(nth, fonts[nth]);
+                        pen.out.extend(format!("/F{nth} ").as_bytes());
                         pen.op([size], "Tf");
                     }
-                    let to = [run[0].x + right, baseline + up];
                     pen.op([to[0] - at[0], to[1] - at[1]], "Td");
                     at = to;
-                    let text = run.iter().flat_map(|letter| {
-                        let face = &self.faces(style)[letter.face];
-                        face.code(letter.c).iter().copied()
-                    });
+                    let text = run.iter().flat_map(|letter| faces[nth].code(letter.c));
+                    let text = text.copied();
                     write::string(&mut pen.out, &text.collect::<Vec<u8>>());
                     pen.out.extend(b" Tj\n");
                 }
             }
-            pen.out.extend(b"ET\nQ\n");
+            pen.out.extend(b"ET\n");
+            drawing.has_boxes |= !boxes.is_empty();
+            for [x, y] in boxes {
+                // As high as a letter, with a thin line around.
+                let (x, width, height) = (x + 0.06 * size, (BOX - 0.12) * size, 0.66 * size);
+                let line = 0.05 * size;
+                pen.op([x, y, width, height], "re");
+                let inside = [x + line, y + line, width - 2.0 * line, height - 2.0 * line];
+                pen.op(inside, "re");
+                pen.op([], "f*");
+            }
+            pen.out.extend(b"Q\n");
         }
         pen.out.extend(b"EMC\n");
     }
@@ -225,7 +254,7 @@ impl Form {
         };
         let x = (style.width - (left + right) * size) / 2.0;
         let y = (style.height - (bottom + top) * size) / 2.0;
-        drawing.fonts[0] = Some(style.font);
+        drawing.fonts.insert(0, style.font);
         pen.out.extend(b"q\nBT\n");
         pen.out.extend(style.ink.as_bytes());
         pen.out.extend(b"\n/F0 ");
@@ -269,7 +298,8 @@ impl Form {
         let lines: Vec<(f32, Vec<Letter>)> = in_view
             .filter_map(|nth| {
                 let label = &options.get(nth as usize)?.label;
-                let layout = Layout::new(field, &rows.style, self.faces(style), label);
+                let faces = self.faces(field, style);
+                let layout = Layout::new(field, &rows.style, &faces, label);
                 let line = layout.lines.into_iter().next()?;
                 let [_, bottom, _, _] = rows.area(nth, top);
                 Some((bottom + line.baseline, line.letters))
@@ -278,7 +308,7 @@ impl Form {
         let lines = lines
             .iter()
             .map(|(baseline, letters)| (*baseline, &letters[..]));
-        self.text(pen, drawing, style, rows.size, lines, [0.0; 2]);
+        self.text(pen, drawing, field, style, rows.size, lines, [0.0; 2]);
     }
 
     /// Returns where the options of a list are.
@@ -290,7 +320,7 @@ impl Form {
 
     fn list_rows(&self, field: &Field, style: &Style) -> Rows {
         let size = if style.size > 0.0 { style.size } else { 12.0 };
-        let [face, _] = self.faces(style);
+        let face = &self.faces[style.font];
         let edge = style.frame().max(1.0);
         let height = face.line().max(0.8) * size;
         Rows {
@@ -364,12 +394,15 @@ impl Rows {
 /// each of them where the one before it ends.
 fn runs<'l>(
     letters: &'l [Letter],
-    faces: [&Face; 2],
+    faces: &[&Face],
     size: f32,
 ) -> impl Iterator<Item = &'l [Letter]> {
     letters.chunk_by(move |a, b| {
-        let end = a.x + faces[a.face].width(a.c) * size;
-        a.face == b.face && (end - b.x).abs() < 0.001 * size.max(1.0)
+        let Some(face) = a.face.filter(|_| a.face == b.face) else {
+            return false;
+        };
+        let end = a.x + faces[face].width(a.c) * size;
+        (end - b.x).abs() < 0.001 * size.max(1.0)
     })
 }
 

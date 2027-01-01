@@ -29,8 +29,8 @@ pub struct Sheet {
     /// The beginning of the file, which has its fonts, and where its objects are.
     start: Vec<u8>,
     places: BTreeMap<u32, Place>,
-    /// Its two fonts as the picture refers to them.
-    fonts: [Vec<u8>; 2],
+    /// Its fonts as the picture refers to them.
+    fonts: Vec<Vec<u8>>,
     /// What the page says about itself, and where the widget is on it.
     page: Vec<u8>,
     rect: Vec<u8>,
@@ -93,7 +93,7 @@ impl Sheet {
         let mut sheet = Self {
             start: b"%PDF-1.7\n".to_vec(),
             places: BTreeMap::new(),
-            fonts: Default::default(),
+            fonts: Vec::new(),
             page: [
                 b"/Type/Page/MediaBox",
                 &sides(page.intersected_crop_box())[..],
@@ -107,16 +107,17 @@ impl Sheet {
         };
         let mut copies = Copies::default();
         let style = &found.style;
-        for (nth, font) in [style.font, style.fallback].into_iter().enumerate() {
-            let Some(face) = form.faces.get(font) else {
-                continue;
-            };
-            let value = face
-                .dictionary()
-                .or_else(|| font_in_file(pdf, &face.source));
+        let fonts = form.field(field).into_iter();
+        for font in fonts.flat_map(|field| field.fonts(style)) {
+            let mut written = Vec::new();
+            let value = form.faces.get(font).and_then(|face| {
+                let own = || font_in_file(pdf, &face.source);
+                face.dictionary().or_else(own)
+            });
             if let Some(value) = value {
-                value.write(&mut sheet.fonts[nth], &mut copies);
+                value.write(&mut written, &mut copies);
             }
+            sheet.fonts.push(written);
         }
         while let Some((id, new)) = copies.todo.pop_front() {
             let mut body = Vec::new();
@@ -161,17 +162,17 @@ impl Sheet {
     pub fn file(&self, value: &FieldValue, moved: [f32; 2]) -> Option<Arc<[u8]>> {
         let field = self.form.field(self.field)?;
         let drawing = self.form.drawing(field, self.widget, value, moved)?;
-        let fonts = drawing.fonts.iter().zip(&self.fonts).enumerate();
-        let fonts = fonts.filter(|(_, (used, _))| used.is_some());
-        let fonts: Vec<_> = fonts
-            .map(|(nth, (_, font))| (format!("F{nth}").into_bytes(), Value::Written(font.clone())))
-            .collect();
+        let fonts = drawing.fonts.keys().filter_map(|nth| {
+            let font = Value::Written(self.fonts.get(*nth)?.clone());
+            Some((format!("F{nth}").into_bytes(), font))
+        });
+        let fonts: Vec<_> = fonts.collect();
         let style = &field.widgets.get(self.widget)?.style;
 
         let mut file = Self {
             form: Arc::clone(&self.form),
             places: self.places.clone(),
-            fonts: Default::default(),
+            fonts: Vec::new(),
             page: Vec::new(),
             rect: Vec::new(),
             start: self.start.clone(),

@@ -234,42 +234,88 @@ fn is_widget(dict: &Dict<'_>) -> bool {
     dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(WIDGET)
 }
 
+/// Returns whether a dictionary says what is in a field, whether somebody can make sense of it or
+/// not.
+fn has_value(dict: &Dict<'_>) -> bool {
+    fn is_said(value: &Object<'_>, depth: usize) -> bool {
+        match value {
+            Object::Null(_) => false,
+            // Some programs write an empty text as a mark for its encoding alone.
+            Object::String(text) => !decode_text(text.as_bytes()).is_empty(),
+            // That is what buttons have that are switched off.
+            Object::Name(name) => !matches!(name.as_ref(), b"" | b"Off"),
+            Object::Array(all) => {
+                depth < MAX_DEPTH && {
+                    let mut all = all.filter_iter::<Object<'_>>();
+                    all.any(|value| is_said(&value, depth + 1))
+                }
+            }
+            Object::Dict(dict) => dict.entries().next().is_some(),
+            Object::Stream(stream) => stream.decoded().map_or(true, |data| !data.is_empty()),
+            Object::Boolean(_) | Object::Number(_) => true,
+        }
+    }
+    let marked = dict.get::<Array<'_>>(I);
+    dict.contains_key(RV)
+        || marked.is_some_and(|marked| marked.raw_iter().next().is_some())
+        || dict
+            .get::<Object<'_>>(V)
+            .is_some_and(|value| is_said(&value, 0))
+}
+
 /// The fonts of the form by where they are, each of them once.
 #[derive(Default)]
 struct Fonts<'a> {
-    found: Vec<(Source, Option<Dict<'a>>)>,
+    found: Vec<FoundFont<'a>>,
+}
+
+struct FoundFont<'a> {
+    source: Source,
+    dict: Option<Dict<'a>>,
+    /// Whether only pictures in the file are written with it.
+    is_spare: bool,
 }
 
 impl<'a> Fonts<'a> {
     fn add(&mut self, source: Source, dict: Option<Dict<'a>>) -> usize {
-        let known = self.found.iter().position(|(other, _)| *other == source);
-        known.unwrap_or_else(|| {
-            self.found.push((source, dict));
-            self.found.len() - 1
-        })
+        self.add_as(source, dict, false)
+    }
+
+    fn add_as(&mut self, source: Source, dict: Option<Dict<'a>>, is_spare: bool) -> usize {
+        let known = self.found.iter().position(|other| other.source == source);
+        if let Some(known) = known {
+            self.found[known].is_spare &= is_spare;
+            return known;
+        }
+        self.found.push(FoundFont {
+            source,
+            dict,
+            is_spare,
+        });
+        self.found.len() - 1
     }
 
     /// Reads all of them. One that cannot be used is replaced by a similar one.
     fn read(&self) -> Vec<Face> {
         let reader = face::Reader::new();
-        let faces = self
-            .found
-            .iter()
-            .map(|(source, dict)| match (source, dict) {
-                (Source::Standard(nth), _) => reader.standard(*nth),
-                (source, dict) => {
-                    let face = dict
-                        .as_ref()
-                        .and_then(|dict| reader.read(dict, source.clone()));
-                    face.unwrap_or_else(|| {
-                        let name = dict
-                            .as_ref()
-                            .and_then(|dict| dict.get::<Name<'_>>(b"BaseFont"));
-                        let name = name.map_or_else(Vec::new, |name| name.as_ref().to_vec());
-                        reader.standard(face::standard_like(&name))
-                    })
+        let faces = self.found.iter().map(|font| {
+            if let Source::Standard(nth) = font.source {
+                return reader.standard(nth);
+            }
+            // One that has next to nothing is there for a few words of the form itself. But a
+            // picture can have a font for a single character that all others lack.
+            let least = if font.is_spare { 1 } else { 2 };
+            let dict = font.dict.as_ref();
+            let face = dict.and_then(|dict| reader.read(dict, font.source.clone(), least));
+            face.unwrap_or_else(|| {
+                if font.is_spare {
+                    return Face::empty(font.source.clone());
                 }
-            });
+                let name = dict.and_then(|dict| dict.get::<Name<'_>>(b"BaseFont"));
+                let name = name.map_or_else(Vec::new, |name| name.as_ref().to_vec());
+                reader.standard(face::standard_like(&name))
+            })
+        });
         faces.collect()
     }
 }
@@ -336,6 +382,8 @@ impl<'a> Reader<'a> {
                 let flags = dict.get::<u32>(F).unwrap_or(0);
                 let field = &mut fields[field];
                 field.is_locked |= flags & FIXED_CONTENT != 0;
+                let mut way = tree.up(*place).map(|up| &tree.branches[up].dict);
+                field.had_value |= way.any(has_value);
                 let between = tree.up(*place).take_while(|up| *up != node).skip(1);
                 let between = between.filter_map(|up| tree.branches[up].id).collect();
                 field.widgets.push(Widget {
@@ -352,6 +400,7 @@ impl<'a> Reader<'a> {
         for field in &mut fields {
             number_states(field);
             self.finish(field, &dicts);
+            field.spare = self.spare_fonts(field, &dicts);
         }
         let order = self.order(&fields);
         (fields, order)
@@ -426,19 +475,26 @@ impl<'a> Reader<'a> {
         let dict = &tree.branches[node].dict;
         let indices = tree.inherited(place, |dict| dict.get::<Array<'_>>(I));
         let top = tree.inherited(place, |dict| dict.get::<u32>(TI));
-        let value = read_value(&kind, value, indices.as_ref(), top.unwrap_or(0));
-        let is_button = matches!(kind, FieldKind::CheckBox | FieldKind::Radio { .. });
-        let rich_text = tree.inherited(place, |dict| dict.contains_key(RV).then_some(()));
-        let has_rich_text = rich_text.is_some();
+        let mut value = read_value(&kind, value, indices.as_ref(), top.unwrap_or(0));
+        let mut is_too_long = false;
+        if let FieldValue::Text(text) = &value
+            && let Some((end, _)) = text.char_indices().nth(MAX_FIELD_TEXT)
+        {
+            // The rest would be lost with any change.
+            is_too_long = true;
+            value = FieldValue::text(&text[..end]);
+        }
         let label = text(dict, TU, MAX_NAME).or_else(|| text(dict, T, MAX_NAME));
         Some(Field {
             label: label.unwrap_or_default().into(),
-            had_value: !is_button && !value.is_empty() || has_rich_text,
-            is_locked: has(flag::READ_ONLY) || self.locks.contains(&name),
+            had_value: false,
+            is_locked: has(flag::READ_ONLY) || self.locks.contains(&name) || is_too_long,
             is_required: has(flag::REQUIRED),
             // For boxes, that has always been so.
             is_in_unison: matches!(kind, FieldKind::CheckBox) || has(flag::IN_UNISON),
             is_undrawn: false,
+            has_drawn_text: false,
+            spare: Vec::new(),
             name,
             kind,
             value,
@@ -549,6 +605,57 @@ impl<'a> Reader<'a> {
         (font, fallback)
     }
 
+    /// Returns the fonts of the pictures that the file has of a field, if its text has characters
+    /// that the standard fonts lack. Programs bring a font of their own for these, and the form
+    /// itself does not know it.
+    fn spare_fonts(
+        &mut self,
+        field: &Field,
+        dicts: &HashMap<(u32, usize), &Dict<'a>>,
+    ) -> Vec<usize> {
+        /// More than that are not there for the text of one field.
+        const MOST: usize = 8;
+        let is_usual = |text: &str| text.chars().all(|c| c.is_control() || face::is_usual(c));
+        let labels = field.kind.options().iter().map(|option| &*option.label);
+        let shown = field.shown(&field.value);
+        let is_text = field.kind.is_written() || !field.kind.options().is_empty();
+        if !is_text || labels.chain([&*shown]).all(is_usual) {
+            return Vec::new();
+        }
+        let mut spare = Vec::new();
+        for widget in &field.widgets {
+            let dict = dicts.get(&(widget.page, widget.index));
+            let pictures = dict.and_then(|dict| dict.get::<Dict<'_>>(AP));
+            let Some(pictures) = pictures else { continue };
+            let Some(picture) = pictures.get_ref(N).map(ObjectIdentifier::from) else {
+                continue;
+            };
+            let stream = self.pdf.xref().get::<Stream<'_>>(picture);
+            let resources = stream.and_then(|stream| stream.dict().get::<Dict<'_>>(RESOURCES));
+            let fonts = resources.and_then(|resources| resources.get::<Dict<'_>>(FONT));
+            for name in fonts.iter().flat_map(Dict::keys) {
+                let fonts = fonts.as_ref().and_then(|fonts| {
+                    let dict = fonts.get::<Dict<'_>>(name.as_ref())?;
+                    Some((fonts.get_ref(name.as_ref()), dict))
+                });
+                let Some((id, dict)) = fonts else { continue };
+                if dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Type3") {
+                    continue;
+                }
+                let source = match id {
+                    Some(id) => Source::Object(id.into()),
+                    None => Source::InPicture(picture, name.as_ref().to_vec()),
+                };
+                let font = self.fonts.add_as(source, Some(dict), true);
+                let is_known = [widget.style.font, widget.style.fallback].contains(&font);
+                if !is_known && !spare.contains(&font) && spare.len() < MOST {
+                    spare.push(font);
+                }
+            }
+        }
+        spare
+    }
+
     /// Fits value and widgets of a field together, now that all of them are there.
     fn finish(&self, field: &mut Field, dicts: &HashMap<(u32, usize), &Dict<'a>>) {
         let dict = |widget: &Widget| dicts.get(&(widget.page, widget.index)).copied();
@@ -596,6 +703,7 @@ impl<'a> Reader<'a> {
                 (FieldKind::CheckBox | FieldKind::Radio { .. } | FieldKind::PushButton, _) => false,
                 (_, _) => {
                     field.had_value |= has_text;
+                    field.has_drawn_text |= has_text;
                     self.needs_pictures && (has_text || !field.value.is_empty())
                 }
             };
@@ -746,23 +854,21 @@ fn state_name(widget: &Dict<'_>) -> Vec<u8> {
 
 /// Reads an option: its text, or its value and its text.
 fn choice(option: Object<'_>) -> Option<Choice> {
-    let read = |text: PdfString<'_>| -> Arc<str> {
-        let text = clean(&decode_text(text.as_bytes()));
-        text.chars().take(MAX_NAME).collect::<String>().into()
+    let read = |text: PdfString<'_>| clean(&decode_text(text.as_bytes()));
+    // What goes into the file has to be whole.
+    let choice = |value: String, label: Option<String>| {
+        let label = label.as_ref().unwrap_or(&value);
+        let label: String = label.chars().take(MAX_NAME).collect();
+        Some(Choice {
+            label: label.into(),
+            value: value.into(),
+        })
     };
     match option {
-        Object::String(text) => {
-            let text = read(text);
-            Some(Choice {
-                value: Arc::clone(&text),
-                label: text,
-            })
-        }
+        Object::String(text) => choice(read(text), None),
         Object::Array(pair) => {
             let mut pair = pair.filter_iter::<PdfString<'_>>().map(read);
-            let value = pair.next()?;
-            let label = pair.next().unwrap_or_else(|| Arc::clone(&value));
-            Some(Choice { value, label })
+            choice(pair.next()?, pair.next())
         }
         _ => None,
     }
@@ -775,25 +881,10 @@ fn read_value(
     indices: Option<&Array<'_>>,
     top: u32,
 ) -> FieldValue {
-    let plain = |value: &Object<'_>| -> String {
-        let text = match value {
-            Object::String(text) => decode_text(text.as_bytes()),
-            Object::Name(name) => String::from_utf8_lossy(name.as_ref()).into_owned(),
-            // Long texts can be in a stream.
-            Object::Stream(stream) => stream
-                .decoded()
-                .map_or_else(|_| String::new(), |data| decode_text(&data)),
-            _ => String::new(),
-        };
-        clean(&text).chars().take(MAX_FIELD_TEXT).collect()
-    };
     match kind {
         FieldKind::Combo { options, .. } | FieldKind::List { options, .. } => {
             let texts: Vec<String> = match &value {
-                Some(Object::Array(all)) => {
-                    all.filter_iter::<Object<'_>>().map(|v| plain(&v)).collect()
-                }
-                Some(value) => vec![plain(value)],
+                Some(value) => texts(value),
                 None => Vec::new(),
             };
             let marked: Vec<u32> = indices
@@ -835,8 +926,33 @@ fn read_value(
                 },
             }
         }
-        _ => FieldValue::text(value.as_ref().map(plain).unwrap_or_default()),
+        _ => FieldValue::text(value.as_ref().map(texts).unwrap_or_default().join(", ")),
     }
+}
+
+/// Returns what a value of a field says: its text, or all of those in a list. Everything else has
+/// none.
+pub fn texts(value: &Object<'_>) -> Vec<String> {
+    let text = match value {
+        Object::Array(all) => {
+            let all = all.filter_iter::<Object<'_>>();
+            let is_list = |value: &Object<'_>| matches!(value, Object::Array(_));
+            return all
+                .filter(|v| !is_list(v))
+                .flat_map(|v| texts(&v))
+                .collect();
+        }
+        Object::String(text) => decode_text(text.as_bytes()),
+        Object::Name(name) => String::from_utf8_lossy(name.as_ref()).into_owned(),
+        Object::Number(number) => number.as_f64().to_string(),
+        // Long texts can be in a stream.
+        Object::Stream(stream) => {
+            let data = stream.decoded();
+            data.map_or_else(|_| String::new(), |data| decode_text(&data))
+        }
+        _ => return Vec::new(),
+    };
+    vec![clean(&text)]
 }
 
 /// Reads a text of a dictionary on one line, or returns `None` if it is missing or empty.

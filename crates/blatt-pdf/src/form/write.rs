@@ -11,15 +11,17 @@ use blatt_crypt::{decode_text, encode_text};
 use hayro_syntax::Pdf;
 use hayro_syntax::object::dict::keys::{
     ACRO_FORM, AP, AS, BTN, CH, CONTENTS, DR, DV, F, FIELDS, FONT, FT, I, M, N, NEED_APPEARANCES,
-    RV, TI, TX, V, XFA,
+    RESOURCES, RV, TI, TX, V, XFA,
 };
-use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, String as PdfString};
+use hayro_syntax::object::{
+    Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream, String as PdfString,
+};
 
 use super::draw::Drawing;
 use super::face::Source;
 use super::style::{Style, raw};
-use super::tree::{Picture, picture};
-use super::{Field, FieldId, FieldKind, FieldValue, Form, Node, Widget};
+use super::tree::{Picture, picture, texts};
+use super::{Choice, Field, FieldId, FieldKind, FieldValue, Form, Node, Widget};
 use crate::EditError;
 use crate::traces::Entries;
 use crate::value::Value;
@@ -30,29 +32,54 @@ use crate::write::Reference;
 const NEEDS_RENDERING: &[u8] = b"NeedsRendering";
 /// The flag of annotations that nobody gets to see.
 const HIDDEN: i64 = 1 << 1;
-/// Entries that the standard has for fields and widgets, and that have strings in them. All others
-/// can be a copy of the value.
-const KNOWN: [&[u8]; 20] = [
-    b"T",
-    b"TU",
-    b"TM",
-    b"DA",
-    b"DS",
-    b"V",
-    b"DV",
-    b"NM",
+/// All entries that the standard has for annotations, widgets and fields. Others can be a copy of the
+/// value.
+const KNOWN: [&[u8]; 45] = [
+    b"Type",
+    b"Subtype",
+    b"Rect",
     b"Contents",
-    b"Parent",
-    b"Kids",
     b"P",
-    b"Opt",
+    b"NM",
+    b"M",
+    b"F",
     b"AP",
+    b"AS",
+    b"Border",
+    b"C",
+    b"StructParent",
+    b"OC",
+    b"AF",
+    b"ca",
+    b"CA",
+    b"BM",
+    b"Lang",
+    b"H",
     b"MK",
     b"A",
     b"AA",
+    b"BS",
+    b"Parent",
+    b"FT",
+    b"Kids",
+    b"T",
+    b"TU",
+    b"TM",
+    b"Ff",
+    b"V",
+    b"DV",
+    b"DA",
+    b"Q",
+    b"DS",
+    b"RV",
+    b"MaxLen",
+    b"Opt",
+    b"TI",
+    b"I",
     b"Lock",
     b"SV",
-    b"OC",
+    b"BE",
+    b"PMD",
 ];
 /// How deep lists and dictionaries of other programs are searched.
 const DEPTH: u32 = 4;
@@ -77,6 +104,68 @@ pub struct Change<'a> {
     pub entries: Entries<'a>,
     /// Entries that no standard knows, and that go.
     private: Vec<Vec<u8>>,
+}
+
+/// What a field says in the opened file, in all words that can stand for it.
+struct Old {
+    texts: Vec<String>,
+    /// Whether these are only the names of states. The file has to go on naming them, in the pictures
+    /// and for screen readers, whatever is switched on.
+    are_states: bool,
+}
+
+impl Old {
+    /// Returns whether a text is one of them.
+    fn is(&self, text: &str) -> bool {
+        let text = crate::existing::clean(text);
+        let text = text.trim();
+        !text.is_empty() && self.texts.iter().any(|old| old.trim() == text)
+    }
+
+    /// Returns whether one of them is somewhere in an object. References in there lead to other
+    /// objects.
+    fn is_in(&self, object: &Object<'_>, depth: u32) -> bool {
+        let is_in = |item: MaybeRef<Object<'_>>| match item {
+            MaybeRef::NotRef(item) => depth > 0 && self.is_in(&item, depth - 1),
+            MaybeRef::Ref(_) => false,
+        };
+        match object {
+            Object::String(text) => self.is(&decode_text(text.as_bytes())),
+            Object::Name(name) => self.is(&String::from_utf8_lossy(name.as_ref())),
+            Object::Array(list) => list.raw_iter().any(is_in),
+            Object::Dict(dict) => dict.entries().any(|(_, entry)| is_in(entry)),
+            _ => false,
+        }
+    }
+
+    /// Returns what has to go from an object of the field because it says the same. The objects above
+    /// it have other fields below them.
+    fn traces_in<'a>(&self, dict: &Dict<'a>, is_above: bool) -> Change<'a> {
+        let mut gone: Vec<&'static [u8]> = Vec::new();
+        if !self.are_states {
+            // What the form begins with is nobody's input. But if it is the same, nobody can tell.
+            let usual = dict.get::<Object<'_>>(DV);
+            let usual = usual.as_ref().map(texts).unwrap_or_default();
+            gone.extend(usual.iter().any(|text| self.is(text)).then_some(DV));
+            // And some programs note the value as a description once more.
+            let about = dict.get::<PdfString<'_>>(CONTENTS);
+            let is_same = about.is_some_and(|about| self.is(&decode_text(about.as_bytes())));
+            gone.extend(is_same.then_some(CONTENTS));
+        }
+        if !is_above && dict.contains_key(M) {
+            gone.push(M);
+        }
+        let keys = dict.entries().map(|(key, _)| key.as_ref().to_vec());
+        let others = keys.filter(|key| !KNOWN.contains(&key.as_slice()));
+        let copies = others.filter(|key| {
+            let entry = dict.get::<Object<'_>>(key);
+            entry.is_some_and(|entry| self.is_in(&entry, DEPTH))
+        });
+        Change {
+            entries: gone.into_iter().map(|key| (key, None)).collect(),
+            private: copies.collect(),
+        }
+    }
 }
 
 impl<'a> Change<'a> {
@@ -134,11 +223,12 @@ pub fn fill<'a>(
         new,
         filled: Filled::default(),
         fonts: HashMap::new(),
+        has_boxes: false,
     };
     for (id, value) in &filling.values {
         let field = form.field(*id);
         let field = field.ok_or(EditError::InvalidChanges("a field that does not exist"))?;
-        check(form, *id, field, value)?;
+        check(field, value)?;
         // One that goes with its pages takes its value along.
         if writer.is_there(field) {
             writer.fill(field, value)?;
@@ -148,9 +238,15 @@ pub fn fill<'a>(
     let undrawn = form.undrawn().filter(|id| !filling.values.contains_key(id));
     let undrawn: Vec<_> = undrawn.filter(|_| filling.draws_fields).collect();
     for id in &undrawn {
-        if let Some(field) = form.field(*id) {
-            writer.draw(field, &field.value, false)?;
+        let Some(field) = form.field(*id) else {
+            continue;
+        };
+        // An outdated picture with all characters is better than one with boxes.
+        if field.has_drawn_text && !form.unwritable(*id, &field.shown(&field.value)).is_empty() {
+            writer.has_boxes = true;
+            continue;
         }
+        writer.draw(field, &field.value, false)?;
     }
     for field in filling.hidden.iter().filter_map(|id| form.field(*id)) {
         writer.hide(field)?;
@@ -159,14 +255,18 @@ pub fn fill<'a>(
     if has_values && form.has_xfa {
         writer.filled.form.insert(XFA, None);
     }
-    // All pictures are right now, and programs that draw their own would show something else.
-    if form.needs_pictures && filling.draws_fields && (has_values || !undrawn.is_empty()) {
+    // All pictures are right now, and programs that draw their own would show something else. But if
+    // there are boxes in them, others may have the fonts for it.
+    let is_drawn = filling.draws_fields && !writer.has_boxes;
+    if form.needs_pictures && is_drawn && (has_values || !undrawn.is_empty()) {
         writer.filled.form.insert(NEED_APPEARANCES, None);
     }
     Ok(writer.filled)
 }
 
-fn check(form: &Form, id: FieldId, field: &Field, value: &FieldValue) -> Result<(), EditError> {
+/// Makes sure that a field can get a value. Characters that no font has are no reason against it: the
+/// value has them, and the picture shows that there is something.
+pub fn check(field: &Field, value: &FieldValue) -> Result<(), EditError> {
     let problem = if !field.is_open() {
         "a value into a field that is locked"
     } else if !field.fits(value) {
@@ -179,10 +279,8 @@ fn check(form: &Form, id: FieldId, field: &Field, value: &FieldValue) -> Result<
             } => most as usize,
             _ => super::MAX_FIELD_TEXT,
         };
-        if text.chars().count() > most {
+        if text.chars().count() > most && !field.is_left_over(text) {
             "more text than a field can have"
-        } else if !form.unwritable(id, text).is_empty() {
-            "characters that the fonts do not have"
         } else {
             return Ok(());
         }
@@ -200,6 +298,8 @@ struct Writer<'a, 'f, New> {
     filled: Filled<'a>,
     /// Standard fonts that have been added to the file, by their places in the form.
     fonts: HashMap<usize, Reference>,
+    /// Whether some picture has boxes in place of characters that no font has.
+    has_boxes: bool,
 }
 
 impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
@@ -221,16 +321,13 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
 
     /// Gives a field another value, which goes into all objects that stand for it.
     fn fill(&mut self, field: &Field, value: &FieldValue) -> Result<(), EditError> {
-        let old = match &field.value {
-            FieldValue::Text(text) => text.as_ref(),
-            _ => "",
-        };
+        let old = self.old(field);
         let entries = || value_entries(field, value);
         for node in &field.nodes {
             self.entries(node.id).extend(entries());
-            self.forget(node.id, old, false);
+            self.forget(node.id, &old, false);
             for above in &node.above {
-                self.forget(*above, old, true);
+                self.forget(*above, &old, true);
             }
             self.list(node);
         }
@@ -245,54 +342,59 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
                 let gone = [V, RV, I].into_iter().filter(has).map(|key| (key, None));
                 let gone: Vec<_> = gone.collect();
                 self.entries(id).extend(gone);
-                self.forget(id, old, false);
+                self.forget(id, &old, false);
             }
             self.filled.refilled.extend(widget.id);
         }
-        if !old.is_empty() {
-            self.filled.overwritten.push(old.to_owned());
+        self.draw(field, value, true)?;
+        if !old.are_states {
+            self.filled.overwritten.extend(old.texts);
         }
-        self.draw(field, value, true)
+        Ok(())
+    }
+
+    /// Returns everything that the file says in a field, also if the field cannot have such a value
+    /// and Blatt makes nothing of it.
+    fn old(&self, field: &Field) -> Old {
+        let nodes = field.nodes.iter();
+        let nodes = nodes.flat_map(|node| node.above.iter().chain([&node.id]));
+        let widgets = field.widgets.iter();
+        let between = widgets.clone().flat_map(|widget| &widget.between);
+        let dicts = nodes.chain(between).filter_map(|id| self.dict(*id));
+        let dicts = dicts.chain(widgets.filter_map(|widget| self.widget_dict(widget)));
+        let values = dicts.filter_map(|dict| dict.get::<Object<'_>>(V));
+        let mut found: Vec<String> = values.flat_map(|value| texts(&value)).collect();
+        found.push(field.shown(&field.value).to_string());
+        if let FieldValue::Options { chosen, .. } = &field.value {
+            // An option has a value and a label, and both can be somewhere.
+            let options = field.kind.options();
+            let is_old = |(nth, option): &(usize, &Choice)| {
+                let is_named = |text: &String| **text == *option.value || **text == *option.label;
+                chosen.contains(&(*nth as u32)) || found.iter().any(is_named)
+            };
+            let old = options.iter().enumerate().filter(is_old);
+            let old = old.flat_map(|(_, option)| [&option.value, &option.label]);
+            let old: Vec<String> = old.map(|text| text.to_string()).collect();
+            found.extend(old);
+        }
+        let are_states = matches!(field.value, FieldValue::Button(_));
+        // That is what all buttons have that are switched off.
+        found.retain(|text| !text.trim().is_empty() && !(are_states && text == "Off"));
+        found.sort_unstable();
+        found.dedup();
+        Old {
+            texts: found,
+            are_states,
+        }
     }
 
     /// Takes away what else an object of a field can say about its old value.
-    fn forget(&mut self, id: ObjectIdentifier, old: &str, is_above: bool) {
+    fn forget(&mut self, id: ObjectIdentifier, old: &Old, is_above: bool) {
         let Some(dict) = self.dict(id) else { return };
-        let mut gone: Vec<&'static [u8]> = Vec::new();
-        if !old.is_empty() {
-            let is_old = |key: &[u8]| {
-                let text = dict.get::<PdfString<'_>>(key);
-                text.is_some_and(|text| is_same_text(&decode_text(text.as_bytes()), old))
-            };
-            // What the form begins with is nobody's input. But if it is the same, nobody can tell.
-            // And some programs note the value as a description once more.
-            gone.extend([DV, CONTENTS].into_iter().filter(|key| is_old(key)));
-        }
-        if !is_above && dict.contains_key(M) {
-            gone.push(M);
-        }
-        self.entries(id)
-            .extend(gone.into_iter().map(|key| (key, None)));
-        if !old.is_empty() {
-            self.keep_out(id, &dict, old);
-        }
-    }
-
-    /// Takes those entries of an object away that no standard knows and that repeat its old value.
-    fn keep_out(&mut self, id: ObjectIdentifier, dict: &Dict<'a>, old: &str) {
-        let others = dict.entries().map(|(key, _)| key.as_ref().to_vec());
-        let others = others.filter(|key| !KNOWN.contains(&key.as_slice()));
-        let copies = others.filter(|key| {
-            let entry = dict.get::<Object<'_>>(key);
-            entry.is_some_and(|entry| repeats(&entry, old, DEPTH))
-        });
-        let copies: Vec<_> = copies.collect();
-        self.filled
-            .changed
-            .entry(id)
-            .or_default()
-            .private
-            .extend(copies);
+        let traces = old.traces_in(&dict, is_above);
+        let change = self.filled.changed.entry(id).or_default();
+        change.entries.extend(traces.entries);
+        change.private.extend(traces.private);
     }
 
     /// Notes that the form has to list a field, if it does not do so.
@@ -368,6 +470,7 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
                     let Some(drawing) = self.form.drawing(field, nth, value, [0.0; 2]) else {
                         continue;
                     };
+                    self.has_boxes |= drawing.has_boxes;
                     let picture = self.add_picture(&widget.style, drawing)?;
                     // Other ones, for when the mouse is on it, can have the old text.
                     let pictures = Value::Dict(vec![(N.to_vec(), Value::New(picture))]);
@@ -396,7 +499,7 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
         &mut self,
         field: &Field,
         widget: &Widget,
-        mut entries: Entries<'a>,
+        entries: Entries<'a>,
         is_new: bool,
         value: &FieldValue,
     ) -> Result<(), EditError> {
@@ -407,15 +510,16 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
         let Some(dict) = self.widget_dict(widget) else {
             return Ok(());
         };
+        let mut change = Change::default();
         if is_new {
-            entries.extend(value_entries(field, value));
-            entries.insert(M, None);
+            change = self.old(field).traces_in(&dict, false);
+            change.entries.extend(value_entries(field, value));
         }
+        change.entries.extend(entries);
         let place = (widget.page as usize, widget.index);
         let reference = (self.new)()?;
-        self.filled
-            .added
-            .push((reference, Value::with(&dict, entries)));
+        let whole = Value::with(&dict, Entries::new());
+        self.filled.added.push((reference, change.apply(whole)));
         self.filled.moved.insert(place, reference);
         self.filled.new_fields.push(reference);
         Ok(())
@@ -461,11 +565,9 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
 
     fn add_picture(&mut self, style: &Style, drawing: Drawing) -> Result<Reference, EditError> {
         let mut fonts = Vec::new();
-        for (nth, font) in drawing.fonts.into_iter().enumerate() {
-            if let Some(font) = font {
-                let font = self.font(font)?;
-                fonts.push((format!("F{nth}").into_bytes(), font));
-            }
+        for (nth, font) in drawing.fonts {
+            let font = self.font(font)?;
+            fonts.push((format!("F{nth}").into_bytes(), font));
         }
         let picture = (self.new)()?;
         let entries = Box::new(picture_entries(style, fonts));
@@ -511,25 +613,6 @@ fn kind_name(kind: &FieldKind) -> Option<&'static [u8]> {
         FieldKind::Combo { .. } | FieldKind::List { .. } => CH,
         FieldKind::Signature => return None,
     })
-}
-
-/// Returns whether two texts are the same but for how their lines end.
-fn is_same_text(a: &str, b: &str) -> bool {
-    crate::existing::clean(a) == crate::existing::clean(b)
-}
-
-/// Returns whether a text is somewhere in an object. References in there lead to other objects.
-fn repeats(object: &Object<'_>, text: &str, depth: u32) -> bool {
-    let is_in = |item: MaybeRef<Object<'_>>| match item {
-        MaybeRef::NotRef(item) => depth > 0 && repeats(&item, text, depth - 1),
-        MaybeRef::Ref(_) => false,
-    };
-    match object {
-        Object::String(other) => is_same_text(&decode_text(other.as_bytes()), text),
-        Object::Array(list) => list.raw_iter().any(is_in),
-        Object::Dict(dict) => dict.entries().any(|(_, entry)| is_in(entry)),
-        _ => false,
-    }
 }
 
 /// Returns the entries of a field with this value.
@@ -615,6 +698,11 @@ pub fn font_in_file<'a>(pdf: &'a Pdf, source: &Source) -> Option<Value<'a>> {
             let form = catalog.get::<Dict<'_>>(ACRO_FORM)?;
             let fonts = form.get::<Dict<'_>>(DR)?.get::<Dict<'_>>(FONT)?;
             raw(&fonts, name).map(Value::Old)
+        }
+        Source::InPicture(picture, name) => {
+            let picture = pdf.xref().get::<Stream<'_>>(*picture)?;
+            let resources = picture.dict().get::<Dict<'_>>(RESOURCES)?;
+            raw(&resources.get::<Dict<'_>>(FONT)?, name).map(Value::Old)
         }
         Source::Standard(_) => None,
     }

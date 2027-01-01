@@ -239,7 +239,7 @@ fn change_annotations(original: &Original) {
 }
 
 /// Files with forms: one with a field of each kind, one where everything hangs together in the wrong
-/// way, one without pictures, and an encrypted one.
+/// way, one without pictures, one with a font that only a picture has, and an encrypted one.
 fn forms() -> Vec<Arc<[u8]>> {
     let widget = "/Type /Annot /Subtype /Widget /F 4 /MK << /BC [0 0 0] /BG [1] /R 90 >>";
     let objects = [
@@ -261,9 +261,29 @@ fn forms() -> Vec<Arc<[u8]>> {
         "{} /Fields [@0 @4 @5 @4] /NeedAppearances true",
         form::FONTS
     );
+    // Nobody needs the font of the picture but this text.
+    let own = [
+        format!(
+            "<< {widget} /FT /Tx /T (a) /Rect [9 9 90 30] /V <FEFF0141> /DV (z9) /MaxLen 1 \
+             /Copy [(z9) << /Of /z9 >>] /AP << /N @1 >> >>"
+        ),
+        form::stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 81 21] /Resources << /Font << /Own << \
+             /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences \
+             [1 /Lslash] >> >> >> >>",
+            "BT /Own 9 Tf <01> Tj ET",
+        ),
+        format!(
+            "<< {widget} /FT /Ch /Ff 131072 /T (b) /Rect [9 40 90 60] /Copy (Zebra) /DV (z9) \
+             /Opt [[(z9) (Zebra)] [(l9) <FEFF0416>]] /V (z9) >>"
+        ),
+    ];
+    let page_of_own = ("/MediaBox [0 0 99 99]", &[0, 2][..]);
+    let entries_of_own = format!("{} /Fields [@0 @2]", form::FONTS);
     vec![
         form::sample(),
         form::file(&entries, &[page, page], &objects),
+        form::file(&entries_of_own, &[page_of_own], &own),
         locked::FORMS[0].2.into(),
     ]
 }
@@ -296,9 +316,9 @@ fn fill(data: Vec<u8>) -> usize {
             }
             FieldKind::Text { max_len, .. } => {
                 let most = max_len.map_or(usize::MAX, |most| most as usize);
-                let text: String = "Größe 1\nx".chars().take(most).collect();
-                let missing = form.unwritable(id, &text);
-                FieldValue::text(text.replace(|c| missing.contains(&c), ""))
+                let text: String = "ŁжGröße 1\nx".chars().take(most).collect();
+                form.unwritable(id, &text);
+                FieldValue::text(text)
             }
             _ => continue,
         };

@@ -16,6 +16,7 @@ use hayro_syntax::object::dict::keys::{
 use hayro_syntax::object::{Dict, MaybeRef, Object, ObjectIdentifier, String as PdfString};
 
 use super::{Entries, Found, MAX_DEPTH, Search};
+use crate::existing::clean;
 use crate::value::Value;
 
 /// What an element says in words. The attributes can have the summary of a table.
@@ -176,7 +177,7 @@ impl<'a> Search<'a, '_> {
         let Some(words) = element.get::<PdfString<'_>>(key) else {
             return false;
         };
-        let words = decode_text(words.as_bytes());
+        let words = clean(&decode_text(words.as_bytes()));
         let mut values = self.filled.overwritten.iter();
         values.any(|value| match value.chars().count() {
             LONG.. => words.contains(value),

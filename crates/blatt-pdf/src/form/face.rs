@@ -48,6 +48,8 @@ pub enum Source {
     Object(ObjectIdentifier),
     /// Entry in the fonts of the form that is no object of its own.
     Named(Vec<u8>),
+    /// The same in the fonts of a picture, which is this object.
+    InPicture(ObjectIdentifier, Vec<u8>),
     Standard(usize),
 }
 
@@ -74,6 +76,17 @@ pub struct Face {
 }
 
 impl Face {
+    /// Creates a font without any characters.
+    pub fn empty(source: Source) -> Self {
+        Self {
+            source,
+            letters: HashMap::new(),
+            ascent: USUAL[0],
+            descent: USUAL[1],
+            signs: HashMap::new(),
+        }
+    }
+
     /// Returns whether the font has a character.
     pub fn has(&self, c: char) -> bool {
         self.letters.contains_key(&c)
@@ -121,6 +134,12 @@ fn standard(nth: usize) -> Value<'static> {
         entries.push((b"Encoding".to_vec(), name("WinAnsiEncoding")));
     }
     Value::Dict(entries)
+}
+
+/// Returns whether the standard fonts have a character, as far as Blatt writes with them.
+pub fn is_usual(c: char) -> bool {
+    const MORE: &str = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
+    c.is_ascii() || ('\u{A0}'..='\u{FF}').contains(&c) || MORE.contains(c)
 }
 
 /// Where the fonts with signs instead of letters begin in [`STANDARD`].
@@ -178,8 +197,9 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Reads the font that `dict` describes, or returns `None` if it cannot be written with.
-    pub fn read(&self, dict: &Dict<'a>, source: Source) -> Option<Face> {
+    /// Reads the font that `dict` describes, or returns `None` if it has fewer characters than
+    /// `least`.
+    pub fn read(&self, dict: &Dict<'a>, source: Source, least: usize) -> Option<Face> {
         let read = AssertUnwindSafe(|| {
             let font = self.cache.font(dict, &self.fonts, &self.maps)?;
             let is_wide = dict.get::<Name<'_>>(SUBTYPE).as_deref() == Some(TYPE0);
@@ -188,13 +208,11 @@ impl<'a> Reader<'a> {
                 false => letters(&font),
             };
             let [ascent, descent] = heights(dict);
-            // One that has next to nothing is there for a few words of the form itself.
-            (letters.len() > 1).then_some(Face {
-                source,
+            (letters.len() >= least).then_some(Face {
                 letters,
                 ascent,
                 descent,
-                signs: HashMap::new(),
+                ..Face::empty(source)
             })
         });
         catch_unwind(read).ok().flatten()
@@ -336,6 +354,9 @@ mod tests {
             let face = reader.standard(nth);
             let text = "Azß öÄé €–„“’ 10 % (½) ñçø Œš";
             let missing: String = text.chars().filter(|c| !face.has(*c)).collect();
+            assert_eq!(missing, "", "{name}");
+            let usual = (' '..'\u{FFFF}').filter(|c| is_usual(*c) && !c.is_control());
+            let missing: String = usual.filter(|c| !face.has(*c)).collect();
             assert_eq!(missing, "", "{name}");
             assert!(!face.has('ж') && !face.has('漢') && !face.has('\n'));
         }

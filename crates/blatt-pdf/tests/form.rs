@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blatt_pdf::{
@@ -252,6 +251,143 @@ fn nothing_is_left_of_an_old_value() {
         found(&original.append(&changes).unwrap(), &["usual"]),
         ["usual"]
     );
+}
+
+/// Writes a file with one field to choose from, an element about it for screen readers, and
+/// `entries`.
+fn with_choice(entries: &str) -> Arc<[u8]> {
+    let objects = [
+        format!("<< {WIDGET} /Rect [50 300 250 360] /FT /Ch /T (a) /StructParent 0 {entries} >>"),
+        "<< /Type /StructTreeRoot /K @2 /ParentTree << /Nums [0 @2] >> >>".into(),
+        "<< /Type /StructElem /S /Form /P @1 /Alt (Animal: Zebra) /K << /Type /OBJR /Obj @0 \
+          /Pg @P0 >> >>"
+            .into(),
+    ];
+    form::file_with(
+        &format!("{FONTS} /Fields [@0]"),
+        &[(PAGE, &[0])],
+        &objects,
+        "/StructTreeRoot 4 0 R",
+    )
+}
+
+#[test]
+fn nothing_is_left_of_an_old_choice() {
+    let all = "/Opt [[(z9) (Zebra)] [(l9) (Lion)] [(t9) (Tiger)]]";
+    let copies = "/MyCopy (Zebra) /MyValue (z9) /MyName /z9 /MyList [1 << /Was (Zebra) >>] \
+                  /MyOther (Tiger) /Contents (Zebra)";
+    let (combo, list) = (1 << 17, 1 << 21);
+    let more = "/MyJoined (Zebra, Tiger)";
+    for (flags, value, new_value) in [
+        (combo, "/V (z9) /DV (z9)", options(&[1])),
+        (combo, "/V (Zebra) /DV (Zebra)", options(&[1])),
+        (combo, "/V (z9) /DV (Zebra)", options(&[])),
+        (list, "/V [(z9) (t9)] /I [0 2] /DV [(z9)]", options(&[1])),
+    ] {
+        let has_two = flags == list;
+        let file = with_choice(&format!("/Ff {flags} {all} {value} {copies} {more}"));
+        let original = open(&file);
+        let changes = changes(&original, &[(0, new_value.clone())]);
+        assert!(original.needs_rewrite(&changes), "{value}");
+        let new = original.rewrite(&changes).unwrap();
+        assert_eq!(found(&new, &["Animal"]), [""; 0], "{value}");
+        let pdf = parse(&new);
+        let widget = annotation(&pdf, 0, 0);
+        for key in ["MyCopy", "MyValue", "MyName", "MyList", "DV", "Contents"] {
+            assert!(!widget.contains_key(key.as_bytes()), "{key} of {value}");
+        }
+        // What has not been chosen can stay.
+        for key in ["MyOther", "MyJoined"] {
+            assert_eq!(widget.contains_key(key.as_bytes()), !has_two, "{value}");
+        }
+        // The option itself is still there.
+        let form = form_of(&new);
+        assert_eq!(form.field(0).unwrap().value, new_value);
+        assert_eq!(&*form.field(0).unwrap().kind.options()[0].label, "Zebra");
+    }
+}
+
+#[test]
+fn what_nobody_understands_is_a_value_as_well() {
+    for (entries, seen) in [
+        // None of the options.
+        ("/FT /Ch /Opt [(One) (Lion)] /V (Zebra)", options(&[])),
+        ("/FT /Ch /Opt [(One) (Lion)] /V [(Zebra)]", options(&[])),
+        (
+            "/FT /Ch /Opt [(One) (Lion)] /V << /Was (Zebra) >>",
+            options(&[]),
+        ),
+        (
+            "/FT /Ch /Ff 131072 /Opt [(One)] /V [(Zebra)]",
+            text("Zebra"),
+        ),
+        ("/FT /Tx /V [(Zebra)]", text("Zebra")),
+        ("/FT /Tx /V [[(Zebra)]]", text("")),
+        ("/FT /Tx /V << /Was (Zebra) >>", text("")),
+        ("/FT /Tx /RV (Zebra)", text("")),
+        ("/FT /Btn /V /Zebra /AS /Off", FieldValue::Button(None)),
+    ] {
+        let objects = [format!(
+            "<< {WIDGET} /Rect [50 340 250 360] /T (a) {entries} /Copy (Zebra) >>"
+        )];
+        let file = form::file(&format!("{FONTS} /Fields [@0]"), &[(PAGE, &[0])], &objects);
+        let original = open(&file);
+        let field = original.form().field(0).unwrap().clone();
+        assert_eq!(field.value, seen, "{entries}");
+        let new = match field.kind {
+            FieldKind::CheckBox => FieldValue::Button(Some(0)),
+            FieldKind::List { .. } => options(&[1]),
+            FieldKind::Combo { .. } => options(&[0]),
+            _ => text("new"),
+        };
+        let changes = changes(&original, &[(0, new)]);
+        assert!(original.needs_rewrite(&changes), "{entries}");
+        let new = original.rewrite(&changes).unwrap();
+        // Of values that are no text, nobody knows what a copy of them would look like.
+        let is_read =
+            !entries.contains("Was") && !entries.contains("[[") && !entries.contains("RV");
+        let left: &[&str] = if is_read { &[] } else { &["Zebra"] };
+        assert_eq!(found(&new, &["Zebra"]), left, "{entries}");
+        assert_eq!(found(&new, &["Was"]), [""; 0], "{entries}");
+    }
+    // An empty one is none.
+    for entries in [
+        "/FT /Tx /V ()",
+        "/FT /Tx /V <FEFF>",
+        "/FT /Tx /V null",
+        "/FT /Ch /Opt [(One)] /V [] /I []",
+        "/FT /Ch /Opt [(One)] /V [()]",
+        "/FT /Btn /V /Off /AS /Off",
+    ] {
+        let objects = [format!(
+            "<< {WIDGET} /Rect [50 340 250 360] /T (a) {entries} >>"
+        )];
+        let file = form::file(&format!("{FONTS} /Fields [@0]"), &[(PAGE, &[0])], &objects);
+        let original = open(&file);
+        let new = match original.form().field(0).unwrap().kind {
+            FieldKind::CheckBox => FieldValue::Button(Some(0)),
+            FieldKind::List { .. } => options(&[0]),
+            _ => text("new"),
+        };
+        let changes = changes(&original, &[(0, new)]);
+        assert!(!original.needs_rewrite(&changes), "{entries}");
+    }
+}
+
+#[test]
+fn the_color_of_text_needs_no_spaces() {
+    let objects = [format!(
+        "<< {WIDGET} /Rect [50 340 250 360] /FT /Tx /T (a) /DA (0 0 1 rg/Helv 18 Tf) >>"
+    )];
+    let file = form::file(&format!("{FONTS} /Fields [@0]"), &[(PAGE, &[0])], &objects);
+    for new in filled(&file, &[(0, text("IIIIII"))]) {
+        let tile = draw(&new);
+        let scale = u32::from(SCALE);
+        let all =
+            (42 * scale..58 * scale).flat_map(|y| (52 * scale..90 * scale).map(move |x| (x, y)));
+        let mut pixels = all.map(|(x, y)| blatt_testkit::backend::pixel(&tile, x, y));
+        assert!(pixels.any(|[red, _, blue, _]| red < 20 && blue > 240));
+    }
 }
 
 #[test]
@@ -714,11 +850,175 @@ fn characters_come_from_the_font_that_has_them() {
         assert!(is_marked(&new, [52, 42, 248, 58]));
         assert_eq!(form_of(&new).field(0).unwrap().value, text(words));
     }
-    let wrong = changes(&original, &[(0, text("ж"))]);
-    assert!(matches!(
-        original.append(&wrong),
-        Err(EditError::InvalidChanges(_))
-    ));
+}
+
+/// A field that says “Łódł”, in a picture with a font of its own, as programs write it that know more
+/// letters than the form does.
+fn polish(has_font: bool) -> Arc<[u8]> {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding \
+                /Differences [1 /Lslash /oacute /d /lslash] >> >>";
+    let content = "/Tx BMC q BT /Own 12 Tf 2 6 Td <01020304> Tj ET Q EMC";
+    // Once as an object, and once only in there.
+    let own = if has_font {
+        format!("/Font << /Own {font} >>")
+    } else {
+        String::new()
+    };
+    let picture = form::stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 200 20] /Resources << {own} >>"),
+        content,
+    );
+    let words = "<FEFF014100F300640142>";
+    let objects = [
+        format!("<< {WIDGET} /Rect [50 340 250 360] /FT /Tx /T (a) /V {words} /AP << /N @1 >> >>"),
+        picture,
+        format!("<< {WIDGET} /Rect [50 300 250 320] /FT /Tx /T (b) >>"),
+    ];
+    form::file(
+        &format!("{FONTS} /Fields [@0 @2]"),
+        &[(PAGE, &[0, 2])],
+        &objects,
+    )
+}
+
+#[test]
+fn letters_come_from_the_picture_if_the_form_does_not_have_them() {
+    let file = polish(true);
+    let form = form_of(&file);
+    assert_eq!(form.field(0).unwrap().value, text("Łódł"));
+    let original = open(&file);
+    assert_eq!(original.form().unwritable(0, "Łódłx ж"), ['ж']);
+    // The other one has nothing but what the form knows.
+    assert_eq!(original.form().unwritable(1, "Łódł"), ['Ł', 'ł']);
+    for new in filled(&file, &[(0, text("Łódł x"))]) {
+        let form = form_of(&new);
+        assert_eq!(form.field(0).unwrap().value, text("Łódł x"));
+        // All of them can be seen, and the next one who changes the text has them as well.
+        let all = open(&new);
+        assert_eq!(all.form().unwritable(0, "Łódł"), [' '; 0]);
+        for at in [0, 2, 4, 5] {
+            assert!(letter_is_drawn(&new, "Łódł x", at), "{at}");
+        }
+        assert_eq!(filled(&new, &[(0, text("ódł"))]).len(), 2);
+    }
+    // It goes with the last letter that needs it.
+    let changes = changes(&original, &[(0, text("Lodz"))]);
+    let new = original.rewrite(&changes).unwrap();
+    assert_eq!(found(&new, &["Lslash"]), [""; 0]);
+}
+
+/// Returns whether there is anything in the first field where a letter of its text is.
+fn letter_is_drawn(file: &Arc<[u8]>, words: &str, at: usize) -> bool {
+    let original = open(file);
+    let form = original.form();
+    let layout = form.layout(0, 0, words).unwrap();
+    let after = words[at..].chars().next().unwrap().len_utf8();
+    let [[left, bottom, _], [right, ..]] = [at, at + after].map(|at| layout.caret(at));
+    let style = &form.field(0).unwrap().widgets[0].style;
+    let (a, b) = (
+        style.on_page(left, bottom + layout.size),
+        style.on_page(right, bottom),
+    );
+    let tile = draw(file);
+    let pixels =
+        |from: f32, to: f32| (from * f32::from(SCALE)) as u32 + 1..(to * f32::from(SCALE)) as u32;
+    let mut dark = pixels(a[1], b[1]).flat_map(|y| pixels(a[0], b[0]).map(move |x| (x, y)));
+    dark.any(|(x, y)| blatt_testkit::backend::pixel(&tile, x, y)[0] < 128)
+}
+
+#[test]
+fn boxes_stand_for_letters_that_no_font_has() {
+    let file = polish(false);
+    let original = open(&file);
+    assert_eq!(original.form().unwritable(0, "Łódł x"), ['Ł', 'ł']);
+    for new in filled(&file, &[(0, text("Łódł x")), (1, text("fine"))]) {
+        // Nothing is missing in the value, and nothing in the picture without a sign.
+        let form = form_of(&new);
+        assert_eq!(form.field(0).unwrap().value, text("Łódł x"));
+        assert_eq!(form.field(1).unwrap().value, text("fine"));
+        for at in [0, 2, 4, 5, 8] {
+            let is_drawn = letter_is_drawn(&new, "Łódł x", at);
+            assert_eq!(is_drawn, at != 7, "{at}");
+        }
+    }
+}
+
+#[test]
+fn programs_with_more_fonts_may_go_on_drawing_fields() {
+    let objects = |picture: &str| {
+        [
+            format!("<< {WIDGET} /Rect [50 340 250 360] /FT /Tx /T (a) /V <FEFF0416> {picture} >>"),
+            format!("<< {WIDGET} /Rect [50 300 250 320] /FT /Tx /T (b) /V (fine) >>"),
+            form::picture(200, 20, "/Tx BMC q BT /Helv 12 Tf (Old) Tj ET Q EMC"),
+        ]
+    };
+    let entries = format!("{FONTS} /Fields [@0 @1] /NeedAppearances true");
+    for picture in ["", "/AP << /N @2 >>"] {
+        let file = form::file(&entries, &[(PAGE, &[0, 1])], &objects(picture));
+        for new in filled(&file, &[(1, text("other"))]) {
+            let pdf = parse(&new);
+            let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+            let form = catalog.get::<Dict<'_>>(ACRO_FORM).unwrap();
+            assert_eq!(form.get::<bool>(b"NeedAppearances"), Some(true));
+            // A picture that is there says more than boxes.
+            let shown = annotation(&pdf, 0, 0).get::<Dict<'_>>(AP).unwrap();
+            let shown = shown.get::<Stream<'_>>(N).unwrap();
+            let shown = String::from_utf8_lossy(&shown.decoded().unwrap()).into_owned();
+            assert_eq!(shown.contains("(Old)"), !picture.is_empty());
+            assert!(is_marked(&new, [52, 42, 248, 58]));
+        }
+    }
+}
+
+#[test]
+fn a_text_that_is_too_long_can_be_shortened() {
+    let objects = [
+        format!("<< {WIDGET} /Rect [50 340 250 360] /FT /Tx /T (a) /MaxLen 4 /V (abcdefgh) >>"),
+        format!(
+            "<< {WIDGET} /Rect [50 300 250 320] /FT /Tx /T (b) /MaxLen 4 /Ff 16777216 \
+             /V (abcdefgh) /MK << /BC [0 0 1] >> >>"
+        ),
+    ];
+    let file = form::file(
+        &format!("{FONTS} /Fields [@0 @1]"),
+        &[(PAGE, &[0, 1])],
+        &objects,
+    );
+    let original = open(&file);
+    for (words, is_right) in [
+        ("abcdefg", true),
+        ("bdfgh", true),
+        ("abcdefgh", true),
+        ("wxyz", true),
+        ("", true),
+        ("abcdefgx", false),
+        ("hgfedcba", false),
+    ] {
+        for id in [0, 1] {
+            let accepts = original.form().accepts(id, &text(words));
+            assert_eq!(accepts, is_right, "{words}");
+            if is_right {
+                for new in filled(&file, &[(id, text(words))]) {
+                    assert_eq!(form_of(&new).field(id).unwrap().value, text(words));
+                }
+            }
+        }
+    }
+    // None of the letters are beside the cells.
+    let layout = original.form().layout(1, 0, "abcdefg").unwrap();
+    assert!(layout.is_overfull && layout.caret(7)[0] <= 200.0);
+}
+
+#[test]
+fn nobody_can_change_a_text_that_is_only_read_in_part() {
+    let long = "x".repeat(blatt_pdf::MAX_FIELD_TEXT + 1);
+    for (words, is_open) in [(&long[1..], true), (&long[..], false)] {
+        let objects = [format!(
+            "<< {WIDGET} /Rect [50 340 250 360] /FT /Tx /T (a) /V ({words}) >>"
+        )];
+        let file = form::file(&format!("{FONTS} /Fields [@0]"), &[(PAGE, &[0])], &objects);
+        assert_eq!(form_of(&file).field(0).unwrap().is_open(), is_open);
+    }
 }
 
 #[test]
@@ -938,19 +1238,30 @@ fn fields_go_and_come_with_their_pages() {
 
 #[test]
 fn the_sheet_shows_the_same_as_the_changed_file() {
-    let file = sample();
-    let original = open(&file);
-    let values: BTreeMap<FieldId, FieldValue> = [
+    let values = [
         (place::NAME, text("The quick brown fox")),
         (place::NOTES, text("jumps over\nthe lazy dog")),
         (place::COUNTRY, options(&[2])),
         (place::TOPICS, options(&[1, 2])),
         (place::CODE, text("12345678")),
-    ]
-    .into();
-    let all: Vec<_> = values.clone().into_iter().collect();
-    let new = draw(&original.append(&changes(&original, &all)).unwrap());
-    for (id, value) in &values {
+    ];
+    sheets_show_the_same(&sample(), &values);
+    // With the font of the picture that was there, and with boxes.
+    sheets_show_the_same(&polish(true), &[(0, text("Łódł and łódź"))]);
+    sheets_show_the_same(&polish(false), &[(0, text("Łódł and łódź"))]);
+
+    // A page that the user has turned is as wide as it is high now.
+    let file = sample();
+    let (original, new) = (open(&file), draw(&file));
+    let sheet = original.sheet(place::NAME, 0, 1).unwrap();
+    let turned = draw(&sheet.file(&text("x"), [0.0; 2]).unwrap());
+    assert_eq!((turned.width, turned.height), (new.height, new.width));
+}
+
+fn sheets_show_the_same(file: &Arc<[u8]>, values: &[(FieldId, FieldValue)]) {
+    let original = open(file);
+    let new = draw(&original.append(&changes(&original, values)).unwrap());
+    for (id, value) in values {
         let sheet = original.sheet(*id, 0, 0).unwrap();
         let alone = draw(&sheet.file(value, [0.0; 2]).unwrap());
         assert_eq!((alone.width, alone.height), (new.width, new.height));
@@ -964,10 +1275,6 @@ fn the_sheet_shows_the_same_as_the_changed_file() {
         }
         assert!(count > 100);
     }
-    // A page that the user has turned is as wide as it is high now.
-    let sheet = original.sheet(place::NAME, 0, 1).unwrap();
-    let turned = draw(&sheet.file(&text("x"), [0.0; 2]).unwrap());
-    assert_eq!((turned.width, turned.height), (new.height, new.width));
 }
 
 #[test]

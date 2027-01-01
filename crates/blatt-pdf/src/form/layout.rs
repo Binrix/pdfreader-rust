@@ -10,6 +10,8 @@ const USUAL: f32 = 12.0;
 const LEAST: f32 = 4.0;
 /// How much higher than its text a field of one line is, if the size depends on the room.
 const AIR: f32 = 1.35;
+/// How wide the box is that takes the place of a character that no font has, in shares of the size.
+pub const BOX: f32 = 0.6;
 
 /// A text in the box of a widget. All places are in the coordinates of [`Style`].
 #[derive(Debug, Clone, PartialEq)]
@@ -46,8 +48,8 @@ pub struct Letter {
     at: usize,
     /// What is shown, which is something else in a field for passwords.
     pub c: char,
-    /// Which one of the two fonts has it.
-    pub face: usize,
+    /// Which one of the fonts has it, if any does.
+    pub face: Option<usize>,
     pub x: f32,
 }
 
@@ -68,14 +70,14 @@ impl Line {
 struct Loose {
     at: usize,
     c: char,
-    face: usize,
+    face: Option<usize>,
     /// In shares of the size.
     width: f32,
 }
 
 impl Layout {
     /// Arranges `text` in a field that looks like `style`.
-    pub(super) fn new(field: &Field, style: &Style, faces: [&Face; 2], text: &str) -> Self {
+    pub(super) fn new(field: &Field, style: &Style, faces: &[&Face], text: &str) -> Self {
         let (is_multiline, is_password, cells) = match field.kind {
             FieldKind::Text {
                 is_multiline,
@@ -87,10 +89,10 @@ impl Layout {
             _ => (false, false, None),
         };
         let letters = loose(text, faces, is_password);
-        let used = |nth: usize| letters.iter().any(|letter| letter.face == nth);
+        let used = |nth: usize| nth == 0 || letters.iter().any(|letter| letter.face == Some(nth));
         let height = |of: fn(&Face) -> f32| -> f32 {
-            let second = if used(1) { of(faces[1]) } else { 0.0 };
-            of(faces[0]).abs().max(second.abs())
+            let used = faces.iter().enumerate().filter(|(nth, _)| used(*nth));
+            used.map(|(_, face)| of(face).abs()).fold(0.0, f32::max)
         };
         let (ascent, descent) = (height(|face| face.ascent), height(|face| face.descent));
         let line = ascent + descent;
@@ -182,9 +184,16 @@ impl Layout {
         });
     }
 
-    /// Puts each letter in the middle of a cell of its own.
+    /// Puts each letter in the middle of a cell of its own. If there are more letters than cells, which
+    /// some files have from the beginning, they move together so that all of them can be seen.
     fn fill_cells(&mut self, style: &Style, letters: &[Loose], end: usize, cells: u32) {
-        let cell = style.width / cells as f32;
+        self.is_overfull = letters.len() > cells as usize;
+        let cell = style.width / cells.max(letters.len() as u32) as f32;
+        if self.is_overfull {
+            let widest = letters.iter().map(|letter| letter.width);
+            let widest = widest.fold(0.1, f32::max);
+            self.size = self.size.min(cell / widest);
+        }
         let free = (cells as usize).saturating_sub(letters.len()) as f32;
         let first = match style.align {
             Align::Left => 0.0,
@@ -192,7 +201,6 @@ impl Layout {
             Align::Right => free,
         };
         let baseline = self.middle(style);
-        self.is_overfull = letters.len() > cells as usize;
         let placed = letters.iter().zip(0..).map(|(letter, nth)| Letter {
             at: letter.at,
             c: letter.c,
@@ -315,7 +323,7 @@ impl Layout {
 
 /// Returns the letters of `text` with the font that has each of them. One font is used for all of
 /// them if that is possible.
-fn loose(text: &str, faces: [&Face; 2], is_password: bool) -> Vec<Loose> {
+fn loose(text: &str, faces: &[&Face], is_password: bool) -> Vec<Loose> {
     let shown = |c: char| match c {
         _ if is_password => '*',
         '\n' | '\t' => ' ',
@@ -325,13 +333,17 @@ fn loose(text: &str, faces: [&Face; 2], is_password: bool) -> Vec<Loose> {
     let only = faces.iter().position(|face| has_all(face));
     let letters = text.char_indices().map(|(at, original)| {
         let c = shown(original);
-        let own = || usize::from(!faces[0].has(c));
-        let face = only.unwrap_or_else(own);
+        let own = || {
+            let found = faces.iter().position(|face| face.has(c));
+            // There is nothing to see of a space.
+            found.or((c == ' ').then_some(0))
+        };
+        let face = only.or_else(own);
         Loose {
             at,
             c,
             face,
-            width: faces[face].width(c),
+            width: face.map_or(BOX, |face| faces[face].width(c)),
         }
     });
     letters.collect()
@@ -394,6 +406,8 @@ mod tests {
             is_in_unison: false,
             had_value: false,
             is_undrawn: false,
+            has_drawn_text: false,
+            spare: Vec::new(),
             nodes: Vec::new(),
         }
     }
@@ -402,7 +416,7 @@ mod tests {
     fn arranged(field: &Field, style: &Style, text: &str) -> Layout {
         let reader = Reader::new();
         let faces = [&reader.standard(8), &reader.standard(0)];
-        Layout::new(field, style, faces, text)
+        Layout::new(field, style, &faces, text)
     }
 
     fn lines(layout: &Layout, text: &str) -> Vec<String> {
@@ -481,25 +495,36 @@ mod tests {
         assert_eq!(layout.caret(2)[0], 40.0);
         look.align = Align::Right;
         assert_eq!(arranged(&field, &look, "ab").caret(0)[0], 67.0);
-        assert!(arranged(&field, &look, "abcdef").is_overfull);
+        // One too many, and still nothing is beside the field.
+        let layout = arranged(&field, &look, "abcdef");
+        assert!(layout.is_overfull);
+        let places: Vec<f32> = (0..6).map(|at| layout.caret(at)[0]).collect();
+        assert!(places[0] > 0.0 && places[5] + 0.6 * layout.size < 100.0);
+        assert!(
+            places
+                .windows(2)
+                .all(|two| two[1] - two[0] > 0.6 * layout.size)
+        );
     }
 
     #[test]
     fn one_font_is_used_if_it_has_everything() {
         let reader = Reader::new();
         let (signs, latin) = (reader.standard(12), reader.standard(0));
-        let faces = |text: &str| -> Vec<usize> {
+        let faces = |text: &str| -> Vec<Option<usize>> {
             let layout = Layout::new(
                 &field(false, None),
                 &Style::plain(100.0, 20.0, SIZE),
-                [&signs, &latin],
+                &[&signs, &latin],
                 text,
             );
             layout.lines[0].letters.iter().map(|l| l.face).collect()
         };
-        assert_eq!(faces("✔"), [0]);
-        assert_eq!(faces("a b"), [1, 1, 1]);
-        assert_eq!(faces("✔a"), [0, 1]);
+        assert_eq!(faces("✔"), [Some(0)]);
+        assert_eq!(faces("a b"), [Some(1); 3]);
+        assert_eq!(faces("✔a"), [Some(0), Some(1)]);
+        // None of them has this one.
+        assert_eq!(faces("aжb"), [Some(1), None, Some(1)]);
     }
 
     #[test]
