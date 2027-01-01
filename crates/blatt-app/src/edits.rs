@@ -7,13 +7,15 @@
 //! Undoing goes on past a save, because what counts is the file that was opened and not the one
 //! on the disk.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use std::thread;
 
 use blatt_doc::{Annotations, Command, History, Moment, PageRef, Pages, State};
-use blatt_pdf::{Changes, EditError, Existing, Original, Page};
+use blatt_pdf::{
+    Changes, EditError, Existing, FieldId, FieldValue, Form, Original, Page, Signature,
+};
 use blatt_render::{PdfFile, Renderer};
 use blatt_render_hayro::HayroRenderer;
 use blatt_save::Stamp;
@@ -66,19 +68,28 @@ impl std::error::Error for Refusal {}
 /// The opened file, read once more to write changed versions of it.
 pub struct Prepared {
     original: Arc<Original>,
-    is_signed: bool,
+    signature: Signature,
     allowed: Allowed,
     /// The annotations of each page that can be changed.
     annotations: Vec<Vec<Existing>>,
 }
 
-/// What a document allows to change, which are two permissions.
+/// What a document allows to change, which are three permissions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Allowed {
     /// Turning, moving and deleting pages.
     pub pages: bool,
     /// Adding, changing and deleting annotations.
     pub annotations: bool,
+    /// Filling in the form.
+    pub fields: bool,
+}
+
+impl Allowed {
+    /// Returns whether there is any use for the tools. Filling in forms needs none.
+    pub fn has_tools(self) -> bool {
+        self.pages || self.annotations
+    }
 }
 
 /// Everything that is known about the changes to one document.
@@ -95,6 +106,8 @@ pub struct Edits {
     /// The annotations that the opened file has, by its pages. Empty until they have been read,
     /// which does not wait for the user to change something.
     in_file: Vec<Vec<Existing>>,
+    /// The form of the opened file, which is empty until then as well.
+    form: Arc<Form>,
     /// Whether the original is being read.
     is_preparing: bool,
     /// Counts the edits, with each step of undoing and redoing.
@@ -133,6 +146,7 @@ impl Edits {
             editor: None,
             allowed: Allowed::default(),
             in_file: Vec::new(),
+            form: Arc::default(),
             is_preparing: false,
             number: 0,
             awaited: HashMap::new(),
@@ -157,12 +171,42 @@ impl Edits {
         &self.state().annotations
     }
 
-    /// Notes which annotations the opened file has, by its pages. Whoever only reads wants to know
-    /// that as well.
-    pub fn know(&mut self, in_file: Vec<Vec<Existing>>) {
+    /// Notes which annotations the opened file has, by its pages, and its form. Whoever only reads
+    /// wants to know that as well.
+    pub fn know(&mut self, in_file: Vec<Vec<Existing>>, form: Arc<Form>) {
         if self.in_file.is_empty() {
             self.in_file = in_file;
         }
+        if !self.is_ready() {
+            self.form = form;
+        }
+    }
+
+    /// Returns the form of the opened file. It has no fields before they are known.
+    pub fn form(&self) -> &Arc<Form> {
+        &self.form
+    }
+
+    /// Returns what is in a field now.
+    pub fn value(&self, field: FieldId) -> Option<&FieldValue> {
+        let filled_in = self.state().fields.get(field);
+        filled_in.or_else(|| Some(&self.form.field(field)?.value))
+    }
+
+    /// Returns the file as it was opened, if everything is there to change it.
+    pub fn original(&self) -> Option<&Arc<Original>> {
+        self.editor.as_ref().map(|editor| &editor.original)
+    }
+
+    /// Returns what `blatt-pdf` has to change to get the document as it is now.
+    pub fn changes(&self) -> Changes {
+        changes(self.state())
+    }
+
+    /// Returns the pages in the window on which these fields are.
+    pub fn pages_of(&self, fields: impl IntoIterator<Item = FieldId>) -> BTreeSet<u32> {
+        let pages = fields.into_iter().flat_map(|id| self.form.pages_of(id));
+        pages.filter_map(|page| self.map.shown(page)).collect()
     }
 
     /// Returns the annotations that a page of the opened file has there. There are none before
@@ -230,10 +274,11 @@ impl Edits {
         let mut prepared = result?;
         let in_file = std::mem::take(&mut prepared.annotations);
         let allowed = prepared.allowed;
+        let form = Arc::clone(prepared.original.form());
         self.editor = Some(Editor::new(
             prepared, generation, renderer, threads, outbox,
         )?);
-        (self.allowed, self.in_file) = (allowed, in_file);
+        (self.allowed, self.in_file, self.form) = (allowed, in_file, form);
         Ok(())
     }
 
@@ -317,17 +362,30 @@ impl Edits {
     /// Returns what the user should be told before the document is saved for the first time.
     pub fn caution(&self) -> Option<Caution> {
         let editor = self.editor.as_ref().filter(|_| !self.is_warned)?;
-        if editor.is_signed {
-            return Some(Caution::Signed);
+        match editor.signature {
+            Signature::None => {}
+            Signature::OpenForm if self.only_adds_values(&editor.original) => return None,
+            _ => return Some(Caution::Signed),
         }
         editor.original.is_damaged().then_some(Caution::Damaged)
+    }
+
+    /// Returns whether nothing has been done but to fill in fields that were empty. Everything that
+    /// somebody has signed stays as it was then.
+    fn only_adds_values(&self, original: &Original) -> bool {
+        let state = self.state();
+        let is_untouched =
+            state.annotations.is_empty() && state.pages == Pages::from_count(self.file_len as u32);
+        is_untouched && !original.is_damaged() && !original.loses_values(&changes(state))
     }
 
     /// Returns the document as it is now, to save or to print it. `shown` is the latest version
     /// that is being rendered, and its number.
     pub fn snapshot(&self, (number, shown): (u64, PdfFile)) -> Snapshot {
         let original = self.editor.as_ref().map(|e| Arc::clone(&e.original));
+        let untouched = State::new(Pages::from_count(self.file_len as u32));
         Snapshot {
+            is_untouched: *self.state() == untouched,
             is_latest: number == self.number,
             shown,
             original: original.map(|original| (original, changes(self.state()))),
@@ -390,6 +448,8 @@ pub struct Time {
 /// The document at one moment, whatever the user does afterwards.
 pub struct Snapshot {
     shown: PdfFile,
+    /// Whether the user has changed nothing, or taken back everything.
+    is_untouched: bool,
     /// Whether `shown` has all changes.
     is_latest: bool,
     /// `None` if nothing has been changed.
@@ -409,15 +469,24 @@ impl Snapshot {
     /// Returns the file as it is to be saved, after making sure that it can be opened again.
     /// This can take a while.
     pub fn file_to_save(self) -> Result<PdfFile, EditError> {
-        let Some((original, changes)) = &self.original else {
+        let Some((original, mut changes)) = self.original else {
             return Ok(self.shown);
         };
-        // What has been deleted must not stay in the file.
-        if original.needs_rewrite(changes) && !(self.is_latest && original.is_damaged()) {
-            return Ok(original.file().with_data(original.rewrite(changes)?));
+        if self.is_untouched {
+            // Blatt can have drawn fields that have no picture, but nobody wants to save that alone.
+            return Ok(original.file().clone());
         }
-        let (original, changes) = (Arc::clone(original), changes.clone());
-        let file = self.file()?;
+        let shown = changes.fields.clone();
+        changes.forget_passwords(original.form());
+        let is_latest = self.is_latest && changes.fields == shown;
+        // What has been deleted must not stay in the file.
+        if original.needs_rewrite(&changes) && !(is_latest && original.is_damaged()) {
+            return Ok(original.file().with_data(original.rewrite(&changes)?));
+        }
+        let file = match is_latest {
+            true => self.shown,
+            false => changed_file(&original, &changes)?,
+        };
         original.check(&changes, file.data())?;
         Ok(file)
     }
@@ -429,8 +498,17 @@ fn read(source: &Source) -> Result<Prepared, Refusal> {
     let allowed = Allowed {
         pages: permissions.arrange,
         annotations: permissions.annotate,
+        fields: permissions.fill,
     };
-    if allowed == Allowed::default() {
+    let has_use = || {
+        let document = source.document();
+        let form = document.map(|document| blatt_pdf::form(document.pdf(), false));
+        form.is_some_and(|form| {
+            // Whatever is in a form is to be seen, even if nobody may change it.
+            allowed.fields && form.is_fillable() || form.undrawn().next().is_some()
+        })
+    };
+    if !allowed.has_tools() && !has_use() {
         return Err(Refusal::Forbidden);
     }
     let original = Original::open(source.file()).map_err(Refusal::Edit)?;
@@ -440,12 +518,16 @@ fn read(source: &Source) -> Result<Prepared, Refusal> {
         original.rewrite(&unchanged).map_err(Refusal::Edit)?;
     }
     Ok(Prepared {
-        is_signed: original.is_signed(),
+        signature: original.signature(),
         allowed,
         annotations: (0..original.page_count())
             .map(|page| original.annotations(page))
             .collect(),
-        original: Arc::new(original),
+        original: {
+            // Reads its fonts now, while nobody waits for it.
+            original.form();
+            Arc::new(original)
+        },
     })
 }
 
@@ -455,8 +537,12 @@ fn changes(state: &State) -> Changes {
         quarter_turns: page.rotation.quarters(),
         ..Page::new(page.source as usize)
     };
+    let fields = state.fields.iter();
     let mut changes = Changes {
         pages: state.pages.iter().map(page).collect(),
+        fields: fields.map(|(id, value)| (id, value.clone())).collect(),
+        draws_fields: true,
+        ..Changes::default()
     };
     if state.annotations.is_empty() {
         return changes;
@@ -481,7 +567,7 @@ fn changes(state: &State) -> Changes {
 
 /// Returns the changed file as fast as possible, since the user is waiting to see it. It opens with
 /// the same password as the original.
-fn changed_file(original: &Original, changes: &Changes) -> Result<PdfFile, EditError> {
+pub fn changed_file(original: &Original, changes: &Changes) -> Result<PdfFile, EditError> {
     let data = match original.append(changes) {
         // Nothing can be appended to such a file.
         Err(EditError::Damaged) => original.rewrite(changes),
@@ -507,7 +593,7 @@ impl PartialEq for Wanted {
 /// The thread that works out what comes of the edits; dropping this ends it.
 struct Editor {
     original: Arc<Original>,
-    is_signed: bool,
+    signature: Signature,
     requests: Arc<Requests<Wanted>>,
 }
 
@@ -521,12 +607,12 @@ impl Editor {
     ) -> Result<Self, Refusal> {
         let Prepared {
             original,
-            is_signed,
+            signature,
             ..
         } = prepared;
         let requests = Arc::new(Requests::default());
         let editor = Self {
-            is_signed,
+            signature,
             original: Arc::clone(&original),
             requests: Arc::clone(&requests),
         };
@@ -869,10 +955,13 @@ pub mod tests {
         // Some of them ban one kind of changes only.
         let notes = Allowed {
             annotations: true,
+            fields: true,
             ..Allowed::default()
         };
+        // Filling in forms is a permission of its own, which this one gives.
         let pages = Allowed {
             pages: true,
+            fields: true,
             ..Allowed::default()
         };
         let [first, second] = locked::OPEN.map(|(name, data)| (name, data, notes));
@@ -897,6 +986,7 @@ pub mod tests {
             let all = Allowed {
                 pages: true,
                 annotations: true,
+                fields: true,
             };
             assert_eq!(prepared.allowed, all, "{name}");
             let original = prepared.original;
@@ -909,7 +999,13 @@ pub mod tests {
                 Allowed {
                     pages: permissions.arrange,
                     annotations: permissions.annotate,
+                    fields: permissions.fill,
                 }
+            };
+            // All of them let people fill in a form, if there were one.
+            let expected = Allowed {
+                fields: true,
+                ..expected
             };
             assert_eq!(allowed(changed.with_password("")), expected, "{name}");
             assert_eq!(allowed(changed), all, "{name}");
@@ -1082,7 +1178,7 @@ pub mod tests {
                     None => panic!("no navigation"),
                 }
             };
-            document.edits.know(navigation.annotations);
+            document.edits.know(navigation.annotations, navigation.form);
             let marks = document.edits.marks(0);
             assert_eq!((marks.len(), document.edits.is_ready()), (count, false));
             assert!(marks[0].text().starts_with("First note1"));

@@ -187,9 +187,15 @@ impl App {
         }
     }
 
-    /// Ends writing, and changes the document if there is anything new. Of a note without any text
-    /// nothing is left.
+    /// Ends writing on notes and in fields, and changes the document if there is anything new.
     pub fn finish_writing(&mut self) {
+        self.finish_note();
+        self.finish_field(false);
+    }
+
+    /// Ends writing on a note, and changes the document if there is anything new. Of a note without
+    /// any text nothing is left.
+    pub(super) fn finish_note(&mut self) {
         let Some(Writing { subject, text }) = self.marking.writing.take() else {
             return;
         };

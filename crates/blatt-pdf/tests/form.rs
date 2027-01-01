@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blatt_pdf::{
-    Changes, EditError, Field, FieldId, FieldKind, FieldValue, Form, Original, PdfFile, Signature,
+    Changes, EditError, Field, FieldId, FieldKind, FieldValue, Form, Original, Signature,
 };
 use blatt_testkit::form::{self, FONTS, place, sample};
-use blatt_testkit::{locked, pdf};
+use blatt_testkit::pdf;
 use common::{SCALE, WHITE, at, draw, found, open, parse};
 use hayro_syntax::object::dict::keys::{
     ACRO_FORM, ANNOTS, AP, AS, FIELDS, I, KIDS, N, PERMS, T, V,
@@ -920,18 +920,6 @@ fn fields_go_and_come_with_their_pages() {
     let form = form_of(&new);
     assert_eq!(form.fields.len(), 1);
     assert_eq!(form.field(0).unwrap().value, text("Second page"));
-}
-
-#[test]
-fn nothing_new_can_be_read_in_an_encrypted_file() {
-    for (name, data) in locked::FILES {
-        let file = PdfFile::new(data).with_password(locked::USER);
-        let Ok(original) = Original::open(&file) else {
-            continue;
-        };
-        // None of them has a form, so this only shows that it does no harm.
-        assert!(original.form().fields.is_empty(), "{name}");
-    }
 }
 
 #[test]

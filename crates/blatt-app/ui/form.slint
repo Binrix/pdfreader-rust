@@ -1,0 +1,308 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Modal } from "theme.slint";
+import { Area } from "area.slint";
+
+export enum FieldKind { text, check, radio, combo, list }
+
+// A field of a form, where the page shows it.
+export struct FieldSpot {
+    // Which field it is, and which of the places where that is.
+    field: int,
+    place: int,
+    kind: FieldKind,
+    area: Area,
+    label: string,
+    // What is in it, in words; hidden for passwords.
+    value: string,
+    // Whether a button is switched on.
+    on: bool,
+    locked: bool,
+    required: bool,
+    // Whether the user is filling it in.
+    active: bool,
+}
+
+// What screen readers say about a field. Roles have to be known beforehand, so there is one for each
+// kind.
+component Reader inherits Rectangle {
+    in property <FieldSpot> spot;
+    callback use;
+    callback set-value(value: string);
+
+    property <string> description: root.spot.required ? @tr("required") : "";
+
+    if root.spot.kind == FieldKind.text: Rectangle {
+        accessible-role: text-input;
+        accessible-label: root.spot.label;
+        accessible-value: root.spot.value;
+        accessible-description: root.description;
+        accessible-read-only: root.spot.locked;
+        accessible-action-default => { root.use(); }
+        accessible-action-set-value(value) => { root.set-value(value); }
+    }
+    if root.spot.kind == FieldKind.check: Rectangle {
+        accessible-role: checkbox;
+        accessible-label: root.spot.label;
+        accessible-description: root.description;
+        accessible-checkable: true;
+        accessible-checked: root.spot.on;
+        accessible-enabled: !root.spot.locked;
+        accessible-action-default => { root.use(); }
+    }
+    if root.spot.kind == FieldKind.radio: Rectangle {
+        accessible-role: radio-button;
+        accessible-label: root.spot.label;
+        accessible-description: root.spot.value;
+        accessible-checkable: true;
+        accessible-checked: root.spot.on;
+        accessible-enabled: !root.spot.locked;
+        accessible-action-default => { root.use(); }
+    }
+    if root.spot.kind == FieldKind.combo: Rectangle {
+        accessible-role: combobox;
+        accessible-label: root.spot.label;
+        accessible-value: root.spot.value;
+        accessible-description: root.description;
+        accessible-enabled: !root.spot.locked;
+        accessible-action-default => { root.use(); }
+    }
+    if root.spot.kind == FieldKind.list: Rectangle {
+        accessible-role: list;
+        accessible-label: root.spot.label;
+        accessible-value: root.spot.value;
+        accessible-description: root.description;
+        accessible-enabled: !root.spot.locked;
+        accessible-action-default => { root.use(); }
+    }
+}
+
+// Shows where the fields are, which neither the file nor the printer gets to know.
+export component FieldSpots inherits Rectangle {
+    in property <[FieldSpot]> spots;
+    callback use(field: int, place: int);
+    callback set-value(field: int, place: int, value: string);
+
+    for spot in root.spots: Rectangle {
+        x: spot.area.x * 1phx;
+        y: spot.area.y * 1phx;
+        width: spot.area.width * 1phx;
+        height: spot.area.height * 1phx;
+        background: spot.locked ? transparent : Theme.field;
+        // The one that is being filled in has what it takes in `ActiveField`.
+        if !spot.active: Reader {
+            spot: spot;
+            use => { root.use(spot.field, spot.place); }
+            set-value(value) => { root.set-value(spot.field, spot.place, value); }
+        }
+    }
+}
+
+// The field that the user is filling in. It has the keyboard, and shows caret and selection. The
+// letters themselves are a picture: they look the same as in the file afterwards.
+export component ActiveField inherits Rectangle {
+    in property <FieldSpot> spot;
+    // Whether letters can be written into it, and how.
+    in property <bool> writes;
+    in property <bool> multiline;
+    in property <bool> secret;
+    // What is in the input, which nobody sees.
+    in-out property <string> draft;
+    // Counts how often the user has come to a field or something else has changed the text.
+    in property <int> turn;
+    // Where caret and selection belong then, in bytes of the text.
+    in property <int> wanted-anchor;
+    in property <int> wanted-cursor;
+    // Where they are, in device pixels relative to the same origin as the field.
+    in property <Area> caret;
+    in property <[Area]> selection;
+    in property <bool> shows-caret;
+    in property <bool> expanded;
+
+    callback typed(text: string, cursor: int);
+    callback moved(anchor: int, cursor: int);
+    // Returns whether the key meant something.
+    callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
+    callback set-value(value: string);
+
+    property <bool> blinks: true;
+    property <length> left: root.spot.area.x * 1phx;
+    property <length> top: root.spot.area.y * 1phx;
+
+    function begin() {
+        if Modal.open { return; }
+        if root.writes {
+            input.set-selection-offsets(root.wanted-anchor, root.wanted-cursor);
+            input.focus();
+        } else {
+            keys.focus();
+        }
+        root.blinks = true;
+    }
+    init => { root.begin(); }
+    changed turn => { root.begin(); }
+    changed caret => {
+        root.blinks = true;
+        blinking.restart();
+    }
+
+    blinking := Timer {
+        interval: 530ms;
+        running: root.shows-caret;
+        triggered => { root.blinks = !root.blinks; }
+    }
+
+    for part in root.selection: Rectangle {
+        x: part.x * 1phx;
+        y: part.y * 1phx;
+        width: part.width * 1phx;
+        height: part.height * 1phx;
+        background: Theme.selection;
+    }
+    if root.shows-caret: Rectangle {
+        x: root.caret.x * 1phx;
+        y: root.caret.y * 1phx;
+        width: max(1phx, root.caret.width * 1phx);
+        height: max(1phx, root.caret.height * 1phx);
+        // Pages are light in both themes.
+        background: black;
+        visible: root.blinks;
+    }
+    // Around the field, so that it covers nothing of it.
+    Rectangle {
+        x: root.left - 2px;
+        y: root.top - 2px;
+        width: root.spot.area.width * 1phx + 4px;
+        height: root.spot.area.height * 1phx + 4px;
+        border-width: 2px;
+        border-radius: 3px;
+        border-color: Theme.accent;
+    }
+
+    // What the field does not want must not become a shortcut while somebody fills it in. With Ctrl,
+    // it is meant for the window: saving, for example.
+    keys := FocusScope {
+        x: root.left;
+        y: root.top;
+        width: root.spot.area.width * 1phx;
+        height: root.spot.area.height * 1phx;
+        enabled: !Modal.open;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if !root.writes && root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
+                return accept;
+            }
+            // These go on through the document.
+            if event.modifiers.control || event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.PageUp || event.text == Key.PageDown || event.text == Key.F3 || event.text == Key.F4 {
+                return reject;
+            }
+            accept
+        }
+
+        if root.writes: Rectangle {
+            accessible-role: text-input;
+            accessible-label: root.spot.label;
+            accessible-value: root.secret ? root.spot.value : root.draft;
+            accessible-description: root.spot.required ? @tr("required") : "";
+            accessible-action-set-value(value) => { root.set-value(value); }
+        }
+        if !root.writes: Reader {
+            spot: root.spot;
+            use => { root.key(" ", false, false, false); }
+        }
+        input := TextInput {
+            width: parent.width;
+            height: parent.height;
+            enabled: root.writes && !Modal.open;
+            single-line: !root.multiline;
+            input-type: root.secret ? InputType.password : InputType.text;
+            text <=> root.draft;
+            color: transparent;
+            selection-background-color: transparent;
+            selection-foreground-color: transparent;
+            text-cursor-width: 0px;
+            accessible-role: none;
+            edited => { root.typed(self.text, self.cursor-position-byte-offset); }
+            cursor-position-changed => {
+                root.moved(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+            }
+            key-pressed(event) => {
+                root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject
+            }
+        }
+    }
+}
+
+// The options of a field to choose from, below it or above.
+export component Choices inherits Rectangle {
+    in property <[string]> options;
+    // Which one is chosen; -1 for none.
+    in property <int> current: -1;
+    in property <string> label;
+    callback choose(nth: int);
+
+    property <length> row-height: 28px;
+
+    height: min(self.row-height * max(1, root.options.length), 9 * self.row-height) + 8px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: #00000040;
+    clip: true;
+
+    accessible-role: list;
+    accessible-label: root.label;
+
+    // The chosen one is in view from the beginning, and stays there.
+    function show-current() {
+        if root.current < 0 { return; }
+        let top = root.current * root.row-height;
+        if top < -view.content-y {
+            view.content-y = -top;
+        } else if top + root.row-height > view.visible-height - view.content-y {
+            view.content-y = view.visible-height - top - root.row-height;
+        }
+    }
+    init => { root.show-current(); }
+    changed current => { root.show-current(); }
+
+    // The document below must not get what happens here.
+    TouchArea {
+        scroll-event(event) => { accept }
+    }
+    view := ListView {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+
+        for option[nth] in root.options: Rectangle {
+            height: root.row-height;
+            border-radius: 5px;
+            background: nth == root.current ? Theme.selected : touch.has-hover ? Theme.soft : transparent;
+            accessible-role: list-item;
+            accessible-label: option;
+            accessible-item-selectable: true;
+            accessible-item-selected: nth == root.current;
+            accessible-action-default => { root.choose(nth); }
+            Text {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text: option;
+                color: Theme.ink;
+                font-size: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.choose(nth); }
+            }
+        }
+    }
+}

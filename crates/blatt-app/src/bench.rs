@@ -1860,7 +1860,7 @@ fn tick(app: &mut App) {
         Order::List(distance) => app.list_wheel(-distance),
         Order::ListTo(share) => app.list_scroll_bar(share),
         Order::OpenMatch(nth) => app.open_nth_match(nth),
-        Order::Press(at) => app.press(app.in_view(at), false),
+        Order::Press(at) => app.press(app.in_view(at), false, false),
         Order::Drag(places) => {
             for at in places {
                 app.drag(app.in_view(at));
@@ -1869,13 +1869,13 @@ fn tick(app: &mut App) {
         Order::Release => app.release(),
         Order::Click(at, count) => {
             for _ in 0..count {
-                app.press(app.in_view(at), false);
+                app.press(app.in_view(at), false, false);
                 app.release();
             }
         }
         Order::Note(at, text) => {
             app.run(Command::TakeNote);
-            app.press(app.in_view(at), false);
+            app.press(app.in_view(at), false, false);
             app.release();
             app.typed(text);
         }

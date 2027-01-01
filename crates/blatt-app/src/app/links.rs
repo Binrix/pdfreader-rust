@@ -117,7 +117,14 @@ impl App {
                 None => PointedAt::Nothing,
             };
         }
-        if !has_tool && self.link_at(at).is_some() {
+        let field = self.open_field_at(at).filter(|_| !has_tool);
+        if let Some(is_written) = field {
+            if is_written {
+                PointedAt::Text
+            } else {
+                PointedAt::Field
+            }
+        } else if !has_tool && self.link_at(at).is_some() {
             PointedAt::Link
         } else if !has_tool && self.is_mark_at(at) {
             PointedAt::Mark
@@ -218,6 +225,9 @@ impl App {
         }
         let link = self.link_on_page(click.pressed);
         if link.is_none() || self.marking.tool().is_some() {
+            if self.marking.tool().is_none() && self.mark_at(click.pressed).is_none() {
+                self.click_dead_field(click.pressed);
+            }
             return self.click_mark(click.pressed, click.released);
         }
         if link != self.link_on_page(click.released) {

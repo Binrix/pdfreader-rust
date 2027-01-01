@@ -19,6 +19,7 @@ use blatt_view::{Arrangement, Config, Job, JobQueue, Layout, PageSlot, Plan, Rec
 
 use crate::copy::{Copied, CopyError};
 use crate::edits::{Edits, Prepared, Refusal};
+use crate::field_pictures::Picture;
 use crate::history::Spots;
 use crate::labels::Labels;
 use crate::links::PageLinks;
@@ -173,6 +174,14 @@ pub enum Message {
         /// What it has led to.
         state: State,
         version: Result<Box<Version>, EditError>,
+    },
+    /// The field that the user is filling in has been drawn.
+    FieldDrawn {
+        generation: u64,
+        /// The number of the request.
+        number: u64,
+        /// `None` if that does not work.
+        picture: Option<Picture>,
     },
     /// Saving has ended, one way or the other.
     Saved {

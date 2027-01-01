@@ -649,3 +649,69 @@ fn what_notes_say_can_only_be_read_with_a_password() {
         }
     }
 }
+
+#[test]
+fn what_is_filled_in_can_only_be_read_with_a_password() {
+    use blatt_pdf::FieldValue;
+
+    let option = |nth| FieldValue::Options {
+        chosen: [nth].into(),
+        top: 0,
+    };
+    for (name, password, data) in locked::FORMS {
+        let original = Original::open(&locked(data, password)).unwrap();
+        let form = original.form();
+        assert_eq!(form.fields.len(), 3, "{name}");
+        assert_eq!(&*form.fields[0].label, "Your name");
+        assert_eq!(form.fields[0].value, FieldValue::text(locked::FORM_VALUE));
+        let mut changes = Changes::none(1);
+        changes.fields = [
+            (0, FieldValue::text("Mülheim an der Ruhr")),
+            (1, FieldValue::Button(Some(1))),
+            (2, option(2)),
+        ]
+        .into();
+        assert!(original.needs_rewrite(&changes));
+        let appended = original.append(&changes).unwrap();
+        original.check(&changes, &appended).unwrap();
+        let rewritten = original.rewrite(&changes).unwrap();
+        for (new, start) in [(appended, data.len()), (rewritten, 0)] {
+            for password in [password, locked::OWNER] {
+                let opened = Original::open(&locked(&new, password)).unwrap();
+                let values: Vec<_> = opened.form().fields.iter().map(|f| &f.value).collect();
+                assert_eq!(
+                    values,
+                    changes.fields.values().collect::<Vec<_>>(),
+                    "{name}"
+                );
+                let old: File = data.into();
+                assert_eq!(encryption(&new, password), encryption(&old, password));
+            }
+            // Neither the value nor the picture that shows it, and not what was there before.
+            let open = readable(&new, start, password);
+            for text in ["lheim", "Ruhr", "Third", "Helv 12 Tf", locked::FORM_VALUE] {
+                assert!(!contains(&open, text), "{name}: {text}");
+            }
+            let all = texts(&self::open(&new, password));
+            assert!(contains(&all, "lheim an der Ruhr") && contains(&all, "Third"));
+            if start == 0 {
+                assert!(!contains(&all, locked::FORM_VALUE), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_picture_of_a_protected_field_is_no_secret_to_whoever_fills_it_in() {
+    use blatt_pdf::FieldValue;
+
+    for (name, password, data) in locked::FORMS {
+        let original = Original::open(&locked(data, password)).unwrap();
+        let sheet = original.sheet(0, 0, 0).unwrap();
+        // It never gets to the disk, so it can go without a password.
+        let file = sheet.file(&FieldValue::text("Shown"), [0.0; 2]).unwrap();
+        let pdf = open(&file, "");
+        assert_eq!(pdf.pages().len(), 1, "{name}");
+        assert!(contains(&texts(&pdf), "(Shown) Tj"), "{name}");
+    }
+}

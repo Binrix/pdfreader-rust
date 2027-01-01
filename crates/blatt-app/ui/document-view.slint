@@ -1,10 +1,10 @@
 import { Theme, Modal } from "theme.slint";
 import { ScrollBar } from "controls.slint";
 import { Action } from "toolbar.slint";
+import { Area } from "area.slint";
+import { ActiveField, FieldSpot, FieldSpots } from "form.slint";
 
-// Device pixels relative to a movable origin near the view. Document
-// coordinates would outgrow 32-bit floats in long documents.
-export struct Area { x: float, y: float, width: float, height: float }
+export { Area }
 
 // A highlight; its edges sit on whole device pixels, so neighbors do not overlap.
 component Hit inherits Rectangle {
@@ -19,8 +19,8 @@ component Hit inherits Rectangle {
     height: (round((self.area.y + self.area.height) * self.page.height) - self.top) * 1phx;
 }
 
-// What the mouse is on; a place is where a note can go that is in hand.
-export enum PointedAt { nothing, text, link, mark, place }
+// What the mouse is on; a place is where a note can go that is in hand, and a field is one to click.
+export enum PointedAt { nothing, text, link, mark, place, field }
 
 // Highlights of one color.
 export struct MarkSet {
@@ -124,6 +124,24 @@ export component DocumentView inherits Rectangle {
     in property <Area> loose-note;
     in property <color> loose-note-color;
     in property <color> loose-note-line;
+    // The fields of a form in view.
+    in property <[FieldSpot]> field-spots;
+    // The one that the user is filling in, see `ActiveField`, and a picture of it.
+    in property <bool> fills-field;
+    in property <FieldSpot> active-field;
+    in property <bool> field-writes;
+    in property <bool> field-multiline;
+    in property <bool> field-secret;
+    in-out property <string> field-draft;
+    in property <int> field-turn;
+    in property <int> field-anchor;
+    in property <int> field-cursor;
+    in property <bool> shows-field-caret;
+    in property <Area> field-caret;
+    in property <[Area]> field-selection;
+    in property <bool> shows-field-picture;
+    in property <image> field-picture;
+    in property <Area> field-picture-area;
     // Whether the mouse is on a link whose address can be copied, or was when the menu opened.
     in property <bool> has-link-address;
     // Changes whenever the text of a page has arrived.
@@ -137,7 +155,7 @@ export component DocumentView inherits Rectangle {
     callback scroll-to-x(position: float);
     callback scroll-to-y(position: float);
     // The mouse button goes down, moves while it is down, and goes up.
-    callback press(x: length, y: length, extend: bool);
+    callback press(x: length, y: length, extend: bool, ctrl: bool);
     callback drag(x: length, y: length);
     callback release;
     // Something else has taken the mouse while the button was down.
@@ -151,6 +169,13 @@ export component DocumentView inherits Rectangle {
     callback run(action: Action);
     callback copy-link-address;
     callback select-all;
+    // Goes to the next field, or the previous one. Returns whether there is one.
+    callback step-field(forward: bool) -> bool;
+    callback use-field(field: int, place: int);
+    callback set-field(field: int, place: int, value: string);
+    callback field-typed(text: string, cursor: int);
+    callback field-moved(anchor: int, cursor: int);
+    callback field-key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
     clip: true;
     background: Theme.desk;
@@ -184,12 +209,26 @@ export component DocumentView inherits Rectangle {
             source: tile;
             accessible-role: none;
         }
+        // Takes the place of what the tiles show there.
+        if root.shows-field-picture: Image {
+            x: root.field-picture-area.x * 1phx;
+            y: root.field-picture-area.y * 1phx;
+            width: root.field-picture-area.width * 1phx;
+            height: root.field-picture-area.height * 1phx;
+            source: root.field-picture;
+            accessible-role: none;
+        }
     }
     Rectangle {
         x: root.origin-x * 1phx;
         y: root.origin-y * 1phx;
         width: 1px;
         height: 1px;
+        FieldSpots {
+            spots: root.field-spots;
+            use(field, place) => { root.use-field(field, place); }
+            set-value(field, place, value) => { root.set-field(field, place, value); }
+        }
         Highlights {
             set: root.hits;
             tint: Theme.hit;
@@ -242,6 +281,23 @@ export component DocumentView inherits Rectangle {
             tint: root.loose-note-color;
             line: root.loose-note-line;
         }
+        if root.fills-field: ActiveField {
+            spot: root.active-field;
+            writes: root.field-writes;
+            multiline: root.field-multiline;
+            secret: root.field-secret;
+            draft <=> root.field-draft;
+            turn: root.field-turn;
+            wanted-anchor: root.field-anchor;
+            wanted-cursor: root.field-cursor;
+            shows-caret: root.shows-field-caret;
+            caret: root.field-caret;
+            selection: root.field-selection;
+            typed(text, cursor) => { root.field-typed(text, cursor); }
+            moved(anchor, cursor) => { root.field-moved(anchor, cursor); }
+            key(text, ctrl, shift, alt) => { root.field-key(text, ctrl, shift, alt) }
+            set-value(value) => { root.set-field(root.active-field.field, root.active-field.place, value); }
+        }
     }
     ContextMenuArea {
         enabled: !Modal.open && root.page-count > 0;
@@ -293,11 +349,16 @@ export component DocumentView inherits Rectangle {
             enabled: !Modal.open;
             accessible-role: main;
             accessible-label: root.page-count == 0 ? @tr("No document") : @tr("Document, page {} of {}", root.page, root.page-count);
+            key-pressed(event) => {
+                if event.modifiers.control || event.modifiers.alt { return reject; }
+                let is-back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+                if (is-back || event.text == Key.Tab) && root.step-field(!is-back) { accept } else { reject }
+            }
         }
         touch := TouchArea {
             enabled: !Modal.open;
             property <PointedAt> pointed-at: self.pressed && root.has-selection ? PointedAt.text : root.pointed-at(self.mouse-x, self.mouse-y, root.origin-x, root.origin-y, root.text-version);
-            mouse-cursor: self.pointed-at == PointedAt.place ? MouseCursor.copy : self.pointed-at == PointedAt.link || self.pointed-at == PointedAt.mark ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
+            mouse-cursor: self.pointed-at == PointedAt.place ? MouseCursor.copy : self.pointed-at == PointedAt.link || self.pointed-at == PointedAt.mark || self.pointed-at == PointedAt.field ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
             changed has-hover => {
                 if !self.has-hover { root.leave-view(); }
             }
@@ -311,7 +372,7 @@ export component DocumentView inherits Rectangle {
                     root.hover(self.mouse-x, self.mouse-y);
                 } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                     scope.focus();
-                    root.press(self.mouse-x, self.mouse-y, event.modifiers.shift);
+                    root.press(self.mouse-x, self.mouse-y, event.modifiers.shift, event.modifiers.control);
                 }
             }
             scroll-event(event) => {

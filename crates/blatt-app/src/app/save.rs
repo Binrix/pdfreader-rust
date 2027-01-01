@@ -85,6 +85,12 @@ impl Saving {
 }
 
 impl App {
+    /// Returns whether the disk is being written to.
+    #[cfg(test)]
+    pub fn saving_is_busy(&self) -> bool {
+        self.saving.is_writing
+    }
+
     fn is_unsaved(&self) -> bool {
         let document = self.document.as_ref();
         document.is_some_and(|document| document.edits.is_unsaved())

@@ -87,13 +87,8 @@ impl Sheet {
             .and_then(|(_, item)| item.dict)
             .ok_or(missing.clone())?;
         let rect = dict.get::<Rect>(RECT).ok_or(missing)?;
-        let sides = |rect: Rect| {
-            let mut out = Vec::new();
-            let sides = [rect.x0, rect.y0, rect.x1, rect.y1];
-            Value::Array(sides.into_iter().map(Value::Decimal).collect())
-                .write(&mut out, &mut Copies::default());
-            out
-        };
+        // As exact as they are in the file, so that not a pixel is somewhere else.
+        let sides = |Rect { x0, y0, x1, y1 }| format!("[{x0} {y0} {x1} {y1}]").into_bytes();
         let turns = (pages::degrees(page) + 90 * i64::from(quarter_turns % 4)) % 360;
         let mut sheet = Self {
             start: b"%PDF-1.7\n".to_vec(),

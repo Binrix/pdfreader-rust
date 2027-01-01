@@ -127,6 +127,7 @@ impl App {
         }
         self.show_mark_frames(&visible);
         self.show_note_places(&ui);
+        self.show_form(&ui, &visible);
         self.want_texts(visible, frame.complete);
         self.update_hover();
         self.watch_spot();

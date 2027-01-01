@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::pdf::{PdfBuilder, encryption};
+use crate::pdf::PdfBuilder;
 
 /// What every form here knows about fonts: Helvetica as `/Helv`.
 pub const FONTS: &str = "/DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv @F >> >>";
@@ -44,20 +44,6 @@ pub fn file_with<O: AsRef<str>>(
     catalog: &str,
 ) -> Arc<[u8]> {
     write(PdfBuilder::default(), form, pages, objects, catalog)
-}
-
-/// Does the same as [`file`] with `permissions` as the `/P` of the encryption. The file opens without
-/// a password.
-pub fn protected<O: AsRef<str>>(
-    permissions: i64,
-    form: &str,
-    pages: &[Page<'_>],
-    objects: &[O],
-) -> Arc<[u8]> {
-    let mut b = PdfBuilder::default();
-    let encryption = b.add(encryption(permissions));
-    b.encrypt(&format!("{encryption} 0 R"));
-    write(b, form, pages, objects, "")
 }
 
 fn write<O: AsRef<str>>(
@@ -143,13 +129,6 @@ pub fn sample() -> Arc<[u8]> {
     let (pages, objects) = sample_parts();
     let pages: Vec<Page<'_>> = pages.iter().map(|(e, a)| (*e, &a[..])).collect();
     file(&sample_form(), &pages, &objects)
-}
-
-/// Writes the same form into a file that is encrypted with `permissions` as its `/P`.
-pub fn protected_sample(permissions: i64) -> Arc<[u8]> {
-    let (pages, objects) = sample_parts();
-    let pages: Vec<Page<'_>> = pages.iter().map(|(e, a)| (*e, &a[..])).collect();
-    protected(permissions, &sample_form(), &pages, &objects)
 }
 
 fn sample_form() -> String {

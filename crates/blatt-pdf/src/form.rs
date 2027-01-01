@@ -235,6 +235,16 @@ impl Field {
         !self.is_locked && self.kind.is_fillable()
     }
 
+    /// Returns whether the opened file shows nothing at all of the field, neither something in it nor
+    /// a border.
+    pub fn is_blank(&self) -> bool {
+        let is_plain = |widget: &Widget| {
+            let style = &widget.style;
+            style.background.is_empty() && style.border.is_empty()
+        };
+        !self.had_value && self.value.is_empty() && self.widgets.iter().all(is_plain)
+    }
+
     /// Returns whether a widget is switched on if the field has this value.
     pub fn is_on(&self, widget: usize, value: &FieldValue) -> bool {
         let FieldValue::Button(Some(on)) = value else {

@@ -24,6 +24,8 @@ mod document;
 mod driver;
 mod edge_scroll;
 mod edits;
+mod field_pictures;
+mod fields;
 mod file_dialog;
 mod highlights;
 mod history;
@@ -81,8 +83,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    Action, Area, MainWindow, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, Remark,
-    SidebarTab, Swatch, ThumbCell,
+    Action, Area, FieldKind, FieldSpot, MainWindow, MarkSet, MarkTool, MatchRow, OutlineRow,
+    PointedAt, Remark, SidebarTab, Swatch, ThumbCell,
 };
 
 fn main() -> ExitCode {
