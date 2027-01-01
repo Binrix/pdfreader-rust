@@ -722,8 +722,34 @@ impl App {
     }
 
     fn reveal_field(&mut self, spot: Spot) {
+        self.reveal_on_screen(self.field_on_screen(spot));
+        self.show();
+    }
+
+    /// Scrolls to where the user writes, if they have left it out of view. A field that is larger than
+    /// the view follows the caret.
+    fn follow_caret(&mut self) {
+        let (Some(document), Some(active)) = (&self.document, &self.filling.active) else {
+            return;
+        };
+        let view = document.viewer.viewport();
+        let fits = |area: &Rect| area.width <= view.width && area.height <= view.height;
+        let field = self.field_on_screen(active.spot);
+        let place = match field.filter(|(_, area)| fits(area)) {
+            Some(field) => Some(field),
+            None => self.caret_on_screen(document, active),
+        };
+        let is_whole = |area: Rect| {
+            (area.x >= view.x && area.right() <= view.right())
+                && (area.y >= view.y && area.bottom() <= view.bottom())
+        };
+        self.reveal_on_screen(place.filter(|(_, area)| !is_whole(*area)));
+    }
+
+    /// Scrolls to an area of a page that is where the layout has it.
+    fn reveal_on_screen(&mut self, place: Option<(u32, Rect)>) {
         let place = self.document.as_ref().and_then(|document| {
-            let (page, area) = self.field_on_screen(spot)?;
+            let (page, area) = place?;
             let slot = document.viewer.layout().page(page)?;
             Some((
                 page,
@@ -738,7 +764,6 @@ impl App {
         if let Some((page, area)) = place {
             self.reveal(page, area);
         }
-        self.show();
     }
 
     /// Takes in what the input of the window has made of the text.
@@ -765,6 +790,7 @@ impl App {
         }
         self.caret_moved();
         self.field_changed();
+        self.follow_caret();
     }
 
     /// Notes where the input of the window has its caret, and the other end of what is selected.
@@ -783,6 +809,7 @@ impl App {
             (writing.anchor, writing.cursor) = new;
             writing.goal = None;
             self.caret_moved();
+            self.follow_caret();
         }
     }
 
@@ -848,6 +875,17 @@ impl App {
         let Some(kind) = self.kind_of(spot) else {
             return false;
         };
+        // The input of the window would take these for itself, and nothing would happen.
+        let is_writing = self.filling.active.as_ref();
+        let is_writing = is_writing.is_some_and(|active| active.writing.is_some());
+        let screen = match is(Key::PageUp) {
+            true => Some(Command::ScreenUp),
+            false => is(Key::PageDown).then_some(Command::ScreenDown),
+        };
+        if let Some(command) = screen.filter(|_| is_writing && !is_open) {
+            self.run(command);
+            return true;
+        }
         match kind {
             Kind::Text { is_multiline, .. } => self.key_in_text(key, is_multiline, ctrl, shift),
             Kind::CheckBox => {
@@ -929,6 +967,7 @@ impl App {
         {
             writing.goal = (up || down).then_some(goal);
         }
+        self.follow_caret();
         true
     }
 
@@ -1480,6 +1519,41 @@ impl App {
         }
     }
 
+    /// Returns the page with the field that the user is writing in, and where something is there that
+    /// has these sides in the field. Nothing of it is beside the field, however long the text is.
+    fn in_field_on_screen(
+        &self,
+        document: &Opened,
+        active: &Active,
+        [left, bottom, right, top]: [f32; 4],
+    ) -> Option<(u32, Rect)> {
+        let field = document.edits.form().field(active.spot.field)?;
+        let widget = field.widgets.get(active.spot.widget as usize)?;
+        let page = document.edits.map().shown(widget.page)?;
+        let moved = active.writing.as_ref()?.moved;
+        let style = &widget.style;
+        let corner = |x: f32, y: f32| {
+            let x = (x + moved[0]).clamp(0.0, style.width);
+            let y = (y + moved[1]).clamp(0.0, style.height);
+            style.on_page(x, y)
+        };
+        let (a, b) = (corner(left, bottom), corner(right, top));
+        let sides = [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[0].max(b[0]),
+            a[1].max(b[1]),
+        ];
+        Some((page, on_screen(document, page, sides)?))
+    }
+
+    /// Returns where the caret is, as a line without width.
+    fn caret_on_screen(&self, document: &Opened, active: &Active) -> Option<(u32, Rect)> {
+        let cursor = active.writing.as_ref()?.cursor;
+        let [x, bottom, top] = self.field_layout()?.caret(cursor);
+        self.in_field_on_screen(document, active, [x, bottom, x, top])
+    }
+
     /// Puts caret and selection where the letters of the picture are.
     fn show_caret(
         &self,
@@ -1492,33 +1566,7 @@ impl App {
             ui.set_field_selection(ModelRc::default());
             return;
         };
-        let field = document.edits.form().field(active.spot.field);
-        let widget = field.and_then(|field| field.widgets.get(active.spot.widget as usize));
-        let Some((widget, page)) =
-            widget.and_then(|widget| Some((widget, document.edits.map().shown(widget.page)?)))
-        else {
-            return;
-        };
-        let [right, up] = writing.moved;
-        let style = &widget.style;
-        let on_page = |[left, bottom, x1, top]: [f32; 4]| -> Option<Rect> {
-            // Nothing of it is beside the field, however much is selected.
-            let x = |x: f32| (x + right).clamp(0.0, style.width);
-            let y = |y: f32| (y + up).clamp(0.0, style.height);
-            let (a, b) = (
-                style.on_page(x(left), y(bottom)),
-                style.on_page(x(x1), y(top)),
-            );
-            let sides = [
-                a[0].min(b[0]),
-                a[1].min(b[1]),
-                a[0].max(b[0]),
-                a[1].max(b[1]),
-            ];
-            on_screen(document, page, sides)
-        };
-        let [x, bottom, top] = layout.caret(writing.cursor);
-        if let Some(mut caret) = on_page([x, bottom, x, top]) {
+        if let Some((_, mut caret)) = self.caret_on_screen(document, active) {
             let width = f64::from(self.view.scale).round().max(1.0);
             // On a page that is turned, it can lie on its side.
             if caret.width < caret.height {
@@ -1543,8 +1591,8 @@ impl App {
         };
         let areas: Vec<Area> = areas
             .into_iter()
-            .filter_map(on_page)
-            .map(relative)
+            .filter_map(|sides| self.in_field_on_screen(document, active, sides))
+            .map(|(_, area)| relative(area))
             .collect();
         if !ui.get_field_selection().iter().eq(areas.iter().cloned()) {
             ui.set_field_selection(ModelRc::from(Rc::new(VecModel::from(areas))));
@@ -1669,6 +1717,7 @@ fn spot_of(field: &Field, spot: Spot, value: &FieldValue) -> FieldSpot {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use blatt_pdf::{Original, PdfFile};
     use blatt_testkit::form::{self, place, sample};
@@ -1885,6 +1934,36 @@ mod tests {
         app.click(spot(place::COUNTRY, 0));
         assert!(app.key('s') && app.key(Key::Return) && app.key(Key::Return));
         assert_eq!(app.value_of(place::COUNTRY), FieldValue::option(Some(3)));
+    }
+
+    #[test]
+    fn writing_goes_on_where_the_field_is() {
+        let (mut app, _ui, _file) = opened("fill-scroll.pdf", &sample());
+        let name = spot(place::NAME, 0);
+        app.click(name);
+        for _ in 0..6 {
+            app.run(Command::ZoomIn);
+        }
+        app.select_all_in_field();
+        app.type_in("first");
+        for _ in 0..6 {
+            assert!(app.key(Key::PageDown));
+        }
+        // Nobody draws frames here, which would move the view.
+        let start = Instant::now();
+        while app.is_field_in_view(name) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            app.step();
+        }
+        assert!(app.is_filling() && app.has_field_draft());
+        // Nothing of it is a step of its own.
+        assert_eq!(app.value_of(place::NAME), text("Old Name"));
+        app.type_in(" and second");
+        assert!(app.is_field_in_view(name));
+        app.finish_field(false);
+        assert_eq!(app.value_of(place::NAME), text("first and second"));
+        app.run(Command::Undo);
+        assert_eq!(app.value_of(place::NAME), text("Old Name"));
     }
 
     #[test]

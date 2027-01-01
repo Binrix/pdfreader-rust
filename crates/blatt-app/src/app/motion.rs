@@ -44,13 +44,12 @@ fn ends_writing(command: Command) -> bool {
     )
 }
 
-/// Returns whether the field that the user is busy with stays so after a command. They go on writing
-/// in it, wherever the view has gone.
-fn stays_in_field(command: Command) -> bool {
+/// Returns whether a command does nothing but scroll. What somebody writes in a field stays a draft
+/// then, and they go on with it wherever the view has gone.
+fn scrolls(command: Command) -> bool {
     matches!(
         command,
-        Command::Save
-            | Command::ScreenUp
+        Command::ScreenUp
             | Command::ScreenDown
             | Command::LineUp
             | Command::LineDown
@@ -81,7 +80,9 @@ impl App {
         }
         if ends_writing(command) {
             self.finish_note();
-            self.finish_field(stays_in_field(command));
+            if !scrolls(command) {
+                self.finish_field(command == Command::Save);
+            }
             if self.saving.is_about_comments() {
                 return self.postpone(command);
             }
