@@ -414,7 +414,8 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
             .flat_map(|node| node.above.iter().copied())
             .collect();
         for id in above {
-            let Some(dict) = self.dict(id).filter(|dict| dict.contains_key(V)) else {
+            let says = |dict: &Dict<'_>| [V, RV, I].iter().any(|key| dict.contains_key(key));
+            let Some(dict) = self.dict(id).filter(says) else {
                 continue;
             };
             let others = self.form.fields.iter().zip(0..);

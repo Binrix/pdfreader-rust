@@ -350,6 +350,32 @@ fn what_nobody_understands_is_a_value_as_well() {
         assert_eq!(found(&new, &["Zebra"]), left, "{entries}");
         assert_eq!(found(&new, &["Was"]), [""; 0], "{entries}");
     }
+    // The same above the field, where others have it from as well.
+    let objects = [
+        "<< /T (group) /FT /Tx /RV (Zebra) /Kids [@1 @2] >>".to_owned(),
+        format!("<< {WIDGET} /Rect [50 340 250 360] /T (a) /Parent @0 >>"),
+        format!("<< {WIDGET} /Rect [50 300 250 320] /T (b) /Parent @0 >>"),
+    ];
+    let page = (PAGE, &[1, 2][..]);
+    let file = form::file(&format!("{FONTS} /Fields [@0]"), &[page], &objects);
+    let original = open(&file);
+    for (values, left) in [
+        (&[(0, text("new"))][..], &["Zebra"][..]),
+        (&[(0, text("new")), (1, text("other"))], &[]),
+    ] {
+        let changes = changes(&original, values);
+        assert!(original.needs_rewrite(&changes));
+        let new = original.rewrite(&changes).unwrap();
+        assert_eq!(found(&new, &["Zebra"]), left);
+        let pdf = parse(&new);
+        assert!(!annotation(&pdf, 0, 0).contains_key(b"RV"));
+        let above = annotation(&pdf, 0, 0).get::<Dict<'_>>(b"Parent");
+        assert!(!above.unwrap().contains_key(b"RV"));
+        assert_eq!(
+            annotation(&pdf, 0, 1).contains_key(b"RV"),
+            values.len() == 1
+        );
+    }
     // An empty one is none.
     for entries in [
         "/FT /Tx /V ()",
