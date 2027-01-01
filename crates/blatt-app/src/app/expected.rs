@@ -43,6 +43,36 @@ impl App {
         for tile in &frame.tiles {
             out.tile(tile, in_window(tile.dst), clip);
         }
+        // The field that somebody is filling in is a picture of its own above the tiles.
+        let in_document = |area: crate::Area| {
+            let [x, y, width, height] = [area.x, area.y, area.width, area.height].map(f64::from);
+            Rect::new(x + self.origin.x, y + self.origin.y, width, height)
+        };
+        if ui.get_shows_field_picture() {
+            let picture = ui.get_field_picture();
+            let area = in_window(in_document(ui.get_field_picture_area()));
+            let pixels = picture.to_rgba8_premultiplied();
+            let is_sharp = f64::from(picture.size().width) == area.width
+                && f64::from(picture.size().height) == area.height;
+            match pixels.filter(|_| is_sharp) {
+                Some(pixels) => {
+                    out.overlay(area, clip, pixels.as_bytes(), pixels.width() as usize);
+                }
+                // After a zoom it is stretched for a moment.
+                None => out.ignore_within(area.inflate(1.0, 1.0), clip),
+            }
+        }
+        let pages = frame.pages.first().zip(frame.pages.last());
+        let visible = pages.map_or(0..0, |(first, last)| first.index..last.index + 1);
+        let tint = theme.get_field();
+        for spot in self.field_spots(&visible) {
+            out.shows_fields = true;
+            let area = in_window(in_document(spot.area));
+            if !spot.locked {
+                out.blend(area, clip, rgb(tint), f32::from(tint.alpha()) / 255.0);
+            }
+        }
+        let document = self.document.as_ref()?;
         let hits = |page| self.search.as_ref().and_then(|s| s.matches(page));
         for page in &frame.pages {
             let turn = crate::turns::Turn::of(document.edits.pages(), page);
@@ -102,10 +132,39 @@ impl App {
             }
         }
 
+        // The caret comes and goes, and the frame around the field has round corners.
+        if ui.get_fills_field() {
+            out.fills_field = true;
+            let field = in_window(in_document(ui.get_active_field().area));
+            let wide = (2.0 * f64::from(self.view.scale)).ceil() + 1.0;
+            for side in [
+                Rect::new(
+                    field.x - wide,
+                    field.y - wide,
+                    field.width + 2.0 * wide,
+                    wide,
+                ),
+                Rect::new(
+                    field.x - wide,
+                    field.bottom(),
+                    field.width + 2.0 * wide,
+                    wide,
+                ),
+                Rect::new(field.x - wide, field.y, wide, field.height),
+                Rect::new(field.right(), field.y, wide, field.height),
+            ] {
+                out.ignore_within(side, clip);
+            }
+            use slint::Model;
+            let selected = ui.get_field_selection();
+            let covered = selected.iter().chain([ui.get_field_caret()]);
+            for area in covered.filter(|_| ui.get_shows_field_caret()) {
+                out.ignore_within(in_window(in_document(area)).inflate(1.0, 1.0), clip);
+            }
+        }
+
         // The corners of the frames around selected markings are hard to predict.
         let width = (2.0 * f64::from(self.view.scale)).ceil() + 1.0;
-        let pages = frame.pages.first().zip(frame.pages.last());
-        let visible = pages.map_or(0..0, |(first, last)| first.index..last.index + 1);
         let frames = self.mark_frames(&visible);
         let document = self.document.as_ref()?;
         out.shows_markings = !frames.is_empty();

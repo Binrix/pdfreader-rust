@@ -57,6 +57,9 @@ pub struct Expected {
     pub shows_markings: bool,
     /// Whether the card of a note is there, or the sign of one that is not on the page yet.
     pub shows_notes: bool,
+    /// Whether there are fields of a form in view, and whether somebody writes in one of them.
+    pub shows_fields: bool,
+    pub fills_field: bool,
     /// Whether the list of matches is beside the document.
     pub lists_matches: bool,
 }
@@ -74,6 +77,8 @@ impl Expected {
             shows_target: false,
             shows_markings: false,
             shows_notes: false,
+            shows_fields: false,
+            fills_field: false,
             lists_matches: false,
         }
     }
@@ -122,6 +127,19 @@ impl Expected {
         self.paint(area, clip, |x, y, _| {
             let i = (y * width + x) * 4;
             ([rgba[i], rgba[i + 1], rgba[i + 2]], Known::Exactly)
+        });
+    }
+
+    /// Lays a picture of RGBA pixels with premultiplied alpha over `area`.
+    pub fn overlay(&mut self, area: Rect, clip: Rect, rgba: &[u8], width: usize) {
+        self.paint(area, clip, |x, y, below| {
+            let i = (y * width + x) * 4;
+            let rest = 255 - u32::from(rgba[i + 3]);
+            let color = [0, 1, 2].map(|c| {
+                let shining = (u32::from(below.0[c]) * rest + 127) / 255;
+                rgba[i + c].saturating_add(shining as u8)
+            });
+            (color, if rest == 0 { Known::Exactly } else { below.1 })
         });
     }
 
@@ -293,6 +311,8 @@ pub struct PixelCheck {
     markings: usize,
     /// Frames with the card of a note, or with a sign that is not on the page yet.
     notes: usize,
+    /// Frames with fields of a form, and with one that is being filled in.
+    fields: (usize, usize),
     /// Frames with the list of matches.
     lists: usize,
     /// Frames with light pixels at the edges of dark pages, and the most in one of them.
@@ -313,6 +333,7 @@ impl PixelCheck {
             targets: 0,
             markings: 0,
             notes: 0,
+            fields: (0, 0),
             lists: 0,
             light_edges: (0, 0),
             wrong: Vec::new(),
@@ -338,6 +359,8 @@ impl PixelCheck {
         self.targets += usize::from(expected.shows_target);
         self.markings += usize::from(expected.shows_markings);
         self.notes += usize::from(expected.shows_notes);
+        self.fields.0 += usize::from(expected.shows_fields);
+        self.fields.1 += usize::from(expected.fills_field);
         self.lists += usize::from(expected.lists_matches);
         if !self.read_screen(api, expected.width, expected.height) {
             return;
@@ -425,6 +448,8 @@ impl PixelCheck {
         println!("TARGETS {} frames", self.targets);
         println!("MARKINGS {} frames", self.markings);
         println!("NOTES {} frames", self.notes);
+        let (shown, filled) = self.fields;
+        println!("FIELDS in view {shown} | filled in {filled} frames");
         println!("LISTS {} frames", self.lists);
         let (frames, most) = self.light_edges;
         println!("EDGES light in {frames} frames | at most {most} pixels");

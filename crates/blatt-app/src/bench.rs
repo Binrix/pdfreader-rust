@@ -13,6 +13,7 @@
 //! blatt --bench-edit file.pdf   turn pages, undo it, and save copies to the folder for temporary files
 //! blatt --bench-mark file.pdf   mark text, recolor and delete it, mark everything, and save copies
 //! blatt --bench-note file.pdf   add notes, change, move and delete them, and save copies
+//! blatt --bench-form file.pdf   write into the fields of a form letter by letter, and save copies
 //! blatt --bench-pages file.pdf   scroll and zoom pairs of pages, turn pages, change the arrangement
 //! ```
 //!
@@ -108,6 +109,16 @@ enum Act {
     Rewrite(&'static str),
     /// Ends writing, which changes the document.
     Written,
+    /// Goes to the next field of a form that somebody can write in, or to the next one to click.
+    Field {
+        is_written: bool,
+    },
+    /// Types a letter there, and waits until it can be seen.
+    Letter(char),
+    /// Switches the button of a form on or off on which the keyboard is.
+    Switch,
+    /// Reports how long it took until the letters since the last report could be seen.
+    LetterReport,
     /// Waits until everything in view is sharp.
     Sharp,
     /// Reports how long the zooms since the last report took, and the memory.
@@ -206,6 +217,9 @@ enum Order {
     Note((f32, f32), &'static str),
     Rewrite(&'static str),
     Written,
+    Field(bool),
+    Letter(char),
+    Switch,
     /// Moves the mouse to these places one after another.
     Drag([(f32, f32); MOVES]),
     Release,
@@ -297,6 +311,10 @@ pub struct Bench {
     /// Most bytes that the text of the rows has taken.
     rows_size: usize,
     copy_finished: bool,
+    /// When a letter was typed that cannot be seen yet, and whether the next frame has it.
+    letter: Option<(Instant, bool)>,
+    /// How long that took each time, in milliseconds.
+    letter_delays: Vec<f64>,
     /// What has become of the last save.
     saved: Option<Result<(), String>>,
     /// Private memory before the copy, in megabytes.
@@ -857,6 +875,53 @@ fn note_script() -> VecDeque<Act> {
     script
 }
 
+/// Writes into the fields of a form, switches some buttons, takes it back, and saves.
+fn form_script() -> VecDeque<Act> {
+    let pause = [Act::Sharp, Act::Wait(0.15)];
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::Zoom("start", ZOOMS[0]),
+        // Until the form is known.
+        Act::Wait(1.5),
+        Act::ChangeReport,
+        Act::Phase("write into fields"),
+    ]);
+    for _ in 0..12 {
+        script.extend([Act::Field { is_written: true }, Act::Wait(0.1)]);
+        script.extend("Eva Lu".chars().map(Act::Letter));
+        script.push_back(Act::Written);
+        script.extend(pause);
+    }
+    script.extend([
+        Act::LetterReport,
+        Act::ChangeReport,
+        Act::Phase("switch boxes"),
+    ]);
+    for _ in 0..9 {
+        script.extend([
+            Act::Field { is_written: false },
+            Act::Wait(0.05),
+            Act::Switch,
+        ]);
+        script.extend(pause);
+    }
+    script.extend([Act::ChangeReport, Act::Phase("undo")]);
+    for _ in 0..9 {
+        script.push_back(Act::Press(Command::Undo));
+        script.extend(pause);
+    }
+    script.extend([Act::ChangeReport, Act::Phase("save")]);
+    script.extend([[Act::Save, Act::Wait(0.1)]; 7].concat());
+    script.extend([
+        Act::Phase("scroll through the form"),
+        Act::Scroll {
+            speed: SPEED / 4.0,
+            seconds: 3.0,
+        },
+    ]);
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -1117,6 +1182,32 @@ fn check_script() -> VecDeque<Act> {
             Act::Hold(Command::Undo, 0.2),
         ]);
     }
+    // Fields are filled in, while the view and the pages change.
+    for zoom in [100, 150, 67] {
+        script.extend([
+            Act::Zoom("with fields", zoom),
+            Act::Wait(0.1),
+            Act::Field { is_written: true },
+            Act::Letter('a'),
+            Act::Letter('b'),
+            wheel(30.0, 0.04, 0.2),
+            Act::Letter('c'),
+            Act::Zoom("while writing", zoom + 20),
+            Act::Letter('d'),
+            Act::Wait(0.1),
+            Act::Field { is_written: false },
+            Act::Switch,
+            Act::Wait(0.1),
+            Act::Field { is_written: true },
+            Act::Letter('e'),
+            Act::Press(Command::RotateRight),
+            Act::Field { is_written: true },
+            Act::Letter('f'),
+            Act::Written,
+            wheel(-125.0, 0.04, 0.2),
+            Act::Hold(Command::Undo, 0.2),
+        ]);
+    }
     script.extend([Act::Hold(Command::Undo, 0.7), Act::SelectAll]);
     script.push_back(Act::SelectPages);
     for command in [Command::RotateRight, Command::RotateLeft, Command::Undo] {
@@ -1179,6 +1270,7 @@ impl Bench {
                 Some("--bench-edit") => script = Some(edit_script()),
                 Some("--bench-mark") => script = Some(mark_script()),
                 Some("--bench-note") => script = Some(note_script()),
+                Some("--bench-form") => script = Some(form_script()),
                 Some("--bench-pages") => script = Some(pages_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
@@ -1211,6 +1303,8 @@ impl Bench {
             row_delays: Vec::new(),
             rows_size: 0,
             copy_finished: false,
+            letter: None,
+            letter_delays: Vec::new(),
             saved: None,
             memory_before: 0,
             #[cfg(feature = "pixel-check")]
@@ -1296,6 +1390,10 @@ impl Bench {
             }
             phase.incomplete += usize::from(!self.shown.complete);
         }
+        if let Some((start, _)) = self.letter.take_if(|(_, is_there)| *is_there) {
+            let ms = now.duration_since(start).as_secs_f64() * 1000.0;
+            self.letter_delays.push(ms);
+        }
         self.shown.uploads = 0;
         self.last_frame = Some(now);
     }
@@ -1352,6 +1450,13 @@ impl Bench {
         if let Some(change) = self.zooms.last_mut() {
             let elapsed = change.start.elapsed().as_secs_f64() * 1000.0;
             change.revised.get_or_insert(elapsed);
+        }
+    }
+
+    /// Notes that the next frame shows the field as it is now.
+    pub fn field_drawn(&mut self) {
+        if let Some((_, is_there)) = &mut self.letter {
+            *is_there = true;
         }
     }
 
@@ -1569,6 +1674,34 @@ impl Bench {
                 Act::Written => {
                     self.changed("note".into());
                     Some(Order::Written)
+                }
+                Act::Field { is_written } => Some(Order::Field(is_written)),
+                Act::Letter(c) if self.notches == 0 => {
+                    self.notches = 1;
+                    self.letter = Some((Instant::now(), false));
+                    return Order::Letter(c);
+                }
+                Act::Letter(_) if self.letter.is_some() => return Order::Nothing,
+                Act::Letter(_) => {
+                    self.notches = 0;
+                    None
+                }
+                Act::Switch => {
+                    self.changed("button".into());
+                    Some(Order::Switch)
+                }
+                Act::LetterReport => {
+                    let delays = Spread::of(std::mem::take(&mut self.letter_delays).into_iter());
+                    if !delays.0.is_empty() {
+                        println!(
+                            "LETTERS {} shown after p50 {:.1} | p90 {:.1} | max {:.1} ms",
+                            delays.0.len(),
+                            delays.at(0.5),
+                            delays.at(0.9),
+                            delays.at(1.0)
+                        );
+                    }
+                    None
                 }
                 Act::Save if self.notches == 0 => {
                     self.notches = 1;
@@ -1884,6 +2017,16 @@ fn tick(app: &mut App) {
             app.typed(text);
         }
         Order::Written => app.finish_writing(),
+        Order::Field(is_written) => app.step_to_kind(is_written),
+        Order::Letter(c) => {
+            let is_there = app.type_letter(c);
+            if let Some(bench) = app.bench.as_mut().filter(|_| !is_there) {
+                bench.letter = None;
+            }
+        }
+        Order::Switch => {
+            app.field_key(" ", false, false, false);
+        }
         Order::SelectAll => app.run(Command::SelectAll),
         Order::SelectPages => app.select_all_pages(),
         Order::Save(path) => app.save_to(path),

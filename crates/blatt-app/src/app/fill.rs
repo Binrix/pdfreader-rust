@@ -1226,6 +1226,47 @@ impl App {
         true
     }
 
+    /// Goes to the next field in which people write, or to one that they only click.
+    #[cfg(feature = "bench")]
+    pub fn step_to_kind(&mut self, is_written: bool) {
+        // Not all pages have both.
+        for _ in 0..100 {
+            if !self.step_field(true) {
+                return;
+            }
+            let kind = self.active_spot().and_then(|spot| self.kind_of(spot));
+            let fits = match kind {
+                Some(Kind::Text { .. }) => is_written,
+                Some(Kind::CheckBox) => !is_written,
+                _ => false,
+            };
+            if fits {
+                return;
+            }
+        }
+    }
+
+    /// Types a letter, the way the input of the window does it. Returns `false` if there is no field.
+    #[cfg(any(test, feature = "bench"))]
+    pub fn type_letter(&mut self, c: char) -> bool {
+        let writing = self.filling.active.as_ref().and_then(|a| a.writing.clone());
+        let Some(Writing {
+            text,
+            anchor,
+            cursor,
+            ..
+        }) = writing
+        else {
+            return false;
+        };
+        let (from, to) = (anchor.min(cursor), anchor.max(cursor));
+        let new = [&text[..from], &c.to_string(), &text[to..]].concat();
+        let before = self.filling.asked;
+        self.field_typed(&new, from + c.len_utf8());
+        // Nothing new comes if the letter does not fit in.
+        self.filling.asked != before
+    }
+
     /// Goes to a field or switches it, because somebody uses a program that reads the screen.
     pub(super) fn use_field(&mut self, spot: Spot) {
         if self.may_fill() != Some(true) {
@@ -1677,17 +1718,9 @@ mod tests {
 
         /// Types one letter after the other, the way the input of the window does it.
         fn type_in(&mut self, text: &str) {
+            assert!(self.field_layout().is_some(), "nobody can write here");
             for c in text.chars() {
-                let Some(writing) = self.filling.active.as_ref().and_then(|a| a.writing.clone())
-                else {
-                    panic!("nobody can write here");
-                };
-                let (from, to) = (
-                    writing.anchor.min(writing.cursor),
-                    writing.anchor.max(writing.cursor),
-                );
-                let new = [&writing.text[..from], &c.to_string(), &writing.text[to..]].concat();
-                self.field_typed(&new, from + c.len_utf8());
+                self.type_letter(c);
             }
         }
 
