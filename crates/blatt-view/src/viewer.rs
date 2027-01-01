@@ -839,6 +839,20 @@ impl<P: PixelBuffer> Viewer<P> {
         self.replan()
     }
 
+    /// Paints onto the tiles that stand in for those of a revised page until the new ones are
+    /// there, so that a change can be seen before it has been rendered.
+    ///
+    /// `paint` gets each of them and returns its new pixels, or `None` if it stays as it is.
+    pub fn paint(&mut self, page: u32, mut paint: impl FnMut(&GpuTile<P>) -> Option<P>) {
+        let revision = self.revision(page);
+        let old = |key: &RenderKey| key.page == page && key.revision != revision;
+        for tile in self.cache.tiles_mut(old) {
+            if let Some(pixels) = paint(tile) {
+                *tile = Arc::new(tile.with_pixels(pixels));
+            }
+        }
+    }
+
     /// Takes sizes, revisions and tiles of the pages from their `origins` to where they are now.
     /// The tiles of the `revised` ones are out of date there.
     fn renumber(&mut self, origins: &[Option<u32>], revised: &[Revision]) {

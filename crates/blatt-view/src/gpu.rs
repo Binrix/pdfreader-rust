@@ -142,6 +142,15 @@ impl<P> GpuTile<P> {
 }
 
 impl<P: PixelBuffer> GpuTile<P> {
+    /// Returns the same piece of the page with other pixels.
+    pub(crate) fn with_pixels(&self, pixels: P) -> Self {
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            pixels,
+            ..*self
+        }
+    }
+
     /// Returns the tile as it looks after its page has been turned clockwise by this many quarter
     /// turns. The page was `size` pixels large before.
     ///

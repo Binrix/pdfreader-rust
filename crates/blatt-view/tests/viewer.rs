@@ -1384,3 +1384,45 @@ fn nothing_is_left_over_from_before_while_there_is_no_view() {
     let plan = reorder(&mut e, &[Some(0), Some(2)], &[]);
     assert!(plan.jobs.iter().all(|j| j.request.page == 0));
 }
+
+#[test]
+fn a_change_is_painted_onto_the_old_tiles_until_the_new_ones_are_there() {
+    let mut e = Env::new(4, coarse());
+    let vp = Rect::new(0.0, 0.0, 160.0, 460.0);
+    let plan = e.viewer.set_viewport(vp);
+    e.run(&plan);
+    let before = e.viewer.frame();
+    // Nothing stands in for anything yet.
+    e.viewer.paint(1, |_| panic!("no tile is out of date"));
+
+    let plan = turn(&mut e, &[1], 0);
+    // The upper half of the page turns red.
+    let paint = |tile: &GpuTile<Vec<u8>>| {
+        (tile.y < 64).then(|| [255, 0, 0, 255].repeat(tile.pixels.len() / 4))
+    };
+    e.viewer.paint(1, paint);
+    let frame = e.viewer.frame();
+    assert_no_holes(&frame, vp);
+    for page in [0, 2] {
+        assert_eq!(tile_ids(&frame, page), tile_ids(&before, page));
+    }
+    for d in frame.tiles.iter().filter(|d| d.page == 1) {
+        let old = before.tiles.iter().find(|old| old.tile.id == d.tile.id);
+        // Painted tiles have to get to the GPU, and all others stay there.
+        assert_eq!(old.is_none(), d.tile.y < 64);
+        assert_eq!(d.tile.pixels[..2] == [255, 0], d.tile.y < 64);
+    }
+    // The next change comes before the new tiles, and the first one stays visible.
+    let next = turn(&mut e, &[1], 0);
+    e.viewer.paint(1, |_| None);
+    let painted = e.viewer.frame();
+    assert_eq!(tile_ids(&painted, 1), tile_ids(&frame, 1));
+
+    // Results of the first change are out of date as well.
+    e.run(&plan);
+    assert_eq!(tile_ids(&e.viewer.frame(), 1), tile_ids(&frame, 1));
+    e.run(&next);
+    let frame = e.viewer.frame();
+    assert!(frame.complete);
+    assert_turned(&frame, 1, 0, (0, 0));
+}

@@ -74,6 +74,16 @@ impl<P> TileCache<P> {
         self.entries.iter().map(|(k, e)| (k, e.tiles.as_slice()))
     }
 
+    /// Returns all tiles whose keys are `wanted`. Their sizes have to stay the same.
+    pub(crate) fn tiles_mut(
+        &mut self,
+        wanted: impl Fn(&RenderKey) -> bool,
+    ) -> impl Iterator<Item = &mut Arc<GpuTile<P>>> {
+        let entries = self.entries.iter_mut();
+        let wanted = entries.filter(move |(key, _)| wanted(key));
+        wanted.flat_map(|(_, entry)| &mut entry.tiles)
+    }
+
     /// Marks `key` as used at `clock`.
     pub(crate) fn touch(&mut self, key: &RenderKey, clock: u64) {
         if let Some(e) = self.entries.get_mut(key) {
