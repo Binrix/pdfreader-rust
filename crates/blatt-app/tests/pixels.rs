@@ -64,11 +64,15 @@ fn pdf(
         let rotate = if page % 4 == 3 { 90 } else { 0 };
         // The upper half of every page leads to another one, a strip below it to the web.
         let (middle, next) = (height / 2.0, (page + 1) % pages);
+        // These have no picture of their own. Nobody has written about the highlight, so it can be
+        // deleted without a question, which would cover everything.
+        let bare = "<< /Subtype /Text /Rect [30 20 50 40] /Contents (A note) >> \
+                    << /Subtype /Highlight /Rect [90 45 300 60] >>";
         let entries = format!(
             "/MediaBox [0 0 {width} {height}] /Rotate {rotate} /Annots [\
              << /Subtype /Link /Rect [0 {middle} {width} {height}] /Dest [{next} /XYZ 0 300 0] >> \
              << /Subtype /Link /Rect [0 {} {width} {middle}] \
-                /A << /S /URI /URI (https://example.org/a/page/on/the/web) >> >>]",
+                /A << /S /URI /URI (https://example.org/a/page/on/the/web) >> >> {bare}]",
             middle - 90.0
         );
         (entries, content(page, width, height))
@@ -119,6 +123,7 @@ fn check(folder: &Path, pdf: &Path, percent: u32, page: u32, arrangement: &str) 
         ("MIXED", 1),
         ("TARGETS", 1),
         ("MARKINGS", 1),
+        ("NOTES", 1),
         ("LISTS", 1),
     ] {
         let line = report.lines().find(|l| l.starts_with(name));
