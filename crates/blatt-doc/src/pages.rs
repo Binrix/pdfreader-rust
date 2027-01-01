@@ -115,6 +115,13 @@ impl Pages {
     }
 }
 
+// So that the commands for pages work on them alone as well as on a whole document.
+impl AsMut<Self> for Pages {
+    fn as_mut(&mut self) -> &mut Self {
+        self
+    }
+}
+
 /// Rotates pages, all of them by the same angle.
 #[derive(Debug)]
 pub struct RotatePages {
@@ -142,14 +149,15 @@ impl RotatePages {
     }
 }
 
-impl Command<Pages> for RotatePages {
+impl<S: AsMut<Pages>> Command<S> for RotatePages {
     fn label(&self) -> &str {
         match self.indices[..] {
             [_] => "Rotate page",
             _ => "Rotate pages",
         }
     }
-    fn apply(&mut self, pages: &mut Pages) -> bool {
+    fn apply(&mut self, state: &mut S) -> bool {
+        let pages = state.as_mut();
         self.indices.retain(|&index| index < pages.len());
         if self.indices.is_empty() || self.by == Rotation::R0 {
             return false;
@@ -157,8 +165,8 @@ impl Command<Pages> for RotatePages {
         self.rotate(pages, self.by);
         true
     }
-    fn revert(&mut self, pages: &mut Pages) {
-        self.rotate(pages, self.by.inverse());
+    fn revert(&mut self, state: &mut S) {
+        self.rotate(state.as_mut(), self.by.inverse());
     }
     fn record(&self) -> Change {
         let pages = match self.indices[..] {
@@ -192,14 +200,15 @@ impl DeletePages {
     }
 }
 
-impl Command<Pages> for DeletePages {
+impl<S: AsMut<Pages>> Command<S> for DeletePages {
     fn label(&self) -> &str {
         match self.indices[..] {
             [_] => "Delete page",
             _ => "Delete pages",
         }
     }
-    fn apply(&mut self, pages: &mut Pages) -> bool {
+    fn apply(&mut self, state: &mut S) -> bool {
+        let pages = state.as_mut();
         self.indices.retain(|&index| index < pages.len());
         if self.indices.is_empty() || self.indices.len() == pages.len() {
             return false;
@@ -207,8 +216,8 @@ impl Command<Pages> for DeletePages {
         self.removed = pages.take(&self.indices);
         true
     }
-    fn revert(&mut self, pages: &mut Pages) {
-        pages.put_back(&self.indices, &self.removed);
+    fn revert(&mut self, state: &mut S) {
+        state.as_mut().put_back(&self.indices, &self.removed);
     }
     fn record(&self) -> Change {
         let label = match self.indices[..] {
@@ -252,14 +261,15 @@ impl MovePages {
     }
 }
 
-impl Command<Pages> for MovePages {
+impl<S: AsMut<Pages>> Command<S> for MovePages {
     fn label(&self) -> &str {
         match self.indices[..] {
             [_] => "Move page",
             _ => "Move pages",
         }
     }
-    fn apply(&mut self, pages: &mut Pages) -> bool {
+    fn apply(&mut self, state: &mut S) -> bool {
+        let pages = state.as_mut();
         self.indices.retain(|&index| index < pages.len());
         self.before = self.before.min(pages.len());
         if !self.has_effect() {
@@ -270,7 +280,8 @@ impl Command<Pages> for MovePages {
         pages.0.splice(start..start, moved);
         true
     }
-    fn revert(&mut self, pages: &mut Pages) {
+    fn revert(&mut self, state: &mut S) {
+        let pages = state.as_mut();
         let start = self.start();
         let moved: Vec<PageRef> = pages.0.drain(start..start + self.indices.len()).collect();
         pages.put_back(&self.indices, &moved);
