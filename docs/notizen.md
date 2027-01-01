@@ -77,7 +77,7 @@ Nicht jedes Programm legt seinen Anmerkungen ein Bild bei, und hayro zeichnet da
 | Versteckte Anmerkungen (`Hidden`, `NoView`) und Antworten | nichts |
 | Linien, Rechtecke, Freihand, Textfelder, Stempel, Dateianhänge | weiter nichts |
 | Rahmen um Links | weiter nichts |
-| Formularfelder | weiter nichts, das gehört zu Schritt 27 |
+| Formularfelder | zeichnet Blatt seit Schritt 27, siehe [formulare.md](formulare.md#felder-ohne-bild) |
 
 Im Testkorpus gibt es keine einzige Notiz. Ohne Bild sind dort 7.179 Links in zwölf Dateien und 227 Formularfelder in fünf.
 

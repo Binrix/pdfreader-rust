@@ -49,6 +49,8 @@ Der PDF-Standard hat für Anmerkungen ein eigenes Recht (Bit 6). Das Recht für 
 | Anmerkungen | nur Seiten drehen, löschen und verschieben |
 | beides | „Bearbeiten“ bleibt aus: „The author of this document does not allow changing it“ |
 
+Für Formulare gibt es noch ein eigenes Recht, siehe [formulare.md](formulare.md#verbote).
+
 Was nicht erlaubt ist, steht blass in der Leiste; wer die Taste drückt, erfährt den Grund. Mit dem Eigentümerpasswort geht alles.
 
 ## So funktioniert es

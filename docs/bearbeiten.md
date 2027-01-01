@@ -1,6 +1,6 @@
 # Bearbeiten 0.2: Plan
 
-Stand: 1. Januar 2027 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)), 22 ([drehen-speichern.md](drehen-speichern.md)), 23 ([seiten-loeschen.md](seiten-loeschen.md)), 24 ([text-markieren.md](text-markieren.md)), 25 ([notizen.md](notizen.md)) und 28 ([verschluesselt-speichern.md](verschluesselt-speichern.md))
+Stand: 1. Januar 2027 · beschlossen, gebaut sind Schritt 21 ([pdf-schreiben.md](pdf-schreiben.md)), 22 ([drehen-speichern.md](drehen-speichern.md)), 23 ([seiten-loeschen.md](seiten-loeschen.md)), 24 ([text-markieren.md](text-markieren.md)), 25 ([notizen.md](notizen.md)), 27 ([formulare.md](formulare.md)) und 28 ([verschluesselt-speichern.md](verschluesselt-speichern.md))
 
 Mit 0.2 lassen sich in Blatt Seiten drehen, löschen, verschieben und einfügen, Text markieren, Notizen und Freihandlinien setzen, Formulare ausfüllen und alles in derselben PDF speichern.
 
@@ -94,7 +94,7 @@ Ein Wegwerf-Programm mit gut 220 Zeilen hat beide Wege an den 100 Testdateien au
 
 **Zwei Fehler des Versuchs** hat Schritt 21 gefunden: Seine Markierung verdeckte den Text, statt ihn durchscheinen zu lassen, und sieben der 94 neu geschriebenen Dateien waren verschlüsselt und danach nicht mehr. Die Zahlen oben gelten für den Versuch, die heutigen stehen in [pdf-schreiben.md](pdf-schreiben.md#geprüft).
 
-**Nicht geprüft:** Formularfelder und Freihand, Acrobat und andere Leser. Notizen hat Schritt 25 geprüft. Das Speichern auf die Platte und den Austausch in der App hat Schritt 22 geprüft, verschlüsselte Dateien Schritt 28.
+**Nicht geprüft:** Freihand, Acrobat und andere Leser. Notizen hat Schritt 25 geprüft, Formularfelder Schritt 27. Das Speichern auf die Platte und den Austausch in der App hat Schritt 22 geprüft, verschlüsselte Dateien Schritt 28.
 
 ## Schritte
 
@@ -108,7 +108,7 @@ Wie bisher bekommt jeder Schritt eine eigene Sitzung und einen eigenen Branch.
 | 24 | Text markieren, erledigt | mittel | 22 |
 | 25 | Notizen, erledigt | mittel | 24 |
 | 26 | Freihand | mittel | 24 |
-| 27 | Formulare ausfüllen | groß | 22 |
+| 27 | Formulare ausfüllen, erledigt | groß | 22 |
 | 28 | Verschlüsselte Dateien speichern, erledigt | mittel | 21 |
 | 29 | Seiten aus einer anderen PDF einfügen | mittel | 23 |
 | 30 | Nach einem Absturz wiederherstellen | klein | 22 |
@@ -156,6 +156,8 @@ Linien mit Maus und Stift, geglättet, dazu ein Radierer für ganze Striche.
 
 ### 27 Formulare ausfüllen
 
+**Erledigt**, siehe [formulare.md](formulare.md). Ein Buchstabe steht nach rund 3 ms da, und alle sieben ausfüllbaren Formulare des Testkorpus kommen durch Ausfüllen, Ändern und Leeren. Alte Werte verschwinden aus der Datei. Die Freischaltung von Adobe entfernt Blatt bei jeder Änderung.
+
 Textfelder, Kästchen, Optionsfelder und Auswahllisten. Blatt zeichnet den Inhalt selbst in die Datei, damit ihn jeder Leser zeigt.
 
 Grenzen, die Blatt dem Nutzer sagt: Es führt kein JavaScript aus, Summen rechnen sich also nicht von allein. Reine XFA-Formulare gehen nicht. Enthält ein Formular beides, wie die US-Steuerformulare im Testkorpus, füllt Blatt den normalen Teil aus und entfernt den XFA-Teil, weil er sonst alte Werte zeigt. Beim Löschen von Seiten entfernt es ihn schon seit Schritt 23.
@@ -196,9 +198,9 @@ Code-Bewertung wie nach Schritt 7, alle Messungen noch einmal, „Bereinigt spei
 ## Risiken
 
 - **Speicher:** Solange es Änderungen gibt, liegt die Datei zweimal im Speicher. Gemessen bei 500 MB: 1,1 GB statt 0,6, und für rund 0,1 s nach jeder Änderung 1,6 GB. Zu überlegen ist, ob Blatt vor sehr großen Dateien warnt.
-- **Große Scans:** Das Zeichnen einer Seite mit großen Bildern dauert länger als 50 ms, bei der Zeitschrift 135 ms. Beim Drehen und Markieren fällt das nicht auf, weil sich das alte Bild mitdreht und die Markierung sofort darin steht. Für Notizen reicht das auch. Ob es für Freihand genügt, zeigt Schritt 26.
-- **US-Steuerformulare in Acrobat:** Sie tragen eine Freischaltung von Adobe, die durch jede Änderung ungültig wird. Acrobat könnte warnen. Vermutlich muss Blatt sie entfernen, das ist in Schritt 27 zu prüfen.
-- **Schriften in Formularen:** Geplant sind die Standardschriften mit westeuropäischen Zeichen. Für Kyrillisch oder Chinesisch müsste Blatt eine Schrift einbetten. Das kommt mit den Systemschriften (Schritt 8).
+- **Große Scans:** Das Zeichnen einer Seite mit großen Bildern dauert länger als 50 ms, bei der Zeitschrift 135 ms. Beim Drehen und Markieren fällt das nicht auf, weil sich das alte Bild mitdreht und die Markierung sofort darin steht. Für Notizen reicht das auch. In Formularen zeichnet Blatt beim Schreiben nur das eine Feld. Ob es für Freihand genügt, zeigt Schritt 26.
+- **US-Steuerformulare in Acrobat:** Sie tragen eine Freischaltung von Adobe, die durch jede Änderung ungültig wird. Blatt entfernt sie seit Schritt 27 bei jeder Änderung, siehe [formulare.md](formulare.md#freischaltung-von-adobe). Ob Acrobat danach wirklich schweigt, zeigt erst die Handprobe in Schritt 31.
+- **Schriften in Formularen:** Blatt nimmt die Schrift des Formulars und für fehlende Zeichen die Standardschriften, also westeuropäische Zeichen. Für Kyrillisch oder Chinesisch müsste es eine Schrift einbetten. Das kommt mit den Systemschriften (Schritt 8).
 
 ## Nicht in 0.2
 
