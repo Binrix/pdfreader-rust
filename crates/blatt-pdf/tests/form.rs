@@ -200,7 +200,8 @@ fn nothing_is_left_of_an_old_value() {
         // With formatting, as a default, and as the private copy of another program.
         format!(
             "<< {widget} /FT /Tx /T (a) /V (Secret one) /RV (<p>Secret one</p>) /DV (Secret one) \
-             /XCopy (Secret one) /M (D:20200101) /AP << /N @1 /D @1 >> /StructParent 0 >>"
+             /Contents (Secret one) \
+             /XCopy (Secret one) /XList [1 << /Last (Secret one) >>] /XKept (guest) /M (D:20200101) /AP << /N @1 /D @1 >> /StructParent 0 >>"
         ),
         old,
         "<< /Type /StructTreeRoot /K @3 /ParentTree << /Nums [0 @3] >> >>".into(),
@@ -224,12 +225,19 @@ fn nothing_is_left_of_an_old_value() {
         assert_eq!(
             found(
                 &new,
-                &["Secret", "XCopy", "D:2020", "xfa", "NeedsRendering"]
+                &[
+                    "Secret",
+                    "XCopy",
+                    "XList",
+                    "D:2020",
+                    "xfa",
+                    "NeedsRendering"
+                ]
             ),
             [""; 0]
         );
-        // What the field is called stays.
-        assert_eq!(found(&new, &["guest"]), ["guest"]);
+        // What the field is called stays, and so does what has nothing to do with the value.
+        assert_eq!(found(&new, &["guest", "XKept"]), ["guest", "XKept"]);
         assert_eq!(form_of(&new).field(0).unwrap().value, text(value));
         assert!(!form_of(&new).has_xfa);
     }

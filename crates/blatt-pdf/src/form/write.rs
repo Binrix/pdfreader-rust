@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use blatt_crypt::{decode_text, encode_text};
 use hayro_syntax::Pdf;
 use hayro_syntax::object::dict::keys::{
-    ACRO_FORM, AP, AS, BTN, CH, DR, DV, F, FIELDS, FONT, FT, I, M, N, NEED_APPEARANCES, RV, TI, TX,
-    V, XFA,
+    ACRO_FORM, AP, AS, BTN, CH, CONTENTS, DR, DV, F, FIELDS, FONT, FT, I, M, N, NEED_APPEARANCES,
+    RV, TI, TX, V, XFA,
 };
-use hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier, String as PdfString};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, String as PdfString};
 
 use super::draw::Drawing;
 use super::face::Source;
@@ -30,9 +30,9 @@ use crate::write::Reference;
 const NEEDS_RENDERING: &[u8] = b"NeedsRendering";
 /// The flag of annotations that nobody gets to see.
 const HIDDEN: i64 = 1 << 1;
-/// Entries that the standard has for fields and widgets, and that are strings. All others can be a
-/// copy of the value.
-const STRINGS: [&[u8]; 9] = [
+/// Entries that the standard has for fields and widgets, and that have strings in them. All others
+/// can be a copy of the value.
+const KNOWN: [&[u8]; 20] = [
     b"T",
     b"TU",
     b"TM",
@@ -42,7 +42,20 @@ const STRINGS: [&[u8]; 9] = [
     b"DV",
     b"NM",
     b"Contents",
+    b"Parent",
+    b"Kids",
+    b"P",
+    b"Opt",
+    b"AP",
+    b"MK",
+    b"A",
+    b"AA",
+    b"Lock",
+    b"SV",
+    b"OC",
 ];
+/// How deep lists and dictionaries of other programs are searched.
+const DEPTH: u32 = 4;
 
 /// What to change about the fields of a file.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -252,7 +265,8 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
                 text.is_some_and(|text| is_same_text(&decode_text(text.as_bytes()), old))
             };
             // What the form begins with is nobody's input. But if it is the same, nobody can tell.
-            gone.extend([DV].into_iter().filter(|key| is_old(key)));
+            // And some programs note the value as a description once more.
+            gone.extend([DV, CONTENTS].into_iter().filter(|key| is_old(key)));
         }
         if !is_above && dict.contains_key(M) {
             gone.push(M);
@@ -267,10 +281,10 @@ impl<'a, New: FnMut() -> Result<Reference, EditError>> Writer<'a, '_, New> {
     /// Takes those entries of an object away that no standard knows and that repeat its old value.
     fn keep_out(&mut self, id: ObjectIdentifier, dict: &Dict<'a>, old: &str) {
         let others = dict.entries().map(|(key, _)| key.as_ref().to_vec());
-        let others = others.filter(|key| !STRINGS.contains(&key.as_slice()));
+        let others = others.filter(|key| !KNOWN.contains(&key.as_slice()));
         let copies = others.filter(|key| {
-            let text = dict.get::<PdfString<'_>>(key);
-            text.is_some_and(|text| is_same_text(&decode_text(text.as_bytes()), old))
+            let entry = dict.get::<Object<'_>>(key);
+            entry.is_some_and(|entry| repeats(&entry, old, DEPTH))
         });
         let copies: Vec<_> = copies.collect();
         self.filled
@@ -502,6 +516,20 @@ fn kind_name(kind: &FieldKind) -> Option<&'static [u8]> {
 /// Returns whether two texts are the same but for how their lines end.
 fn is_same_text(a: &str, b: &str) -> bool {
     crate::existing::clean(a) == crate::existing::clean(b)
+}
+
+/// Returns whether a text is somewhere in an object. References in there lead to other objects.
+fn repeats(object: &Object<'_>, text: &str, depth: u32) -> bool {
+    let is_in = |item: MaybeRef<Object<'_>>| match item {
+        MaybeRef::NotRef(item) => depth > 0 && repeats(&item, text, depth - 1),
+        MaybeRef::Ref(_) => false,
+    };
+    match object {
+        Object::String(other) => is_same_text(&decode_text(other.as_bytes()), text),
+        Object::Array(list) => list.raw_iter().any(is_in),
+        Object::Dict(dict) => dict.entries().any(|(_, entry)| is_in(entry)),
+        _ => false,
+    }
 }
 
 /// Returns the entries of a field with this value.
