@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::{fs, io};
 
 use blatt_pdf::{
-    Annotation, Changes, EditError, Existing, Markup, MarkupKind, Original, PdfFile, Quad, Revised,
+    Annotation, Changes, Edit, EditError, Existing, Layer, Markup, MarkupKind, Original, PdfFile,
+    Quad, Revised,
 };
 use blatt_render::{Renderer, Size, Tile};
 use blatt_render_hayro::{HayroDoc, HayroRenderer};
@@ -135,11 +136,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
     }
     let mut shapes = format!("{page}\n");
     for (kind, name) in KINDS {
-        let markup = Markup {
-            kind,
-            areas: areas.clone().into(),
-            color: COLORS[0],
-        };
+        let markup = Markup::new(kind, areas.clone(), COLORS[0]);
         for shape in markup.shapes() {
             let Size { width, height } = test.size;
             let shares = shape
@@ -169,7 +166,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
 }
 
 /// Finds some lines of text in the middle of a page.
-fn lines(source: &PdfFile, count: usize) -> (usize, Vec<Quad>) {
+pub fn lines(source: &PdfFile, count: usize) -> (usize, Vec<Quad>) {
     let mut found = (0, Vec::new());
     let Ok(doc) = TextDocument::open(source) else {
         return found;
@@ -208,7 +205,7 @@ fn lines(source: &PdfFile, count: usize) -> (usize, Vec<Quad>) {
     found
 }
 
-enum Failure {
+pub enum Failure {
     Refused(EditError),
     Wrong(String),
     File(io::Error),
@@ -226,21 +223,21 @@ impl From<io::Error> for Failure {
     }
 }
 
-fn wrong<T>(what: impl Into<String>) -> std::result::Result<T, Failure> {
+pub fn wrong<T>(what: impl Into<String>) -> std::result::Result<T, Failure> {
     Err(Failure::Wrong(what.into()))
 }
 
-struct Test {
+pub struct Test {
     renderer: HayroRenderer,
-    page: usize,
-    size: Size,
+    pub page: usize,
+    pub size: Size,
     scale: f32,
     /// The page before anything has been marked.
     before: Option<Tile>,
 }
 
 impl Test {
-    fn new(source: &PdfFile, page: usize) -> Self {
+    pub fn new(source: &PdfFile, page: usize) -> Self {
         let renderer = HayroRenderer::new();
         let doc = renderer.open(source).ok();
         let size = doc
@@ -281,7 +278,7 @@ impl Test {
         let file = write(original, &changes)?;
         keep("new", &file)?;
         let saved = reopen(original, file)?;
-        self.compare(saved.file(), Some(markup), row)?;
+        self.compare_marking(saved.file(), Some(markup), row)?;
         let ours = ours(&saved, self.page, &there)?;
         let Annotation::Markup(read) = &ours.annotation else {
             return wrong("another annotation");
@@ -298,7 +295,7 @@ impl Test {
         }
 
         let mut changes = Changes::none(original.page_count());
-        let recolored = Revised::Recolored(COLORS[1]);
+        let recolored = Revised::Edited(Edit::recolored(COLORS[1]));
         changes.pages[self.page]
             .revised
             .insert(ours.index, recolored);
@@ -309,7 +306,7 @@ impl Test {
             color: COLORS[1],
             ..markup.clone()
         };
-        self.compare(saved.file(), Some(&markup), row)?;
+        self.compare_marking(saved.file(), Some(&markup), row)?;
 
         let ours = self::ours(&saved, self.page, &there)?;
         let mut changes = Changes::none(original.page_count());
@@ -322,7 +319,7 @@ impl Test {
         let file = write(&saved, &changes)?;
         keep("deleted", &file)?;
         let saved = reopen(original, file)?;
-        self.compare(saved.file(), None, row)?;
+        self.compare_marking(saved.file(), None, row)?;
         if saved.annotations(self.page) != there {
             return wrong("other markings than before");
         }
@@ -331,20 +328,16 @@ impl Test {
         let color = color.map(|share| share.trim_end_matches('0').to_owned());
         if says(
             saved.file(),
-            &format!("{} {} {} rg", color[0], color[1], color[2]),
+            format!("{} {} {} rg", color[0], color[1], color[2]).as_bytes(),
         ) {
             return wrong("something is left of it");
         }
         Ok(())
     }
 
-    /// Compares the page with how it looked before. Only what `markup` colors may be different.
-    fn compare(
-        &self,
-        file: &PdfFile,
-        markup: Option<&Markup>,
-        row: &mut Row,
-    ) -> std::result::Result<(), Failure> {
+    /// Compares the page with how it looked before. Only what the `layers` color may be different.
+    /// Returns by how much other pixels are rounded differently, at most.
+    pub fn compare(&self, file: &PdfFile, layers: &[Layer]) -> std::result::Result<u8, Failure> {
         let doc: HayroDoc = match self.renderer.open(file) {
             Ok(doc) => doc,
             Err(e) => return wrong(e.to_string()),
@@ -352,7 +345,7 @@ impl Test {
         let after = picture(&self.renderer, &doc, self.page as u32, self.scale);
         let (Some(old), Some(new)) = (&self.before, after) else {
             return if self.before.is_none() {
-                Ok(())
+                Ok(0)
             } else {
                 wrong("no picture")
             };
@@ -364,15 +357,21 @@ impl Test {
             old.width as f32 / self.size.width,
             old.height as f32 / self.size.height,
         ];
-        let shapes = markup.map(Markup::shapes).unwrap_or_default();
-        let bounds: Vec<[f32; 4]> = shapes.iter().map(Quad::bounds).collect();
-        // Whether a point is in one of the shapes.
-        let is_in = |x: f32, y: f32| {
-            shapes.iter().zip(&bounds).any(|(shape, [x0, y0, x1, y1])| {
-                (*x0..=*x1).contains(&x) && (*y0..=*y1).contains(&y) && shape.contains(x, y)
-            })
+        let bounds =
+            |layer: &Layer| -> Vec<[f32; 4]> { layer.shapes.iter().map(Quad::bounds).collect() };
+        let bounds: Vec<Vec<[f32; 4]>> = layers.iter().map(bounds).collect();
+        // Which of the layers a point is in, as a bit for each of them.
+        let layers_at = |x: f32, y: f32| -> u32 {
+            let layers = layers.iter().zip(&bounds).zip(0..);
+            let here = layers.filter(|((layer, bounds), _)| {
+                let mut shapes = layer.shapes.iter().zip(*bounds);
+                shapes.any(|(shape, [x0, y0, x1, y1])| {
+                    (*x0..=*x1).contains(&x) && (*y0..=*y1).contains(&y) && shape.contains(x, y)
+                })
+            });
+            here.map(|(_, nth)| 1 << nth).sum()
         };
-        let (mut outside, mut inside, mut is_rounded) = (0, 0, false);
+        let (mut outside, mut inside, mut rounded_by) = (0, 0, 0);
         let old_pixels = old.rgba.as_chunks::<4>().0;
         for (i, (from, to)) in old_pixels
             .iter()
@@ -381,19 +380,23 @@ impl Test {
         {
             let (x, y) = (i as u32 % old.width, i as u32 / old.width);
             let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            let at = |dx: f32, dy: f32| is_in((x + dx) / scale[0], (y + dy) / scale[1]);
-            let is_marked = at(0.0, 0.0);
-            let want = match markup {
-                Some(markup) if is_marked => {
-                    let color = markup.color;
-                    let share = |c: usize| match markup.kind {
-                        MarkupKind::Highlight => f32::from(from[c]) * f32::from(color[c]) / 255.0,
-                        _ => f32::from(color[c]),
+            let at = |dx: f32, dy: f32| layers_at((x + dx) / scale[0], (y + dy) / scale[1]);
+            let here = at(0.0, 0.0);
+            let mut want = from.map(f32::from);
+            for (layer, _) in layers
+                .iter()
+                .zip(0..)
+                .filter(|(_, nth)| here & 1 << nth != 0)
+            {
+                for (want, color) in want.iter_mut().zip(layer.color.map(f32::from)) {
+                    *want = if layer.is_tint {
+                        *want * color / 255.0
+                    } else {
+                        color
                     };
-                    [share(0), share(1), share(2), 255.0].map(|c| c.round() as u8)
                 }
-                _ => *from,
-            };
+            }
+            let want = want.map(|share| share.round() as u8);
             let differences = want.iter().zip(to).map(|(a, b)| a.abs_diff(*b));
             let difference = differences.max().unwrap_or(0);
             if difference == 0 {
@@ -403,7 +406,7 @@ impl Test {
                 let around = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
                 around.iter().any(|(x, y)| {
                     let (x, y) = (x * distance, y * distance);
-                    at(x, y) != is_marked || at(-x, -y) != is_marked
+                    at(x, y) != here || at(-x, -y) != here
                 })
             };
             // In small steps, because lines can be thinner than a pixel.
@@ -411,27 +414,40 @@ impl Test {
                 continue;
             }
             if difference > ROUNDING {
-                *if is_marked { &mut inside } else { &mut outside } += 1;
-            } else if !is_marked {
-                is_rounded = true;
-                row.rounded_by = row.rounded_by.max(difference);
+                *if here != 0 { &mut inside } else { &mut outside } += 1;
+            } else if here == 0 {
+                rounded_by = rounded_by.max(difference);
             }
         }
-        if is_rounded && let Some(markup) = markup {
-            row.rounded.insert(markup.kind);
-        }
-        if is_rounded && markup.is_none() {
-            return wrong("the page differs after the marking is gone");
-        }
         match (outside, inside) {
-            (0, 0) => Ok(()),
+            (0, 0) => Ok(rounded_by),
             _ => wrong(format!("{outside} pixels outside, {inside} inside")),
         }
+    }
+
+    /// Does the same for a marking, or after it is gone, and notes what is rounded.
+    fn compare_marking(
+        &self,
+        file: &PdfFile,
+        markup: Option<&Markup>,
+        row: &mut Row,
+    ) -> std::result::Result<(), Failure> {
+        let layers = markup.map(|markup| Annotation::Markup(markup.clone()).layers(0));
+        let rounded_by = self.compare(file, &layers.unwrap_or_default())?;
+        if rounded_by == 0 {
+            return Ok(());
+        }
+        let Some(markup) = markup else {
+            return wrong("the page differs after the marking is gone");
+        };
+        row.rounded.insert(markup.kind);
+        row.rounded_by = row.rounded_by.max(rounded_by);
+        Ok(())
     }
 }
 
 /// Writes changes the way they are saved.
-fn write(original: &Original, changes: &Changes) -> std::result::Result<Arc<[u8]>, EditError> {
+pub fn write(original: &Original, changes: &Changes) -> std::result::Result<Arc<[u8]>, EditError> {
     if original.needs_rewrite(changes) {
         return original.rewrite(changes);
     }
@@ -440,13 +456,13 @@ fn write(original: &Original, changes: &Changes) -> std::result::Result<Arc<[u8]
     Ok(file)
 }
 
-fn reopen(original: &Original, file: Arc<[u8]>) -> std::result::Result<Original, Failure> {
+pub fn reopen(original: &Original, file: Arc<[u8]>) -> std::result::Result<Original, Failure> {
     let file = original.file().with_data(file);
     Original::open(&file).or_else(|e| wrong(format!("what was written: {e}")))
 }
 
-/// Returns the only marking that was not `there` before.
-fn ours(
+/// Returns the only marking or note that was not `there` before.
+pub fn ours(
     saved: &Original,
     page: usize,
     there: &[Existing],
@@ -456,12 +472,12 @@ fn ours(
         Some(last) if all.len() == there.len() + 1 && all[..there.len()] == *there => {
             Ok(last.clone())
         }
-        _ => wrong("the file has other markings"),
+        _ => wrong("the file has other annotations"),
     }
 }
 
 /// Returns whether a stream or a string in the file says `text`.
-fn says(file: &PdfFile, text: &str) -> bool {
+pub fn says(file: &PdfFile, text: &[u8]) -> bool {
     fn is_in(object: &Object<'_>, text: &[u8]) -> bool {
         let contains = |data: &[u8]| data.windows(text.len()).any(|window| window == text);
         match object {
@@ -485,7 +501,7 @@ fn says(file: &PdfFile, text: &str) -> bool {
         return false;
     };
     let mut objects = pdf.objects().into_iter();
-    objects.any(|object| is_in(&object, text.as_bytes()))
+    objects.any(|object| is_in(&object, text))
 }
 
 /// Deletes all markings that a file already has.
@@ -496,8 +512,9 @@ fn others(original: &Original, row: &mut Row) {
         for existing in original.annotations(page) {
             row.existing += 1;
             row.undrawn += usize::from(!existing.is_drawn);
-            row.commented += usize::from(!existing.comments.is_empty());
-            comments.extend(existing.comments);
+            let old = comments.len();
+            comments.extend(existing.comments().map(str::to_owned));
+            row.commented += usize::from(comments.len() > old);
             change.revised.insert(existing.index, Revised::Deleted);
         }
     }
@@ -509,7 +526,7 @@ fn others(original: &Original, row: &mut Row) {
             let file = original.file().with_data(file);
             let left = comments
                 .iter()
-                .filter(|text| text.is_ascii() && says(&file, text));
+                .filter(|text| text.is_ascii() && says(&file, text.as_bytes()));
             for text in left {
                 row.problems.push(format!("still says {text:?}"));
             }

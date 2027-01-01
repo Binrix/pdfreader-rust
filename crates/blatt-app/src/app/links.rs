@@ -7,6 +7,7 @@ use blatt_view::{PagePoint, Point, Rect};
 use super::App;
 use crate::address::{self, Address};
 use crate::links::{Goal, PageLinks, page_after};
+use crate::marks::Tool;
 use crate::outline::Place;
 use crate::spot::Spot;
 use crate::trail::{Stop, Trail};
@@ -108,7 +109,14 @@ impl App {
     /// Returns what the mouse points at, which decides how it looks.
     pub fn pointed_at(&self, at: (f32, f32)) -> PointedAt {
         // With a tool in hand, text is what counts.
-        let has_tool = self.marking.tool().is_some();
+        let tool = self.marking.tool();
+        let has_tool = tool.is_some();
+        if tool == Some(Tool::Note) {
+            return match self.page_point(at) {
+                Some(_) => PointedAt::Place,
+                None => PointedAt::Nothing,
+            };
+        }
         if !has_tool && self.link_at(at).is_some() {
             PointedAt::Link
         } else if !has_tool && self.is_mark_at(at) {
@@ -189,8 +197,8 @@ impl App {
     }
 
     /// Follows the link that has been clicked, as soon as text and links of its page are there.
-    /// While editing, a click anywhere else selects the marking there, and with a tool in hand
-    /// links are like any other text.
+    /// A click anywhere else selects the marking or the note there, and with a tool in hand links
+    /// are like any other text.
     pub(super) fn follow_click(&mut self) {
         let (Some(click), Some(document)) = (self.links.click, &self.document) else {
             return;
@@ -209,7 +217,7 @@ impl App {
             return;
         }
         let link = self.link_on_page(click.pressed);
-        if self.is_editing() && (link.is_none() || self.marking.tool().is_some()) {
+        if link.is_none() || self.marking.tool().is_some() {
             return self.click_mark(click.pressed, click.released);
         }
         if link != self.link_on_page(click.released) {

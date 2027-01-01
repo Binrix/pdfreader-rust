@@ -5,9 +5,10 @@ import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog, Passw
 import { StartView, RecentFile } from "start-view.slint";
 import { EditBar, MarkTool, Swatch } from "edit-bar.slint";
 import { FindBar } from "find-bar.slint";
+import { NoteCard, Remark } from "note-card.slint";
 import { Sidebar, SidebarTab, MatchRow, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Answer, Area, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, RecentFile, SidebarTab, Swatch, Theme, ThumbCell }
+export { Action, Answer, Area, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, RecentFile, Remark, SidebarTab, Swatch, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -31,6 +32,7 @@ export component MainWindow inherits Window {
     in property <color> highlight-color;
     in property <color> underline-color;
     in property <color> strike-out-color;
+    in property <color> note-color;
     // The colors to choose from, and which one is in use; -1 for none of them.
     in property <[Swatch]> swatches;
     in property <int> current-swatch: -1;
@@ -39,6 +41,24 @@ export component MainWindow inherits Window {
     in property <string> mark-status;
     in property <[Area]> mark-frames <=> view.mark-frames;
     in property <bool> has-mark <=> view.has-mark;
+    in property <bool> has-note <=> view.has-note;
+    in property <bool> shows-loose-note <=> view.shows-loose-note;
+    in property <Area> loose-note <=> view.loose-note;
+    in property <color> loose-note-color <=> view.loose-note-color;
+    in property <color> loose-note-line <=> view.loose-note-line;
+    // The card that shows what a note says, and where that note is, in device pixels of the view.
+    in property <bool> shows-card;
+    in property <Area> card-subject;
+    in property <string> card-title;
+    in property <color> card-color;
+    in property <string> card-author;
+    in property <string> card-text;
+    in property <[Remark]> card-answers;
+    in property <bool> card-may-write;
+    in property <bool> card-writing;
+    in property <int> card-turn;
+    // What is in its field.
+    in-out property <string> card-draft;
     // Laid over selected text: with a tool in hand, in its color.
     out property <color> selection-tint: root.mark-tool == MarkTool.highlight ? root.highlight-color.with-alpha(0.5) : root.mark-tool == MarkTool.underline ? root.underline-color.with-alpha(0.3) : root.mark-tool == MarkTool.strike-out ? root.strike-out-color.with-alpha(0.3) : Theme.selection;
     in property <string> loading;
@@ -216,6 +236,10 @@ export component MainWindow inherits Window {
     pure callback pointed-at <=> view.pointed-at;
     callback copy-link-address <=> view.copy-link-address;
     callback pick-swatch(nth: int);
+    callback card-typed(text: string);
+    callback write;
+    callback finish-writing;
+    callback close-card;
     // Returns whether the key meant something.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
@@ -224,6 +248,8 @@ export component MainWindow inherits Window {
     function focus-content() {
         // A dialog keeps it until it closes, and then this is called again.
         if Modal.open { return; }
+        // Without the keyboard in the field, letters would be shortcuts.
+        if root.card-writing { root.finish-writing(); }
         view.focus();
         // The list still exists for a moment after a document has opened.
         if !root.has-document { root.focus-calls += 1; }
@@ -276,6 +302,8 @@ export component MainWindow inherits Window {
     changed has-document => { root.focus-content(); }
     changed asks-password => { if !root.asks-password { root.focus-content(); } }
     changed asks-question => { if !root.asks-question { root.focus-content(); } }
+    // The field had the keyboard, and is gone.
+    changed card-writing => { if !root.card-writing { root.focus-content(); } }
     changed view-width => { root.view-changed(); }
     changed view-height => { root.view-changed(); }
     changed device-scale => { root.view-changed(); }
@@ -350,6 +378,8 @@ export component MainWindow inherits Window {
                 highlight-color: root.highlight-color;
                 underline-color: root.underline-color;
                 strike-out-color: root.strike-out-color;
+                note-color: root.note-color;
+                writing: root.card-writing;
                 swatches: root.swatches;
                 current-swatch: root.current-swatch;
                 selected-marks: root.selected-marks;
@@ -402,6 +432,42 @@ export component MainWindow inherits Window {
                         widest: parent.width - 16px;
                         x: root.link-target-right ? parent.width - self.width - 16px : 0px;
                         y: parent.height - self.height - (root.share-x < 1 ? 16px : 0px);
+                    }
+                    // It goes out of view together with its note, and not over what is beside the document.
+                    if root.shows-card: Rectangle {
+                        clip: true;
+                        card := NoteCard {
+                            property <length> left: root.card-subject.x * 1phx;
+                            property <length> right: self.left + root.card-subject.width * 1phx;
+                            property <length> top: root.card-subject.y * 1phx;
+                            property <length> bottom: self.top + root.card-subject.height * 1phx;
+                            property <length> gap: 12px;
+                            property <bool> fits-right: self.right + self.gap + self.width + 20px <= parent.width;
+                            property <bool> fits-left: self.left - self.gap - self.width >= 8px;
+                            width: min(300px, parent.width - 36px);
+                            // Beside the note if there is room, and below or above it otherwise. It stays in
+                            // view as long as the note is there, and leaves the view together with it.
+                            x: self.fits-right ? self.right + self.gap : self.fits-left ? self.left - self.gap - self.width : clamp(self.left, 8px, parent.width - self.width - 20px);
+                            property <length> wanted: self.fits-right || self.fits-left ? self.top : self.bottom + self.gap + self.height <= parent.height ? self.bottom + self.gap : self.top - self.gap - self.height;
+                            y: round(clamp(self.wanted, min(8px, self.bottom), max(parent.height - self.height - 24px, self.top - self.height)) / 1phx) * 1phx;
+                            most-height: max(160px, min(420px, parent.height - 40px));
+                            title: root.card-title;
+                            tint: root.card-color;
+                            author: root.card-author;
+                            text: root.card-text;
+                            answers: root.card-answers;
+                            may-write: root.card-may-write;
+                            writing: root.card-writing;
+                            turn: root.card-turn;
+                            draft <=> root.card-draft;
+                            typed(text) => { root.card-typed(text); }
+                            write => { root.write(); }
+                            finish => { root.finish-writing(); }
+                            close => {
+                                root.close-card();
+                                root.focus-content();
+                            }
+                        }
                     }
                     if root.notice != "": Notice { text: root.notice; }
                     if !root.has-document: StartView {

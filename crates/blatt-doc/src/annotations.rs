@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use blatt_pdf::{Annotation, MarkupKind, Revised};
+use blatt_pdf::{Annotation, Edit, MarkupKind, Revised};
 
 use crate::{Change, Command, State};
 
@@ -53,14 +53,14 @@ impl Annotations {
     }
 
     /// Returns what has become of annotations of the opened file, with page and index.
-    pub fn revised(&self) -> impl Iterator<Item = (u32, u32, Revised)> {
+    pub fn revised(&self) -> impl Iterator<Item = (u32, u32, &Revised)> {
         let revised = self.revised.iter();
-        revised.map(|((page, index), revised)| (*page, *index, *revised))
+        revised.map(|((page, index), revised)| (*page, *index, revised))
     }
 
     /// Returns what has become of an annotation of the opened file, or `None` if it is as it was.
-    pub fn revision(&self, page: u32, index: u32) -> Option<Revised> {
-        self.revised.get(&(page, index)).copied()
+    pub fn revision(&self, page: u32, index: u32) -> Option<&Revised> {
+        self.revised.get(&(page, index))
     }
 
     /// Returns whether all are as the opened file has them.
@@ -144,21 +144,25 @@ impl AddAnnotations {
         }
     }
 
-    fn kind(&self) -> Option<MarkupKind> {
-        self.new.first().map(|new| match &new.annotation {
-            Annotation::Markup(markup) => markup.kind,
-            _ => MarkupKind::Highlight,
-        })
+    /// Returns the name of the command, and what it has done.
+    fn words(&self) -> (&'static str, &'static str) {
+        match self.new.first().map(|new| &new.annotation) {
+            Some(Annotation::Note(_)) => ("Add note", "Added a note"),
+            Some(Annotation::Markup(markup)) => match markup.kind {
+                MarkupKind::Highlight => ("Highlight text", "Highlighted text"),
+                MarkupKind::StrikeOut => ("Strike out text", "Struck out text"),
+                MarkupKind::Underline | MarkupKind::Squiggly => {
+                    ("Underline text", "Underlined text")
+                }
+            },
+            _ => ("Add annotation", "Added an annotation"),
+        }
     }
 }
 
 impl Command<State> for AddAnnotations {
     fn label(&self) -> &str {
-        match self.kind() {
-            Some(MarkupKind::Underline | MarkupKind::Squiggly) => "Underline text",
-            Some(MarkupKind::StrikeOut) => "Strike out text",
-            _ => "Highlight text",
-        }
+        self.words().0
     }
     fn apply(&mut self, state: &mut State) -> bool {
         let sources: BTreeSet<u32> = state.pages.iter().map(|page| page.source).collect();
@@ -176,12 +180,7 @@ impl Command<State> for AddAnnotations {
         state.annotations.new.split_off(&self.first);
     }
     fn record(&self) -> Change {
-        let what = match self.kind() {
-            Some(MarkupKind::Underline | MarkupKind::Squiggly) => "Underlined",
-            Some(MarkupKind::StrikeOut) => "Struck out",
-            _ => "Highlighted",
-        };
-        let label = format!("{what} text {}", self.place.text());
+        let label = format!("{} {}", self.words().1, self.place.text());
         Change::new("core.annotation.add", label)
     }
 }
@@ -205,7 +204,7 @@ impl Before {
         for before in all.iter().rev() {
             match before {
                 Self::InFile(page, index, revised) => {
-                    state.annotations.revise(*page, *index, *revised);
+                    state.annotations.revise(*page, *index, revised.clone());
                 }
                 Self::New(number, new) => {
                     state.annotations.new.insert(*number, new.clone());
@@ -215,45 +214,78 @@ impl Before {
     }
 }
 
-/// Gives annotations other colors, all of them in one step.
+/// Changes annotations, all of them in one step: their colors, what they say, or where notes are.
 #[derive(Debug)]
-pub struct RecolorAnnotations {
-    colors: Vec<(AnnotationId, [u8; 3])>,
+pub struct EditAnnotations {
+    edits: Vec<(AnnotationId, Edit)>,
     before: Vec<Before>,
     place: Place,
 }
 
-impl RecolorAnnotations {
-    /// Creates a command that gives each of these annotations its color: red, green and blue.
-    pub fn new(colors: impl IntoIterator<Item = (AnnotationId, [u8; 3])>) -> Self {
+impl EditAnnotations {
+    /// Creates a command that edits each of these annotations. Whatever is not in its edit stays.
+    pub fn new(edits: impl IntoIterator<Item = (AnnotationId, Edit)>) -> Self {
         Self {
-            colors: colors.into_iter().collect(),
+            edits: edits.into_iter().collect(),
             before: Vec::new(),
             place: Place::default(),
         }
     }
+
+    /// Creates a command that gives each of these annotations its color: red, green and blue.
+    pub fn recolor(colors: impl IntoIterator<Item = (AnnotationId, [u8; 3])>) -> Self {
+        let colors = colors.into_iter();
+        Self::new(colors.map(|(id, color)| (id, Edit::recolored(color))))
+    }
+
+    /// Returns what all of the edits are about, as far as one word can tell.
+    fn about(&self) -> About {
+        let edits = || self.edits.iter().map(|(_, edit)| edit);
+        if edits().any(|edit| edit.text.is_some()) {
+            About::Text
+        } else if edits().any(|edit| edit.place.is_some()) {
+            About::Place
+        } else {
+            About::Color
+        }
+    }
 }
 
-impl Command<State> for RecolorAnnotations {
+/// What an edit changes.
+enum About {
+    Color,
+    Text,
+    Place,
+}
+
+impl Command<State> for EditAnnotations {
     fn label(&self) -> &str {
-        "Change color"
+        match self.about() {
+            About::Color => "Change color",
+            About::Text => "Change text",
+            About::Place => "Move note",
+        }
     }
     fn apply(&mut self, state: &mut State) -> bool {
         self.before.clear();
-        for &(id, color) in &self.colors {
+        for (id, edit) in &self.edits {
             let annotations = &mut state.annotations;
-            self.before.extend(match id {
+            self.before.extend(match *id {
                 AnnotationId::New(number) => annotations.new.get_mut(&number).and_then(|new| {
                     let before = new.clone();
-                    new.annotation = before.annotation.in_color(color);
+                    new.annotation = before.annotation.edited(edit);
                     (*new != before).then_some(Before::New(number, before))
                 }),
                 AnnotationId::InFile { page, index } => {
-                    let before = annotations.revision(page, index);
-                    let after = Revised::Recolored(color);
-                    let has_effect = before != Some(after) && before != Some(Revised::Deleted);
-                    has_effect.then(|| {
-                        annotations.revise(page, index, Some(after));
+                    let before = annotations.revision(page, index).cloned();
+                    let after = match &before {
+                        Some(Revised::Deleted) => None,
+                        Some(Revised::Edited(earlier)) => Some(earlier.then(edit)),
+                        _ => Some(edit.clone()),
+                    };
+                    let after = after.map(Revised::Edited);
+                    (after.is_some() && after != before).then(|| {
+                        annotations.revise(page, index, after);
                         Before::InFile(page, index, before)
                     })
                 }
@@ -266,12 +298,22 @@ impl Command<State> for RecolorAnnotations {
         Before::put_back(&self.before, state);
     }
     fn record(&self) -> Change {
-        let what = match self.before.len() {
-            1 => "the color of a marking".into(),
-            count => format!("the color of {count} markings"),
+        let (op, what) = match (self.about(), self.before.len()) {
+            (About::Color, 1) => ("recolor", "Changed the color of an annotation".into()),
+            (About::Color, count) => {
+                let what = format!("Changed the color of {count} annotations");
+                ("recolor", what)
+            }
+            (About::Text, 1) => ("rewrite", "Changed what an annotation says".into()),
+            (About::Text, count) => {
+                let what = format!("Changed what {count} annotations say");
+                ("rewrite", what)
+            }
+            (About::Place, 1) => ("move", "Moved a note".into()),
+            (About::Place, count) => ("move", format!("Moved {count} notes")),
         };
-        let label = format!("Changed {what} {}", self.place.text());
-        Change::new("core.annotation.recolor", label)
+        let label = format!("{what} {}", self.place.text());
+        Change::new(format!("core.annotation.{op}"), label)
     }
 }
 
@@ -299,8 +341,8 @@ impl DeleteAnnotations {
 impl Command<State> for DeleteAnnotations {
     fn label(&self) -> &str {
         match self.ids[..] {
-            [_] => "Delete marking",
-            _ => "Delete markings",
+            [_] => "Delete annotation",
+            _ => "Delete annotations",
         }
     }
     fn apply(&mut self, state: &mut State) -> bool {
@@ -327,8 +369,8 @@ impl Command<State> for DeleteAnnotations {
     }
     fn record(&self) -> Change {
         let what = match self.before.len() {
-            1 => "a marking".into(),
-            count => format!("{count} markings"),
+            1 => "an annotation".into(),
+            count => format!("{count} annotations"),
         };
         let label = format!("Deleted {what} {}", self.place.text());
         Change::new("core.annotation.delete", label)
@@ -337,7 +379,7 @@ impl Command<State> for DeleteAnnotations {
 
 #[cfg(test)]
 mod tests {
-    use blatt_pdf::{Markup, Quad};
+    use blatt_pdf::{Markup, Note, Quad};
 
     use super::*;
     use crate::{DeletePages, History, MovePages, Pages};
@@ -351,11 +393,10 @@ mod tests {
     }
 
     fn marking(page: u32, kind: MarkupKind) -> NewAnnotation {
-        let areas = [Quad::upright(1.0, 2.0, 30.0, 12.0)].into();
-        let color = YELLOW;
+        let areas = [Quad::upright(1.0, 2.0, 30.0, 12.0)];
         NewAnnotation {
             page,
-            annotation: Annotation::Markup(Markup { kind, areas, color }),
+            annotation: Annotation::Markup(Markup::new(kind, areas, YELLOW)),
         }
     }
 
@@ -410,19 +451,20 @@ mod tests {
         h.execute(add(&[0, 1]));
         let recolor = |color| {
             let colors = [(AnnotationId::New(1), color), (IN_FILE, color)];
-            Box::new(RecolorAnnotations::new(colors))
+            Box::new(EditAnnotations::recolor(colors))
         };
         assert!(h.execute(recolor(GREEN)));
         assert_eq!(colors(&h), [(0, 0, YELLOW), (1, 1, GREEN)]);
-        let revised = |h: &History<State>| h.state().annotations.revision(2, 5);
-        assert_eq!(revised(&h), Some(Revised::Recolored(GREEN)));
+        let revised = |h: &History<State>| h.state().annotations.revision(2, 5).cloned();
+        let green = Some(Revised::Edited(Edit::recolored(GREEN)));
+        assert_eq!(revised(&h), green);
         assert!(!h.execute(recolor(GREEN)), "it is so already");
         h.undo();
         assert_eq!((colors(&h)[1].2, revised(&h)), (YELLOW, None));
         h.redo();
         h.execute(recolor([1, 2, 3]));
         h.undo();
-        assert_eq!(revised(&h), Some(Revised::Recolored(GREEN)));
+        assert_eq!(revised(&h), green);
         // Nothing gives a color to what is gone.
         h.execute(Box::new(DeleteAnnotations::new([
             AnnotationId::New(1),
@@ -439,7 +481,7 @@ mod tests {
         let delete = || Box::new(DeleteAnnotations::new([AnnotationId::New(1), IN_FILE]));
         assert!(h.execute(delete()));
         assert!(!h.execute(delete()));
-        assert_eq!(h.undo_label(), Some("Delete markings"));
+        assert_eq!(h.undo_label(), Some("Delete annotations"));
         let numbers: Vec<u32> = colors(&h).iter().map(|(number, ..)| *number).collect();
         assert_eq!(numbers, [0, 2]);
         h.undo();
@@ -460,7 +502,7 @@ mod tests {
         h.execute(add(&[0, 1]));
         let before = h.state().annotations.clone();
         assert!(before.changed_pages(&before).is_empty());
-        h.execute(Box::new(RecolorAnnotations::new([(IN_FILE, GREEN)])));
+        h.execute(Box::new(EditAnnotations::recolor([(IN_FILE, GREEN)])));
         h.execute(Box::new(DeleteAnnotations::new([AnnotationId::New(1)])));
         let after = &h.state().annotations;
         for pages in [before.changed_pages(after), after.changed_pages(&before)] {
@@ -475,7 +517,7 @@ mod tests {
         h.execute(add(&[2]));
         let lines = [1, 3].map(|page| marking(page, MarkupKind::StrikeOut));
         h.execute(Box::new(AddAnnotations::new(lines)));
-        h.execute(Box::new(RecolorAnnotations::new([(IN_FILE, GREEN)])));
+        h.execute(Box::new(EditAnnotations::recolor([(IN_FILE, GREEN)])));
         h.execute(Box::new(DeleteAnnotations::new([
             AnnotationId::New(0),
             IN_FILE,
@@ -486,9 +528,58 @@ mod tests {
             [
                 "Highlighted text on page 2",
                 "Struck out text on 2 pages",
-                "Changed the color of a marking on page 2",
-                "Deleted 2 markings on page 2",
+                "Changed the color of an annotation on page 2",
+                "Deleted 2 annotations on page 2",
             ]
         );
+    }
+
+    fn note(page: u32, text: &str) -> NewAnnotation {
+        NewAnnotation {
+            page,
+            annotation: Annotation::Note(Note::new([5.0, 6.0], YELLOW, text)),
+        }
+    }
+
+    #[test]
+    fn each_edit_of_a_note_is_a_step_of_its_own() {
+        let mut h = history();
+        h.execute(Box::new(AddAnnotations::new([note(1, "First")])));
+        assert_eq!(h.undo_label(), Some("Add note"));
+        let edit = |edit: &Edit| {
+            let edits = [
+                (AnnotationId::New(0), edit.clone()),
+                (IN_FILE, edit.clone()),
+            ];
+            Box::new(EditAnnotations::new(edits))
+        };
+        let (text, place) = (Edit::rewritten("Second"), Edit::moved([50.0, 60.0]));
+        for (one, label) in [(&text, "Change text"), (&place, "Move note")] {
+            assert!(h.execute(edit(one)) && !h.execute(edit(one)), "{label}");
+            assert_eq!(h.undo_label(), Some(label));
+        }
+        let now = |h: &History<State>| {
+            let annotations = &h.state().annotations;
+            let new = annotations.get_added(0).unwrap().annotation.clone();
+            (new, annotations.revision(2, 5).cloned())
+        };
+        let moved = Annotation::Note(Note::new([50.0, 60.0], YELLOW, "Second"));
+        assert_eq!(now(&h), (moved, Some(Revised::Edited(text.then(&place)))));
+        h.undo();
+        let rewritten = note(1, "Second").annotation;
+        assert_eq!(now(&h), (rewritten, Some(Revised::Edited(text))));
+        h.undo();
+        assert_eq!(now(&h), (note(1, "First").annotation, None));
+        h.redo();
+        h.redo();
+        h.execute(Box::new(EditAnnotations::recolor([(IN_FILE, GREEN)])));
+        let labels: Vec<String> = h.pending_changes().into_iter().map(|c| c.label).collect();
+        let expected = [
+            "Added a note on page 2",
+            "Changed what 2 annotations say on 2 pages",
+            "Moved 2 notes on 2 pages",
+            "Changed the color of an annotation on page 3",
+        ];
+        assert_eq!(labels, expected);
     }
 }

@@ -1,0 +1,283 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Modal } from "theme.slint";
+import { Centered, IconButton } from "controls.slint";
+
+// What somebody has written about a note or a marking; the author can be empty.
+export struct Remark { author: string, text: string }
+
+// A piece of text with the name of its author above it.
+component Entry inherits VerticalLayout {
+    in property <string> author;
+    in property <string> text;
+    in property <string> description;
+    in property <bool> live;
+
+    spacing: 2px;
+    if root.author != "": Text {
+        text: root.author;
+        color: Theme.mute;
+        font-size: Theme.small;
+        font-weight: 600;
+        overflow: elide;
+    }
+    Text {
+        text: root.text;
+        color: Theme.ink;
+        font-size: Theme.text;
+        wrap: word-wrap;
+        accessible-description: root.description;
+        accessible-live-region: root.live ? AccessibleLiveness.polite : AccessibleLiveness.off;
+    }
+}
+
+// What a note says, or what people have written about a marking, with the answers to it. It is beside
+// the note, and a field to write in as soon as the user wants that.
+export component NoteCard inherits Rectangle {
+    // What it is about, such as “Note” or “Highlight”, and the color of that.
+    in property <string> title;
+    in property <color> tint;
+    in property <string> author;
+    in property <string> text;
+    in property <[Remark]> answers;
+    // Whether the user can write here, and whether they do.
+    in property <bool> may-write;
+    in property <bool> writing;
+    // Counts how often they have begun. One text can follow on the other without a pause.
+    in property <int> turn;
+    // What is in the field.
+    in-out property <string> draft <=> input.text;
+    // Most space that it may take.
+    in property <length> most-height;
+
+    callback typed(text: string);
+    callback write;
+    callback finish;
+    callback close;
+
+    property <length> room: root.most-height - header.height - 16px;
+
+    // Writing begins on a card that is there already, or together with it.
+    function begin() {
+        if root.writing {
+            input.focus();
+            input.set-selection-offsets(1000000, 1000000);
+        }
+    }
+    init => { root.begin(); }
+    changed turn => { root.begin(); }
+
+    height: header.height + min(root.room, content.preferred-height) + 16px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: #00000040;
+    clip: true;
+
+    accessible-role: region;
+    accessible-label: root.author == "" ? root.title : @tr("{} by {}", root.title, root.author);
+
+    // The document below must not get what happens here.
+    TouchArea {
+        scroll-event(event) => { accept }
+    }
+    // What the field does not want must not become a shortcut while somebody writes. With Ctrl, it is
+    // meant for the window: saving, for example.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.modifiers.control { return reject; }
+            if !root.writing {
+                // With the keyboard on one of its buttons, the card is what these move.
+                let page = list.visible-height * 0.9;
+                if event.text == Key.DownArrow {
+                    list.scroll-by(40px);
+                } else if event.text == Key.UpArrow {
+                    list.scroll-by(-40px);
+                } else if event.text == Key.PageDown {
+                    list.scroll-by(page);
+                } else if event.text == Key.PageUp {
+                    list.scroll-by(-page);
+                } else if event.text == Key.Home {
+                    list.scroll-by(-list.content-height);
+                } else if event.text == Key.End {
+                    list.scroll-by(list.content-height);
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.finish();
+                return accept;
+            }
+            event.text == Key.Tab || event.text == Key.Backtab ? reject : accept
+        }
+
+        header := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 40px;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                height: 4px;
+                background: root.tint;
+            }
+            HorizontalLayout {
+                y: 4px;
+                height: 36px;
+                padding-left: 14px;
+                padding-right: 4px;
+                spacing: 6px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.author == "" ? root.title : root.author;
+                    color: Theme.ink;
+                    font-size: Theme.small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.may-write && !root.writing: Centered {
+                    IconButton {
+                        width: 30px;
+                        height: 30px;
+                        label: root.text == "" ? @tr("Write") : @tr("Change text");
+                        shortcut: "Enter";
+                        icon: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4";
+                        clicked => { root.write(); }
+                    }
+                }
+                Centered {
+                    IconButton {
+                        width: 30px;
+                        height: 30px;
+                        label: root.writing ? @tr("Done") : @tr("Close");
+                        shortcut: "Esc";
+                        icon: root.writing ? "M5 13l4.500 4.500L19 7" : "M6 6l12 12M18 6L6 18";
+                        clicked => {
+                            if root.writing { root.finish(); } else { root.close(); }
+                        }
+                    }
+                }
+            }
+        }
+        list := ScrollView {
+            x: 0px;
+            y: header.height;
+            width: parent.width;
+            height: parent.height - self.y - 12px;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+
+            content := VerticalLayout {
+                width: list.visible-width;
+                padding-left: 14px;
+                padding-right: 18px;
+                spacing: 12px;
+                alignment: start;
+                Rectangle {
+                    visible: root.writing;
+                    height: root.writing ? max(66px, input.preferred-height) + 12px : 0px;
+                    border-radius: 6px;
+                    border-width: root.writing ? 1px : 0px;
+                    border-color: Theme.line;
+
+                    accessible-role: text-input;
+                    accessible-label: @tr("Text of the note");
+                    accessible-value: input.text;
+                    accessible-enabled: root.writing;
+                    accessible-action-set-value(value) => {
+                        input.text = value;
+                        root.typed(value);
+                    }
+
+                    input := TextInput {
+                        x: 8px;
+                        y: 6px;
+                        width: parent.width - 16px;
+                        height: parent.height - 12px;
+                        enabled: root.writing && !Modal.open;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: Theme.text;
+                        color: Theme.ink;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: white;
+                        accessible-role: none;
+                        edited => { root.typed(self.text); }
+                        key-pressed(event) => {
+                            if event.text == Key.Escape || (event.text == Key.Return && event.modifiers.control) {
+                                root.finish();
+                                return accept;
+                            }
+                            reject
+                        }
+                        // The line that is being written stays in view.
+                        cursor-position-changed(at) => {
+                            list.show-line(at.y);
+                        }
+                    }
+                    if input.text == "": Text {
+                        x: 8px;
+                        y: 6px;
+                        text: @tr("Write a note …");
+                        color: Theme.mute;
+                        font-size: Theme.text;
+                        accessible-role: none;
+                    }
+                }
+                if !root.writing && root.text != "": Rectangle {
+                    height: entry.preferred-height;
+                    entry := Entry {
+                        width: parent.width;
+                        text: root.text;
+                        // The keyboard stays in the document, so this has to be told.
+                        live: true;
+                    }
+                    if root.may-write: TouchArea {
+                        mouse-cursor: MouseCursor.text;
+                        clicked => { root.write(); }
+                    }
+                }
+                if !root.writing && root.text == "" && root.answers.length == 0: Text {
+                    text: @tr("This note is empty");
+                    color: Theme.mute;
+                    font-size: Theme.text;
+                }
+                for answer in root.answers: HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 2px;
+                        background: Theme.line;
+                    }
+                    Entry {
+                        horizontal-stretch: 1;
+                        author: answer.author;
+                        text: answer.text;
+                        description: @tr("Answer");
+                    }
+                }
+            }
+
+            function scroll-by(distance: length) {
+                self.content-y = min(0px, max(self.visible-height - self.content-height, self.content-y - distance));
+            }
+            function show-line(y: length) {
+                // The height of a line, and the distance of the field from the top.
+                let top = y + 6px;
+                let bottom = top + 24px;
+                if top < -self.content-y {
+                    self.content-y = -top;
+                } else if bottom > self.visible-height - self.content-y {
+                    self.content-y = self.visible-height - bottom;
+                }
+            }
+        }
+    }
+}

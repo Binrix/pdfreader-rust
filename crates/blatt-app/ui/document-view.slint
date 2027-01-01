@@ -19,8 +19,8 @@ component Hit inherits Rectangle {
     height: (round((self.area.y + self.area.height) * self.page.height) - self.top) * 1phx;
 }
 
-// What the mouse is on.
-export enum PointedAt { nothing, text, link, mark }
+// What the mouse is on; a place is where a note can go that is in hand.
+export enum PointedAt { nothing, text, link, mark, place }
 
 // Highlights of one color.
 export struct MarkSet {
@@ -69,6 +69,24 @@ component Highlights inherits Rectangle {
     }
 }
 
+// A part of the sign of a note, in hundredths of its size.
+component Sheet inherits Path {
+    viewbox-width: 100;
+    viewbox-height: 100;
+    width: 100%;
+    height: 100%;
+    accessible-role: none;
+}
+
+// The same sign that the renderer draws for a note, see `Note::layers` in `blatt-pdf`.
+component NoteSign inherits Rectangle {
+    in property <color> tint;
+    in property <color> line;
+    Sheet { commands: "M3 3H97V67L67 97H3Z"; fill: root.line; }
+    Sheet { commands: "M9 9H91V64.500L64.500 91H9Z"; fill: root.tint; }
+    Sheet { commands: "M67 67H97L67 97ZM22.500 38.500h11v11h-11ZM44.500 38.500h11v11h-11ZM66.500 38.500h11v11h-11Z"; fill: root.line; }
+}
+
 export component DocumentView inherits Rectangle {
     in property <[Area]> pages;
     in property <[image]> tiles;
@@ -99,6 +117,13 @@ export component DocumentView inherits Rectangle {
     // Whether text can be marked now, and whether the mouse is on a marking, or was when the menu opened.
     in property <bool> may-mark;
     in property <bool> has-mark;
+    // Whether that is a note.
+    in property <bool> has-note;
+    // The sign of a note that is not on the page yet, or is being moved.
+    in property <bool> shows-loose-note;
+    in property <Area> loose-note;
+    in property <color> loose-note-color;
+    in property <color> loose-note-line;
     // Whether the mouse is on a link whose address can be copied, or was when the menu opened.
     in property <bool> has-link-address;
     // Changes whenever the text of a page has arrived.
@@ -209,6 +234,14 @@ export component DocumentView inherits Rectangle {
             border-width: 2px;
             border-color: Theme.accent;
         }
+        if root.shows-loose-note: NoteSign {
+            x: root.loose-note.x * 1phx;
+            y: root.loose-note.y * 1phx;
+            width: root.loose-note.width * 1phx;
+            height: root.loose-note.height * 1phx;
+            tint: root.loose-note-color;
+            line: root.loose-note-line;
+        }
     }
     ContextMenuArea {
         enabled: !Modal.open && root.page-count > 0;
@@ -231,12 +264,20 @@ export component DocumentView inherits Rectangle {
                 activated => { root.run(Action.strike-out); }
             }
             if root.may-mark && root.has-mark: MenuItem {
-                title: @tr("Select marking");
+                title: root.has-note ? @tr("Select note") : @tr("Select marking");
                 activated => { root.run(Action.select-mark); }
             }
             if root.may-mark && root.has-mark: MenuItem {
-                title: @tr("Delete marking");
+                title: root.has-note ? @tr("Change text") : @tr("Write comment");
+                activated => { root.run(Action.write-there); }
+            }
+            if root.may-mark && root.has-mark: MenuItem {
+                title: root.has-note ? @tr("Delete note") : @tr("Delete marking");
                 activated => { root.run(Action.delete-mark); }
+            }
+            if root.may-mark && !root.has-mark: MenuItem {
+                title: @tr("Add note");
+                activated => { root.run(Action.add-note); }
             }
             if root.has-link-address: MenuItem {
                 title: @tr("Copy link address");
@@ -256,7 +297,7 @@ export component DocumentView inherits Rectangle {
         touch := TouchArea {
             enabled: !Modal.open;
             property <PointedAt> pointed-at: self.pressed && root.has-selection ? PointedAt.text : root.pointed-at(self.mouse-x, self.mouse-y, root.origin-x, root.origin-y, root.text-version);
-            mouse-cursor: self.pointed-at == PointedAt.link || self.pointed-at == PointedAt.mark ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
+            mouse-cursor: self.pointed-at == PointedAt.place ? MouseCursor.copy : self.pointed-at == PointedAt.link || self.pointed-at == PointedAt.mark ? MouseCursor.pointer : self.pointed-at == PointedAt.text ? MouseCursor.text : MouseCursor.default;
             changed has-hover => {
                 if !self.has-hover { root.leave-view(); }
             }

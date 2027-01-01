@@ -20,7 +20,7 @@ Kurzfassung: Scrollen bleibt bei 120 Bildern pro Sekunde, auch wenn alle 1.298 S
 
 - **Neben dem Text** gilt die nächste Stelle: neben einer Zeile deren Anfang oder Ende, zwischen zwei Zeilen die nähere. Neben der kurzen letzten Zeile eines Absatzes gilt diese Zeile, auch wenn die nächste Spalte näher ist.
 - **Rand:** Im maximierten Fenster kommt die Maus nicht weiter als bis zum Rand. Deshalb zählen schon die äußeren 12 Pixel der Ansicht als draußen, außer wenn dort gedrückt wurde.
-- **Esc** macht eines nach dem anderen: Es bricht eine angezeigte lange Kopie ab, sonst hebt es die Auswahl auf, sonst schließt es die Suche. Beim Bearbeiten kommen vor der Suche noch eine ausgewählte Markierung, das Werkzeug zum Markieren und ausgewählte Seiten dran, siehe [text-markieren.md](text-markieren.md#bedienung). Steht der Cursor im Suchfeld, schließt Esc die Suche und die Auswahl bleibt.
+- **Esc** macht eines nach dem anderen: Es bricht eine angezeigte lange Kopie ab, sonst hebt es die Auswahl auf, sonst schließt es die Suche. Davor kommen noch das Schreiben einer Notiz, eine ausgewählte Notiz oder Markierung, das Werkzeug in der Hand und ausgewählte Seiten dran, siehe [text-markieren.md](text-markieren.md#bedienung). Steht der Cursor im Suchfeld, schließt Esc die Suche und die Auswahl bleibt.
 - **In Textfeldern** (Suche, Seitenzahl) wirken Strg+A und Strg+C auf das Feld.
 - **Rechtsklick** ändert die Auswahl nicht. Die Menütaste öffnet das Kontextmenü ebenfalls.
 - Die Auswahl bleibt beim Scrollen, Zoomen und Suchen. Sie verschwindet mit dem Dokument.
@@ -173,7 +173,7 @@ Die Verbote sind einzelne Bits der Zahl `/P`. Manche Programme schreiben sie mit
 | 3 | 4 | Drucken | druckt Blatt nicht |
 | 4, 11 | 8, 1024 | Seiten ändern, eines von beiden genügt | ändert Blatt keine Seiten |
 | 5 | 16 | Kopieren | kopiert Blatt nicht |
-| 6 | 32 | Anmerkungen ändern | markiert Blatt nicht |
+| 6 | 32 | Anmerkungen ändern | markiert Blatt nicht und setzt keine Notizen |
 | 10 | 512 | Text für Vorlesehilfen | ändert sich nichts |
 | 12 | 2048 | Drucken in voller Qualität | ändert sich nichts, weil Blatt nur Bilder druckt |
 

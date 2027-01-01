@@ -1,8 +1,8 @@
 # PDFs schreiben
 
-Stand: 1. Januar 2027 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in den Schritten 23 und 24. Verschlüsselte Dateien kamen mit [Schritt 28](verschluesselt-speichern.md) dazu
+Stand: 1. Januar 2027 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in den Schritten 23 bis 25. Verschlüsselte Dateien kamen mit [Schritt 28](verschluesselt-speichern.md) dazu
 
-`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren, vorhandene Markierungen umfärben und löschen. Die App benutzt alles davon, siehe [drehen-speichern.md](drehen-speichern.md), [seiten-loeschen.md](seiten-loeschen.md) und [text-markieren.md](text-markieren.md).
+`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren, Notizen setzen, vorhandene Markierungen und Notizen ändern und löschen. Die App benutzt alles davon, siehe [drehen-speichern.md](drehen-speichern.md), [seiten-loeschen.md](seiten-loeschen.md), [text-markieren.md](text-markieren.md) und [notizen.md](notizen.md).
 
 Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 90 ergänzen und 94 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
 
@@ -28,8 +28,9 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 | `append` | hängt an. Schnell, prüft das Ergebnis aber nicht |
 | `rewrite` | schreibt neu und prüft |
 | `check` | öffnet ein Ergebnis und vergleicht die Seitenzahl. Vor dem Speichern eines Anhangs Pflicht |
-| `annotations` | die Markierungen, die eine Seite schon hat: wo, in welcher Farbe, mit welchen Kommentaren und was beim Löschen mitgeht |
-| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite oder eine vorhandene Anmerkung weggefallen oder das Original beschädigt ist, und nach dem Umsortieren, wenn Links ihre Seiten nur mit einer Nummer nennen. Das herauszufinden dauert, also nicht auf dem UI-Thread fragen |
+| `annotations` | die Markierungen und Notizen, die eine Seite schon hat: wo, in welcher Farbe, mit welchem Text, von wem, mit welchen Antworten und was beim Löschen mitgeht. Gibt es auch ohne `Original`, für alle, die nur lesen |
+| `undrawn` | wie Markierungen und Notizen aussehen, die kein eigenes Bild haben. Der Renderer zeichnet sie danach |
+| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite oder eine vorhandene Anmerkung weggefallen ist, wenn eine jetzt etwas anderes sagt, wenn das Original beschädigt ist, und nach dem Umsortieren, wenn Links ihre Seiten nur mit einer Nummer nennen. Das herauszufinden dauert, also nicht auf dem UI-Thread fragen |
 | `is_damaged`, `is_signed` | sagen, was der Nutzer vor dem Speichern wissen sollte. Ein leeres Feld für eine Unterschrift zählt nicht als Signatur |
 
 | Fehler | Bedeutung |
@@ -42,7 +43,7 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 | `WrongPageCount` | Das Ergebnis hat eine andere Seitenzahl als verlangt |
 | `Unreadable`, `TooLarge`, `InvalidChanges` | hayro kann die Datei nicht lesen, sie würde größer als 2 GB, oder die Änderungen passen nicht zu ihr |
 
-**Erweitern:** Notizen und Freihand werden weitere Varianten von `Annotation`, mit eigenem Erscheinungsbild in `annotation.rs`. Welche vorhandenen Anmerkungen sich ändern lassen, entscheidet `existing.rs`; was zusammengehört und gemeinsam geht, findet es schon für alle Arten. Feldwerte von Formularen bekommen ein eigenes Feld in `Changes`.
+**Erweitern:** Freihand wird eine weitere Variante von `Annotation`. Ihr Aussehen gehört in `Annotation::layers`, daraus entstehen das Bild in der Datei, die Vorschau der App und der Ersatz für fehlende Bilder. Welche vorhandenen Anmerkungen sich ändern lassen, entscheidet `existing.rs`; was zusammengehört und gemeinsam geht, findet es schon für alle Arten. Feldwerte von Formularen bekommen ein eigenes Feld in `Changes`.
 
 ## So funktioniert es
 
@@ -54,7 +55,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 | `original` | öffnen, prüfen, Fehler |
 | `append`, `rewrite` | die beiden Wege |
 | `pages` | Seiten und Seitenbaum |
-| `annotation` | Markierungen zeichnen und beschreiben |
+| `annotation` | Markierungen und Notizen zeichnen und beschreiben, neue wie geänderte |
 | `existing` | Anmerkungen, die schon in der Datei stehen, und was zu ihnen gehört |
 | `xref` | Querverweise lesen und schreiben |
 | `missing` | Nummern finden, die die Datei benutzt, ohne das Objekt zu haben |
@@ -91,6 +92,8 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 ### Vorhandene Anmerkungen
 
 - **Umfärben** ersetzt Farbe und Erscheinungsbild. Kommentar, Verfasser und alles andere bleiben. Es wird angehängt.
+- **Verschieben** geht nur bei Notizen. Ihr Fenster geht mit. Auch das wird angehängt.
+- **Ein anderer Text** zählt wie Löschen: Gespeichert wird neu, und vom alten bleibt nichts übrig. Wo er überall stehen kann, steht in [notizen.md](notizen.md#wenn-sich-ein-text-ändert).
 - **Löschen** nimmt mit, was dazugehört: Kommentar, Fenster, Antworten und Antworten darauf, und was ein Programm als eine Anmerkung behandelt (`/RT /Group`). Auch das Element in der Struktur für Screenreader geht. Gespeichert wird dann neu geschrieben.
 - **Steht dieselbe Anmerkung auf zwei Seiten,** bleibt sie auf der anderen stehen.
 
@@ -192,6 +195,10 @@ cargo run --release -p blatt-pdf --example corpus -- delete corpus
 
 ```powershell
 cargo run --release -p blatt-pdf --example corpus -- marks corpus
+```
+
+```powershell
+cargo run --release -p blatt-pdf --example corpus -- notes corpus
 ```
 
 ```powershell

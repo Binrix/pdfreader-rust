@@ -55,6 +55,8 @@ pub struct Expected {
     pub shows_target: bool,
     /// Whether a marking in view is selected.
     pub shows_markings: bool,
+    /// Whether the card of a note is there, or the sign of one that is not on the page yet.
+    pub shows_notes: bool,
     /// Whether the list of matches is beside the document.
     pub lists_matches: bool,
 }
@@ -71,6 +73,7 @@ impl Expected {
             highlights: Default::default(),
             shows_target: false,
             shows_markings: false,
+            shows_notes: false,
             lists_matches: false,
         }
     }
@@ -174,12 +177,13 @@ impl Expected {
     /// Counts light pixels at the edges of pages next to dark ones further inside.
     ///
     /// This looks at the screen alone. Tiles that are too light at their edges are not
-    /// wrong for [`compare`](Self::compare).
+    /// wrong for [`compare`](Self::compare). Paper that shines through is white or gray there; a
+    /// yellow note at the edge of a page is no mistake.
     fn light_edges(&self, screen: &[u8]) -> usize {
         let light = |x: usize, y: usize| {
             let i = y * self.width + x;
             let color = &screen[i * 4..i * 4 + 3];
-            (self.known[i] != Known::No).then(|| color.iter().any(|&c| c > LIGHT))
+            (self.known[i] != Known::No).then(|| color.iter().all(|&c| c > LIGHT))
         };
         let differs = |edge: (usize, usize), inside: (usize, usize)| {
             light(edge.0, edge.1) == Some(true) && light(inside.0, inside.1) == Some(false)
@@ -287,6 +291,8 @@ pub struct PixelCheck {
     targets: usize,
     /// Frames with a selected marking.
     markings: usize,
+    /// Frames with the card of a note, or with a sign that is not on the page yet.
+    notes: usize,
     /// Frames with the list of matches.
     lists: usize,
     /// Frames with light pixels at the edges of dark pages, and the most in one of them.
@@ -306,6 +312,7 @@ impl PixelCheck {
             mixed: 0,
             targets: 0,
             markings: 0,
+            notes: 0,
             lists: 0,
             light_edges: (0, 0),
             wrong: Vec::new(),
@@ -330,6 +337,7 @@ impl PixelCheck {
         );
         self.targets += usize::from(expected.shows_target);
         self.markings += usize::from(expected.shows_markings);
+        self.notes += usize::from(expected.shows_notes);
         self.lists += usize::from(expected.lists_matches);
         if !self.read_screen(api, expected.width, expected.height) {
             return;
@@ -416,6 +424,7 @@ impl PixelCheck {
         println!("MIXED {} frames", self.mixed);
         println!("TARGETS {} frames", self.targets);
         println!("MARKINGS {} frames", self.markings);
+        println!("NOTES {} frames", self.notes);
         println!("LISTS {} frames", self.lists);
         let (frames, most) = self.light_edges;
         println!("EDGES light in {frames} frames | at most {most} pixels");

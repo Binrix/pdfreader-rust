@@ -126,6 +126,7 @@ impl App {
             bench.rows_shown(matches.is_waiting(), matches.size());
         }
         self.show_mark_frames(&visible);
+        self.show_note_places(&ui);
         self.want_texts(visible, frame.complete);
         self.update_hover();
         self.watch_spot();

@@ -12,6 +12,7 @@
 //! blatt --bench-links file.pdf   move the mouse over the links near the end of the document
 //! blatt --bench-edit file.pdf   turn pages, undo it, and save copies to the folder for temporary files
 //! blatt --bench-mark file.pdf   mark text, recolor and delete it, mark everything, and save copies
+//! blatt --bench-note file.pdf   add notes, change, move and delete them, and save copies
 //! blatt --bench-pages file.pdf   scroll and zoom pairs of pages, turn pages, change the arrangement
 //! ```
 //!
@@ -101,6 +102,12 @@ enum Act {
     Save,
     /// Marks what is selected and reports how long it took until the changed file was there.
     Mark,
+    /// Takes a note in hand, puts it there, in shares of the size of the view, and types a text.
+    Note((f32, f32), &'static str),
+    /// Writes another text on the selected note.
+    Rewrite(&'static str),
+    /// Ends writing, which changes the document.
+    Written,
     /// Waits until everything in view is sharp.
     Sharp,
     /// Reports how long the zooms since the last report took, and the memory.
@@ -196,6 +203,9 @@ enum Order {
     Press((f32, f32)),
     SelectPages,
     Save(PathBuf),
+    Note((f32, f32), &'static str),
+    Rewrite(&'static str),
+    Written,
     /// Moves the mouse to these places one after another.
     Drag([(f32, f32); MOVES]),
     Release,
@@ -799,6 +809,54 @@ fn mark_script() -> VecDeque<Act> {
     script
 }
 
+/// Adds notes, writes another text on one of them, moves, recolors and deletes it, and saves.
+fn note_script() -> VecDeque<Act> {
+    let pause = [Act::Sharp, Act::Wait(0.15)];
+    let then = |act| [&[act], &pause[..]].concat();
+    let mut script = VecDeque::from([
+        Act::FirstSharp,
+        Act::GoTo(0.5),
+        Act::Zoom("start", ZOOMS[0]),
+        Act::Wait(0.7),
+        Act::Press(Command::ToggleEditing),
+        Act::Sharp,
+        Act::Wait(0.7),
+        Act::ChangeReport,
+        Act::Phase("new note"),
+    ]);
+    for nth in 0..9 {
+        let at = (0.35 + 0.03 * nth as f32, 0.1 + 0.08 * nth as f32);
+        script.extend([Act::Note(at, "Some words to read"), Act::Wait(0.1)]);
+        script.extend(then(Act::Written));
+    }
+    script.extend([Act::ChangeReport, Act::Phase("another text")]);
+    for text in ["One", "Two", "Three", "Four", "Five"] {
+        script.extend([Act::Rewrite(text), Act::Wait(0.1)]);
+        script.extend(then(Act::Written));
+    }
+    script.extend([Act::ChangeReport, Act::Phase("move")]);
+    for command in [
+        Command::LineRight,
+        Command::LineUp,
+        Command::LineLeft,
+        Command::LineUp,
+        Command::LineRight,
+    ] {
+        script.extend(then(Act::Press(command)));
+    }
+    script.extend([Act::ChangeReport, Act::Phase("another color")]);
+    for ink in [Ink::Green, Ink::Blue, Ink::Red, Ink::Yellow, Ink::Green] {
+        script.extend(then(Act::Press(Command::PickInk(ink))));
+    }
+    script.extend([Act::ChangeReport, Act::Phase("delete and undo")]);
+    for command in [Command::Delete, Command::Undo, Command::Undo, Command::Undo] {
+        script.extend(then(Act::Press(command)));
+    }
+    script.extend([Act::ChangeReport, Act::Phase("save")]);
+    script.extend([[Act::Save, Act::Wait(0.1)]; 7].concat());
+    script
+}
+
 /// Moves in every way that changes tiles and positions in the same frame.
 #[cfg(feature = "pixel-check")]
 fn check_script() -> VecDeque<Act> {
@@ -1030,6 +1088,35 @@ fn check_script() -> VecDeque<Act> {
             mark(kind),
         ]);
     }
+    script.push_back(Act::Hold(Command::Undo, 0.7));
+    // Notes come, go and move, with the card beside them and a sign that is not on the page yet.
+    for zoom in [100, 33, 150, 67] {
+        script.extend([
+            Act::Zoom("with notes", zoom),
+            Act::Wait(0.1),
+            Act::Note((0.5, 0.4), "A note"),
+            Act::Wait(0.1),
+            Act::Written,
+            Act::Wait(0.1),
+            drag((0.5, 0.4), (0.3, 0.7), 0.3),
+            Act::Hold(Command::LineRight, 0.2),
+            wheel(125.0, 0.04, 0.2),
+            Act::Note((0.45, 0.5), "Another one"),
+            wheel(-125.0, 0.04, 0.3),
+            Act::Zoom("while writing", zoom + 20),
+            Act::Wait(0.1),
+            Act::Press(Command::RotateRight),
+            wheel(125.0, 0.04, 0.2),
+            Act::Press(Command::PreviousMark),
+            Act::Wait(0.1),
+            Act::Press(Command::NextMark),
+            Act::Rewrite("With another text"),
+            Act::Written,
+            Act::Press(Command::Delete),
+            wheel(125.0, 0.04, 0.2),
+            Act::Hold(Command::Undo, 0.2),
+        ]);
+    }
     script.extend([Act::Hold(Command::Undo, 0.7), Act::SelectAll]);
     script.push_back(Act::SelectPages);
     for command in [Command::RotateRight, Command::RotateLeft, Command::Undo] {
@@ -1091,6 +1178,7 @@ impl Bench {
                 Some("--bench-links") => script = Some(links_script()),
                 Some("--bench-edit") => script = Some(edit_script()),
                 Some("--bench-mark") => script = Some(mark_script()),
+                Some("--bench-note") => script = Some(note_script()),
                 Some("--bench-pages") => script = Some(pages_script()),
                 Some("--bench-type") => script = Some(search_script(Act::Type("program"))),
                 #[cfg(feature = "pixel-check")]
@@ -1476,6 +1564,12 @@ impl Bench {
                     );
                     None
                 }
+                Act::Note(at, text) => Some(Order::Note(at, text)),
+                Act::Rewrite(text) => Some(Order::Rewrite(text)),
+                Act::Written => {
+                    self.changed("note".into());
+                    Some(Order::Written)
+                }
                 Act::Save if self.notches == 0 => {
                     self.notches = 1;
                     self.saved = None;
@@ -1779,6 +1873,17 @@ fn tick(app: &mut App) {
                 app.release();
             }
         }
+        Order::Note(at, text) => {
+            app.run(Command::TakeNote);
+            app.press(app.in_view(at), false);
+            app.release();
+            app.typed(text);
+        }
+        Order::Rewrite(text) => {
+            app.run(Command::Write);
+            app.typed(text);
+        }
+        Order::Written => app.finish_writing(),
         Order::SelectAll => app.run(Command::SelectAll),
         Order::SelectPages => app.select_all_pages(),
         Order::Save(path) => app.save_to(path),

@@ -61,7 +61,7 @@ pub struct Settings {
     pub sidebar_tab: Tab,
     /// Width of the sidebar in logical pixels.
     pub sidebar_width: f32,
-    /// The colors to mark text with.
+    /// The colors to mark text with, and that of notes.
     pub inks: Inks,
     /// Whether Blatt keeps a list of the files opened, and where reading stopped in them.
     pub remembers_files: bool,
@@ -161,6 +161,7 @@ impl Settings {
                 "highlight-color" => set_ink(&mut s.inks.highlight, value),
                 "underline-color" => set_ink(&mut s.inks.underline, value),
                 "strikeout-color" => set_ink(&mut s.inks.strike_out, value),
+                "note-color" => set_ink(&mut s.inks.note, value),
                 "remember-files" => set_flag(&mut s.remembers_files, value),
                 _ => {}
             }
@@ -196,6 +197,7 @@ impl Settings {
             ("highlight", self.inks.highlight),
             ("underline", self.inks.underline),
             ("strikeout", self.inks.strike_out),
+            ("note", self.inks.note),
         ] {
             let name = ink.name().to_ascii_lowercase();
             let _ = writeln!(out, "{tool}-color = {name}");
@@ -289,6 +291,7 @@ mod tests {
                     highlight: Ink::Blue,
                     underline: Ink::Red,
                     strike_out: Ink::Green,
+                    note: Ink::Blue,
                 },
                 remembers_files: false,
             };

@@ -32,6 +32,9 @@ Kurzfassung: Das erste sichtbare Bild ist bereits scharf, im Median 423 ms nach 
 | Seiten verschieben, solange Bearbeiten an ist | in den Miniaturen ziehen; Alt+Pfeil hoch/runter, Alt+Pos1/Ende, Schaltflächen, Rechtsklick |
 | Text markieren, unterstreichen, durchstreichen, solange Bearbeiten an ist | H, U, S, Schaltflächen, Rechtsklick auf ausgewählten Text |
 | Markierung umfärben, löschen | anklicken, dann 1 bis 4 oder Entf; M und Umschalt+M wählen die nächste und vorige |
+| Notiz oder Kommentar lesen | anklicken; M und Umschalt+M gehen zur nächsten und vorigen |
+| Notiz setzen, solange Bearbeiten an ist | N, Schaltfläche, Rechtsklick; dann auf die Seite klicken und schreiben, Esc ist fertig |
+| Notiz ändern, verschieben, löschen | Doppelklick oder Enter; ziehen oder Pfeiltasten; Entf |
 | Rückgängig, Wiederholen | Strg+Z, Strg+Y, Schaltflächen, Menü |
 | Speichern, Speichern unter | Strg+S, Strg+Umschalt+S, Menü |
 | Suchen | Strg+F, Schaltfläche, Menü; Esc im Suchfeld schließt, im Dokument erst nach der Auswahl |

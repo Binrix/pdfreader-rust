@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use blatt_crypt::Encryption;
 use blatt_pdf::{
-    Annotation, Changes, EditError, Markup, MarkupKind, Original, Page, PdfFile, Quad, Revised,
+    Annotation, Changes, Edit, EditError, Markup, MarkupKind, Note, Original, Page, PdfFile, Quad,
+    Revised,
 };
 use blatt_testkit::{locked, pdf};
 use blatt_text::TextDocument;
@@ -31,11 +32,11 @@ fn locked(data: &[u8], password: &str) -> PdfFile {
 fn changes(pages: usize) -> Changes {
     let mut changes = Changes::none(pages);
     changes.pages[0].quarter_turns = 1;
-    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
-        kind: MarkupKind::Highlight,
-        areas: [Quad::upright(10.0, 10.0, 50.0, 20.0)].into(),
-        color: [255, 230, 51],
-    })];
+    changes.pages[0].annotations = vec![Annotation::Markup(Markup::new(
+        MarkupKind::Highlight,
+        [Quad::upright(10.0, 10.0, 50.0, 20.0)],
+        [255, 230, 51],
+    ))];
     changes.pages.reverse();
     changes
 }
@@ -563,11 +564,12 @@ fn markings_with_comments_change_and_go_without_leaving_anything_readable() {
         let [marking] = &original.annotations(0)[..] else {
             panic!("{name}: one marking");
         };
-        assert_eq!(marking.comments, ["The comment", "The answer"], "{name}");
-        assert_eq!(marking.group, [0, 1, 2], "{name}");
+        let comments: Vec<_> = marking.comments().collect();
+        assert_eq!(comments, ["The comment", "The answer"], "{name}");
+        assert_eq!(*marking.group, [0, 1, 2], "{name}");
 
         let mut changes = Changes::none(2);
-        let recolored = Revised::Recolored(color);
+        let recolored = Revised::Edited(Edit::recolored(color));
         changes.pages[0].revised.insert(marking.index, recolored);
         let appended = original.append(&changes).unwrap();
         let rewritten = original.rewrite(&changes).unwrap();
@@ -581,8 +583,9 @@ fn markings_with_comments_change_and_go_without_leaving_anything_readable() {
             assert!(!contains(&readable, DRAWING), "{name}");
             let again = Original::open(&locked(&new, locked::USER)).unwrap();
             let again = again.annotations(0);
-            assert_eq!(again[0].annotation, marking.annotation.in_color(color));
-            assert_eq!(again[0].comments, marking.comments);
+            let expected = marking.annotation.edited(&Edit::recolored(color));
+            assert_eq!(again[0].annotation, expected);
+            assert!(again[0].comments().eq(marking.comments()));
         }
 
         changes.pages[0]
@@ -603,5 +606,45 @@ fn markings_with_comments_change_and_go_without_leaving_anything_readable() {
                 .annotations(0)
                 .is_empty()
         );
+    }
+}
+
+#[test]
+fn what_notes_say_can_only_be_read_with_a_password() {
+    const SECRET: &str = "Geheim";
+    let note = Annotation::Note(Note::new([20.0, 20.0], [255, 230, 51], SECRET));
+    // One in Unicode as well, where each letter takes two bytes.
+    let other = Annotation::Note(Note::new([60.0, 20.0], [255, 230, 51], "Türöffner"));
+    for (name, data) in locked::FILES.into_iter().chain(locked::MARKED) {
+        let original = Original::open(&locked(data, locked::USER)).expect(name);
+        let mut changes = Changes::none(2);
+        changes.pages[0].annotations = vec![note.clone(), other.clone()];
+        for existing in original.annotations(0) {
+            let rewritten = Revised::Edited(Edit::rewritten("Neu statt alt"));
+            changes.pages[0].revised.insert(existing.index, rewritten);
+        }
+        let is_marked = !changes.pages[0].revised.is_empty();
+        let appended = original.append(&changes).unwrap();
+        let rewritten = original.rewrite(&changes).unwrap();
+        for (new, start) in [(appended, data.len()), (rewritten, 0)] {
+            let readable = readable(&new, start, locked::USER);
+            let spread = String::from_utf8([0, b'T', 0].into()).unwrap();
+            for text in [SECRET, "Neu statt alt", &spread, DRAWING] {
+                assert!(!contains(&readable, text), "{name}: {text:?}");
+            }
+            for password in [locked::USER, locked::OWNER] {
+                let again = Original::open(&locked(&new, password)).expect(name);
+                let notes = again.annotations(0);
+                let words: Vec<&str> = notes.iter().map(|e| &**e.annotation.text()).collect();
+                let expected = ["Neu statt alt", SECRET, "Türöffner"];
+                assert_eq!(words, expected[usize::from(!is_marked)..], "{name}");
+            }
+            // The answer stays, and the old comment is only there until it is saved.
+            let all = texts(&open(&new, locked::OWNER));
+            assert_eq!(contains(&all, locked::COMMENT[2]), is_marked, "{name}");
+            if start == 0 {
+                assert!(!contains(&all, locked::COMMENT[1]), "{name}");
+            }
+        }
     }
 }

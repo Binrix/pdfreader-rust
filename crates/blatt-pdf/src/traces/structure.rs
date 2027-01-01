@@ -3,7 +3,8 @@
 //! It is a tree of headings, paragraphs and tables, whose leaves point to pieces of the pages. An
 //! element can say in words what it stands for, for example what a picture shows. So an element
 //! goes with its last piece, and one that has lost only some of them loses its words: nobody can
-//! tell which of them are about the deleted page.
+//! tell which of them are about the deleted page. The same goes for one with an annotation whose
+//! text is another one now, since the words can repeat the old one.
 
 use std::collections::HashSet;
 
@@ -24,7 +25,9 @@ struct Rest<'a> {
     /// Whether some of its pieces are on pages that stay, and whether some are on deleted ones.
     has_kept: bool,
     has_lost: bool,
-    /// How it has to change if it has lost any.
+    /// Whether one of them is an annotation that says something else now.
+    is_reworded: bool,
+    /// How it has to change if it has lost any, or if that is so.
     entries: Entries<'a>,
 }
 
@@ -102,6 +105,7 @@ impl<'a> Search<'a, '_> {
                         continue;
                     }
                     rest.has_kept = true;
+                    rest.is_reworded |= object.is_some_and(|id| self.reworded.contains(&id.into()));
                     left.push(Value::Old(part));
                 }
                 Some(Object::Dict(dict)) => {
@@ -121,9 +125,10 @@ impl<'a> Search<'a, '_> {
                     };
                     rest.has_kept |= below.has_kept;
                     rest.has_lost |= below.has_lost;
+                    rest.is_reworded |= below.is_reworded;
                     if below.has_lost && !below.has_kept {
                         self.traces.gone.extend(&walk.order[start..]);
-                    } else if below.has_lost {
+                    } else if below.has_lost || below.is_reworded {
                         let found = Found { id, dict };
                         left.push(self.replace(&found, below.entries));
                     } else {
@@ -139,7 +144,7 @@ impl<'a> Search<'a, '_> {
                 _ => {}
             }
         }
-        if rest.has_lost {
+        if rest.has_lost || rest.is_reworded {
             let words = WORDS.into_iter().filter(|key| element.contains_key(key));
             rest.entries = words.map(|key| (key, None)).collect();
             rest.entries.insert(K, Some(Value::Array(left)));

@@ -625,6 +625,7 @@ dependencies = [
 name = "blatt-render-hayro"
 version = "0.1.0"
 dependencies = [
+ "blatt-pdf",
  "blatt-render",
  "blatt-testkit",
  "hayro",

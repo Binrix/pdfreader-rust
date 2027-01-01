@@ -29,9 +29,11 @@ mod write;
 mod xref;
 
 pub use blatt_file::PdfFile;
-pub use changes::{Annotation, Changes, Markup, MarkupKind, Page, Quad, Revised};
-pub use existing::Existing;
-pub use original::{EditError, Original};
+pub use changes::{
+    Annotation, Changes, Edit, Layer, Markup, MarkupKind, Note, Page, Quad, Revised,
+};
+pub use existing::{Comment, Existing, MAX_TEXT, Undrawn, clean as clean_text, undrawn};
+pub use original::{EditError, Original, annotations};
 
 use std::fmt;
 use std::sync::Arc;

@@ -5,5 +5,6 @@
 
 pub mod backend;
 pub mod damage;
+pub mod discussion;
 pub mod locked;
 pub mod pdf;

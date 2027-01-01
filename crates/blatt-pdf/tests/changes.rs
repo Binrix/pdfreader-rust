@@ -80,11 +80,9 @@ fn turned(quarter_turns: u8) -> Changes {
 fn highlighted(areas: &[[f32; 4]]) -> Changes {
     let area = |[x0, y0, x1, y1]: &[f32; 4]| Quad::upright(*x0, *y0, *x1, *y1);
     let mut changes = Changes::none(1);
-    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
-        kind: MarkupKind::Highlight,
-        areas: areas.iter().map(area).collect(),
-        color: YELLOW,
-    })];
+    let areas: Vec<Quad> = areas.iter().map(area).collect();
+    let highlight = Markup::new(MarkupKind::Highlight, areas, YELLOW);
+    changes.pages[0].annotations = vec![Annotation::Markup(highlight)];
     changes
 }
 

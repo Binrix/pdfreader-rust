@@ -19,7 +19,7 @@ Kurzfassung: Ein Druck braucht rund 0,35 bis 0,6 s je Seite bei 600 dpi. Der Spe
 - **Kopien** bietet der Dialog nur an, wenn der Druckertreiber sie meldet. „Microsoft Print to PDF“ meldet keine.
 - **Fortschritt:** „Printing page 12 of 142“ mit Balken. Nach der letzten Seite steht dort „Finishing…“, solange Windows das Dokument abschließt; dann geht Abbrechen nicht mehr.
 - **Währenddessen** lässt sich lesen, suchen, zoomen und eine andere Datei öffnen. Gedruckt wird weiter das Dokument, mit dem es begonnen hat. Ein zweiter Druck geht erst danach, bis dahin kommt ein Hinweis.
-- **Fenster schließen:** Der Druck geht zu Ende, dann beendet sich Blatt von selbst. Das Fenster bleibt so lange offen und sagt es. Wer nicht warten will, bricht den Druck ab.
+- **Fenster schließen:** Der Druck geht zu Ende, dann beendet sich Blatt von selbst. Wer bis dahin noch etwas ändert, wird vorher gefragt. Das Fenster bleibt so lange offen und sagt es. Wer nicht warten will, bricht den Druck ab.
 - **Druckverbot:** Verbietet die PDF das Drucken, öffnet sich kein Dialog, und unten steht „The author of this document does not allow printing“. Das gilt für Strg+P und beide Menüeinträge, aber nicht für den, der die Datei mit dem [Passwort des Eigentümers](passwort.md#benutzer-und-eigentümer) geöffnet hat. Erlaubt sie nur das Drucken in voller Qualität nicht, druckt Blatt wie sonst. Woher Blatt das weiß, steht in [textauswahl.md](textauswahl.md#kopierverbot).
 - **Meldungen:** Am Ende steht unten „Sent 12 pages to …“. Fehler des Druckers und Seiten, die sich nicht zeichnen ließen, kommen als Meldung, die stehen bleibt. Wer einen der Dialoge abbricht, bekommt keine.
 

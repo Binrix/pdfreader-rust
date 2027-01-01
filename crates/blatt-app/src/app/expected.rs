@@ -131,6 +131,30 @@ impl App {
             }
         }
 
+        // The card of a note is somewhere beside it, as wide as this with its shadow, and as high as
+        // the view at most.
+        let wide = 340.0 * f64::from(self.view.scale);
+        if ui.get_shows_card() {
+            let note = ui.get_card_subject();
+            let (left, width) = (f64::from(note.x), f64::from(note.width));
+            let band = Rect::new(
+                clip.x + left - wide,
+                clip.y,
+                width + 2.0 * wide,
+                clip.height,
+            );
+            out.ignore_within(band, clip);
+        }
+        if ui.get_shows_loose_note() {
+            let [x, y, width, height] = {
+                let note = ui.get_loose_note();
+                [note.x, note.y, note.width, note.height].map(f64::from)
+            };
+            let note = Rect::new(x + self.origin.x, y + self.origin.y, width, height);
+            out.ignore_within(in_window(note).inflate(1.0, 1.0), clip);
+        }
+        out.shows_notes = ui.get_shows_card() || ui.get_shows_loose_note();
+
         let list = Rect::new(
             f64::from(ui.get_list_x()).round(),
             f64::from(ui.get_list_y()).round(),

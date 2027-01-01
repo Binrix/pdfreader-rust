@@ -82,12 +82,21 @@ impl Turn {
 
     /// Returns where an area of the opened file is shown.
     pub fn area_shown(self, r: &Rect) -> Rect {
+        self.area(r, Self::shown)
+    }
+
+    /// Returns which area of the opened file is shown there.
+    pub fn area_in_file(self, r: &Rect) -> Rect {
+        self.area(r, Self::in_file)
+    }
+
+    fn area(self, r: &Rect, to: impl Fn(Self, Point) -> Point) -> Rect {
         if self.is_none() {
             return *r;
         }
         let (a, b) = (
-            self.shown(Point { x: r.x0, y: r.y0 }),
-            self.shown(Point { x: r.x1, y: r.y1 }),
+            to(self, Point { x: r.x0, y: r.y0 }),
+            to(self, Point { x: r.x1, y: r.y1 }),
         );
         Rect {
             x0: a.x.min(b.x),
@@ -145,6 +154,7 @@ mod tests {
             let shown = turn.area_shown(&area);
             assert!(shown.x0 < shown.x1 && shown.y0 < shown.y1);
             assert!(shown.contains(turn.shown(p)));
+            assert_eq!(turn.area_in_file(&shown), area);
             let sides = (shown.width(), shown.height());
             let is_on_its_side = rotation.quarters() % 2 == 1;
             assert_eq!(

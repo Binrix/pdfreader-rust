@@ -9,11 +9,14 @@ mod edit;
 #[cfg(feature = "pixel-check")]
 mod expected;
 mod find;
+#[cfg(test)]
+mod headless;
 mod links;
 mod lists;
 mod mark;
 mod matches;
 mod motion;
+mod note;
 mod pages;
 mod password;
 #[cfg(windows)]
@@ -296,8 +299,12 @@ impl App {
                     if let Some(document) = self.document_of(generation) {
                         document.outline = Some(navigation.outline);
                         document.file_labels = navigation.labels;
+                        document.edits.know(navigation.annotations);
                         document.arrange_navigation();
                         self.show_labels();
+                        // What is under the mouse can have something to read.
+                        self.texts_changed();
+                        self.update_hover();
                         self.news = true;
                     }
                 }

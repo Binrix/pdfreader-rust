@@ -2,12 +2,14 @@
 #
 # Blatt encrypts what it writes, and hayro decrypts it. This is the second opinion: the hashes and
 # ciphers are those of .NET and Windows, and the files are read by the few lines below. Everything
-# in a changed file has to be in its original as well, but the highlight. Nothing is installed for
-# it and nothing leaves the computer.
+# in a changed file has to be in its original as well, but the highlight or the note. Nothing is
+# installed for it and nothing leaves the computer.
 #
 # Usage:
 #   cargo run --release -p blatt-pdf --example corpus -- check --out C:\temp\changed corpus
 #   tools\check-encryption-with-dotnet.ps1 -Changed C:\temp\changed [-Corpus corpus]
+#
+# The same with `notes` in place of `check`, which writes files with a note.
 #
 # Files that are not encrypted are left out, and so are those with ciphers of different kinds.
 
@@ -284,8 +286,10 @@ public class Pdf {
 
     static string Describe(byte[] data) {
         string text = Latin.GetString(data);
-        // In the color of the example `corpus`; the originals can have others.
+        // In the colors of the example `corpus`; the originals can have others.
         if (text.StartsWith("/G gs 1 0.902 0.2 rg")) return "the highlight";
+        string[] lines = { "0.302 0.271 0.059 rg", "0.18 0.278 0.165 rg" };
+        if (lines.Any(line => text.StartsWith(line))) return "the note";
         using (var hash = SHA256.Create()) return "stream " + Convert.ToBase64String(hash.ComputeHash(data));
     }
 
@@ -398,9 +402,18 @@ function Read-Texts([string]$path) {
     , $pdf.Decrypt($key, $cipher)
 }
 
+# What the notes of the example say, as strings of a PDF file.
+$letters = 0xFC, 0xDF, 0x6F22, 0x5B57, 0xD83D, 0xDE42 | ForEach-Object { [char]$_ }
+$first   = "$([char]0xFEFF)Secret`rzweite Zeile: Gr$($letters[0])$($letters[1])e, $($letters[2])$($letters[3]) $($letters[4])$($letters[5])"
+$notes   = @{
+    'note-new'    = "string $($latin.GetString([Text.Encoding]::BigEndianUnicode.GetBytes($first)))"
+    'note-edited' = 'string Something else'
+}
+
 $bad = 0
 foreach ($original in Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Object Name) {
-    $versions = @('highlight', 'turn', 'order', 'rewrite', 'rewrite-highlight', 'rewrite-order' |
+    $kinds    = 'highlight', 'turn', 'order', 'rewrite', 'rewrite-highlight', 'rewrite-order', 'note-new', 'note-edited', 'note-deleted'
+    $versions = @($kinds |
         ForEach-Object { Join-Path $Changed "$_-$($original.Name)" } |
         Where-Object { Test-Path -LiteralPath $_ })
     # Quicker than to read them all.
@@ -416,6 +429,10 @@ foreach ($original in Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Ob
             # Blatt writes dates in its own way.
             $new = @($after | Where-Object { -not $known.Contains($_) -and $_ -notlike 'string D:*' })
             $wanted = if ($name -like '*highlight-*') { 'the highlight' } else { '' }
+            foreach ($kind in $notes.Keys) {
+                if ($name -like "$kind-*") { $wanted = "$($notes[$kind]), the note" }
+            }
+            $new = @($new | Sort-Object)
             $streams = @($after | Where-Object { $_ -like 'stream *' }).Count
             $isRight = $streams -and ($new -join ', ') -eq $wanted
             $result = if ($isRight) { 'ok' } else { $bad++; "WRONG: $($new.Count) are not in the original" }

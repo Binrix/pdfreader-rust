@@ -12,6 +12,10 @@
 #   cargo run --release -p blatt-pdf --example corpus -- marks --out C:\temp\marked corpus
 #   tools\check-with-windows.ps1 -Changed C:\temp\marked [-Corpus corpus] -Marks
 #
+# With -Notes, for a note that has been set, edited, moved and deleted:
+#   cargo run --release -p blatt-pdf --example corpus -- notes --out C:\temp\noted corpus
+#   tools\check-with-windows.ps1 -Changed C:\temp\noted [-Corpus corpus] -Notes
+#
 # Files that need a password are opened with one of $Passwords. Windows does not know the latest
 # encryption, revision 6.
 
@@ -23,6 +27,7 @@ param(
     [string[]]$Passwords = @('view', "Schl$([char]0xFC)ssel"),
     [int]$Processes = 8,
     [switch]$Marks,
+    [switch]$Notes,
     # Only for the processes that this script starts itself.
     [int]$Part = -1
 )
@@ -35,13 +40,14 @@ $checks = 'Highlight', 'Turn', 'Order', 'Rewrite', 'RewriteHighlight', 'RewriteO
 $tools  = 'highlight', 'underline', 'strikeout', 'squiggly'
 $steps  = 'new', 'recolored', 'deleted'
 if ($Marks) { $checks = foreach ($tool in $tools) { foreach ($step in $steps) { "$tool-$step" } } }
+if ($Notes) { $checks = 'note-new', 'note-edited', 'note-deleted' }
 
 # Every file is opened seven times, so the work is shared among several processes.
 if ($Part -lt 0) {
     $jobs = 0..($Processes - 1) | ForEach-Object {
-        Start-Job -ArgumentList $PSCommandPath, $Changed, $Corpus, $Passwords, $Processes, $Marks, $_ -ScriptBlock {
+        Start-Job -ArgumentList $PSCommandPath, $Changed, $Corpus, $Passwords, $Processes, $Marks, $Notes, $_ -ScriptBlock {
             & $args[0] -Changed $args[1] -Corpus $args[2] -Passwords $args[3] -Processes $args[4] `
-                -Marks:$args[5] -Part $args[6]
+                -Marks:$args[5] -Notes:$args[6] -Part $args[7]
         }
     }
     $rows = $jobs | Receive-Job -Wait -AutoRemoveJob | Sort-Object File
@@ -171,6 +177,23 @@ public static class Pictures {
         }
         return new[] { outside, inside, visible };
     }
+
+    /// Returns how many pixels outside of an area have changed, and how many inside. The area is given
+    /// as left, top, right and bottom side in pixels.
+    public static int[] Within(byte[] before, byte[] after, int width, int height, double[] area) {
+        const double Edge = 2;
+        int outside = 0, inside = 0;
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int i = (y * width + x) * 4;
+            bool differs = false;
+            for (int c = 0; c < 3; c++) differs |= System.Math.Abs(before[i + c] - after[i + c]) > 5;
+            if (!differs) continue;
+            bool isIn = x + Edge >= area[0] && y + Edge >= area[1]
+                && x + 1 - Edge <= area[2] && y + 1 - Edge <= area[3];
+            if (isIn) inside++; else outside++;
+        }
+        return new[] { outside, inside };
+    }
 }
 '@
 
@@ -213,7 +236,7 @@ function Get-Picture($pdf, [int]$number) {
     $page    = $pdf.GetPage($number)
     $stream  = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
     $options = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-    $options.DestinationWidth = if ($Marks) { 1200 } else { 400 }
+    $options.DestinationWidth = if ($Marks -or $Notes) { 1200 } else { 400 }
     Wait-Task ($waitForEnd.Invoke($null, @($page.RenderToStreamAsync($stream, $options))))
     $bitmap = New-Object Drawing.Bitmap ([IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream))
     $all    = New-Object Drawing.Rectangle 0, 0, $bitmap.Width, $bitmap.Height
@@ -298,12 +321,46 @@ function Test-Marks([string]$name, [string]$path) {
     [pscustomobject]$row
 }
 
+# Checks the files that the example has written with a note for one document. Windows draws a sign of
+# its own for every note, whatever picture that has, so this is about where it is.
+function Test-Notes([string]$name, [string]$path) {
+    $list = Get-Content -LiteralPath (Join-Path $Changed "$name.txt")
+    $page = [int]$list[0]
+    $row = [ordered]@{ File = $name; Pages = '' }
+    try { $old = Open-Pdf $path } catch {
+        foreach ($check in $checks) { $row[$check] = Test-File $check $name 0 {} }
+        return [pscustomobject]$row
+    }
+    $row.Pages = $old.PageCount
+    $before    = Get-Picture $old $page
+    $isStable  = [Pictures]::Same($before.Bytes, (Get-Picture $old $page).Bytes)
+    foreach ($check in $checks) {
+        $step  = $check -replace 'note-'
+        $sides = @("$($list -like "$step *")".Split(' ') | Select-Object -Skip 1 | ForEach-Object {
+            [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+        $row[$check] = Test-File $check $name $old.PageCount {
+            param($pdf)
+            $after = Get-Picture $pdf $page
+            if ($before.Bytes.Length -ne $after.Bytes.Length) { return 'WRONG SIZE' }
+            if ($step -eq 'deleted') { return Compare-Pictures $before $after $isStable }
+            $area = @(0..3 | ForEach-Object { $sides[$_] * ($before.Width, $before.Height)[$_ % 2] })
+            $r    = [Pictures]::Within($before.Bytes, $after.Bytes, $before.Width, $before.Height, [double[]]$area)
+            # The sign of Windows is a circle, which fills three quarters of its area.
+            $size = ($area[2] - $area[0]) * ($area[3] - $area[1])
+            if ($r[0] -gt 0) {
+                if ($isStable) { "DIFFERS ($($r[0]) outside)" } else { "$unstable ($($r[0]) pixels)" }
+            } elseif ($r[1] -lt $size / 2) { "MISSING ($($r[1]) of $([int]$size) pixels)" } else { 'ok' }
+        }
+    }
+    [pscustomobject]$row
+}
+
 $files = @(Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Object Name)
 for ($i = $Part; $i -lt $files.Count; $i += $Processes) {
     $name = $files[$i].Name
-    if ($Marks) {
+    if ($Marks -or $Notes) {
         if (Test-Path -LiteralPath (Join-Path $Changed "$name.txt")) {
-            Test-Marks $name $files[$i].FullName
+            if ($Marks) { Test-Marks $name $files[$i].FullName } else { Test-Notes $name $files[$i].FullName }
         }
         continue
     }

@@ -29,7 +29,7 @@ use crate::existing::{Item, List};
 use crate::pages::{self, Heritage};
 use crate::value::Value;
 use crate::write::Reference;
-use crate::{Changes, Page};
+use crate::{Changes, Page, Revised};
 use dests::Names;
 
 /// How deep trees of all kinds can be nested. Deeper ones are damaged or made to do harm.
@@ -71,8 +71,10 @@ struct Found<'a> {
 struct Search<'a, 'c> {
     pdf: &'a Pdf,
     changes: &'c Changes,
-    /// The new places of annotations that are drawn anew, by page and place in its list.
-    recolored: &'c HashMap<(usize, usize), Reference>,
+    /// The new places of annotations that are edited, by page and place in its list.
+    edited: &'c HashMap<(usize, usize), Reference>,
+    /// Those of them that say something else now.
+    reworded: HashSet<ObjectIdentifier>,
     catalog: Dict<'a>,
     /// The index of each page that is an object of its own.
     page_index: HashMap<ObjectIdentifier, usize>,
@@ -83,20 +85,20 @@ struct Search<'a, 'c> {
 }
 
 impl<'a> Traces<'a> {
-    /// Finds everything that `changes` make wrong or superfluous. The annotations `recolored` are
-    /// drawn anew, and this tells their pages where they are.
+    /// Finds everything that `changes` make wrong or superfluous. The annotations `edited` are
+    /// written anew, and this tells their pages where they are.
     pub fn find(
         pdf: &'a Pdf,
         heritage: &[Heritage<'a>],
         changes: &Changes,
-        recolored: &HashMap<(usize, usize), Reference>,
+        edited: &HashMap<(usize, usize), Reference>,
     ) -> Self {
-        let Some(mut search) = Search::new(pdf, changes, recolored) else {
+        let Some(mut search) = Search::new(pdf, changes, edited) else {
             return Self::default();
         };
         let (is_reordered, has_deleted) = (search.is_reordered(), search.has_deleted());
-        let has_deleted_annotations = changes.has_deleted_annotations();
-        if !is_reordered && !has_deleted_annotations && recolored.is_empty() {
+        let has_lost_words = changes.has_lost_words();
+        if !is_reordered && !has_lost_words && edited.is_empty() {
             return Self::default();
         }
         if is_reordered {
@@ -112,7 +114,7 @@ impl<'a> Traces<'a> {
         if has_deleted {
             search.check_form();
         }
-        if has_deleted || has_deleted_annotations {
+        if has_deleted || has_lost_words {
             search.check_structure();
         }
         if has_deleted {
@@ -125,8 +127,8 @@ impl<'a> Traces<'a> {
     /// Finds what is needed to show the pages in their new order, which has to be quick: only
     /// their labels.
     pub fn find_labels(pdf: &'a Pdf, changes: &Changes) -> Self {
-        let recolored = HashMap::new();
-        let Some(mut search) = Search::new(pdf, changes, &recolored) else {
+        let edited = HashMap::new();
+        let Some(mut search) = Search::new(pdf, changes, &edited) else {
             return Self::default();
         };
         if search.is_reordered() {
@@ -146,7 +148,7 @@ impl<'a, 'c> Search<'a, 'c> {
     fn new(
         pdf: &'a Pdf,
         changes: &'c Changes,
-        recolored: &'c HashMap<(usize, usize), Reference>,
+        edited: &'c HashMap<(usize, usize), Reference>,
     ) -> Option<Self> {
         let pages = pdf.pages();
         let mut is_kept = vec![false; pages.len()];
@@ -158,7 +160,8 @@ impl<'a, 'c> Search<'a, 'c> {
         Some(Self {
             pdf,
             changes,
-            recolored,
+            edited,
+            reworded: HashSet::new(),
             catalog: pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())?,
             page_index: page_index.collect(),
             is_kept,
@@ -222,7 +225,7 @@ impl<'a, 'c> Search<'a, 'c> {
     /// Finds the annotations that go, alone or along with deleted pages, and those that lead to
     /// such a page.
     fn check_annotations(&mut self) {
-        let list = |page: usize| List::of(self.pdf, &self.pdf.pages()[page]).0;
+        let list = |page: usize| List::of(&self.pdf.pages()[page]).0;
         let deleted: HashMap<usize, BTreeSet<usize>> = self
             .changes
             .pages
@@ -230,7 +233,7 @@ impl<'a, 'c> Search<'a, 'c> {
             .filter(|change| !change.revised.is_empty())
             .map(|change| {
                 let page = &self.pdf.pages()[change.source];
-                (change.source, List::of(self.pdf, page).deleted(change))
+                (change.source, List::of(page).deleted(change))
             })
             .collect();
         let is_deleted = |page: usize, index: usize| {
@@ -250,6 +253,17 @@ impl<'a, 'c> Search<'a, 'c> {
             }
             self.traces.gone = gone.difference(&kept).copied().collect();
         }
+        for change in &self.changes.pages {
+            let edited = change.revised.iter();
+            let edited =
+                edited.filter(|(_, r)| matches!(r, Revised::Edited(e) if e.text.is_some()));
+            let mut edited = edited.map(|(index, _)| *index).peekable();
+            if edited.peek().is_some() {
+                let list = list(change.source);
+                let ids = edited.filter_map(|index| list.get(index)?.id);
+                self.reworded.extend(ids);
+            }
+        }
         let is_reordered = self.is_reordered();
         for page in self.kept_pages() {
             let mut has_changed = false;
@@ -259,7 +273,7 @@ impl<'a, 'c> Search<'a, 'c> {
                     has_changed = true;
                     continue;
                 }
-                if let Some(place) = self.recolored.get(&(page, index)) {
+                if let Some(place) = self.edited.get(&(page, index)) {
                     left.push(Value::New(*place));
                     has_changed = true;
                     continue;

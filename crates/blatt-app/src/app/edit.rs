@@ -122,12 +122,15 @@ impl App {
             ui.set_sidebar_tab(SidebarTab::Thumbnails);
         }
         self.view_changed();
+        // What has been read can be something else now, if the file had to be repaired.
+        self.prune_marks();
         self.show_edits();
         self.marks_changed();
     }
 
     /// Hides the tools. What has been changed stays as it is.
     pub(super) fn stop_editing(&mut self) {
+        self.finish_writing();
         self.editing.is_wanted = false;
         if !std::mem::take(&mut self.editing.is_on) {
             return;
@@ -208,6 +211,8 @@ impl App {
     /// Carries out an edit, which returns `false` if it has no effect, and shows what it does.
     /// Returns the pages that it is about.
     pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Edits) -> bool) -> Vec<u32> {
+        // Otherwise, it would be about something that is somewhere else by now.
+        self.finish_writing();
         let Some(document) = &mut self.document else {
             return Vec::new();
         };

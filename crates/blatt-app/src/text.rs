@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
+use blatt_pdf::Existing;
 use blatt_text::{PdfFile, Permissions, SearchQuery, SearchText, TextDocument, TextMatch};
 
 use crate::document::{Message, Outbox};
@@ -26,6 +27,8 @@ use crate::texts::{self, PageTexts};
 pub struct Navigation {
     pub outline: Outline,
     pub labels: Labels,
+    /// The markings and notes of each page.
+    pub annotations: Vec<Vec<Existing>>,
 }
 
 /// The document as all threads see it that read its text.
@@ -103,7 +106,7 @@ impl TextReader {
         }
     }
 
-    /// Asks for outline and page labels; they arrive as [`Message::Navigation`].
+    /// Asks for outline, page labels and annotations; they arrive as [`Message::Navigation`].
     pub fn read_navigation(&self) {
         let _ = self.requests.send(Request::Navigation);
     }
@@ -161,6 +164,9 @@ impl Reader {
                         navigation: Box::new(Navigation {
                             outline: Outline::new(doc.outline(), doc.page_count()),
                             labels: Labels::new(doc.page_labels()),
+                            annotations: (0..doc.page_count())
+                                .map(|page| blatt_pdf::annotations(doc.pdf(), page))
+                                .collect(),
                         }),
                     });
                 }

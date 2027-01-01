@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What markings and notes look like that have no picture of their own.
+blatt-pdf.workspace = true
 blatt-render.workspace = true
 hayro.workspace = true
 vello_cpu.workspace = true

@@ -11,7 +11,7 @@ mod pages;
 mod state;
 
 pub use annotations::{
-    AddAnnotations, AnnotationId, Annotations, DeleteAnnotations, NewAnnotation, RecolorAnnotations,
+    AddAnnotations, AnnotationId, Annotations, DeleteAnnotations, EditAnnotations, NewAnnotation,
 };
 pub use changelog::{ChangeLog, Entry, Recording};
 pub use history::{Change, Command, History, Moment};

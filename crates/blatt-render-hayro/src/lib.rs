@@ -10,6 +10,7 @@
 mod area;
 mod contents;
 mod recordings;
+mod undrawn;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -434,11 +435,7 @@ impl<'a> Painter<'a> {
         area: &Area,
         threads: u16,
     ) -> RenderContext {
-        // Shift the page so the area's top-left corner lands at the origin.
-        let offset = |at: u32| NUDGE - f64::from(at);
-        let transform = Affine::translate((offset(area.x), offset(area.y)))
-            * Affine::scale_non_uniform(grid.scale_x, grid.scale_y)
-            * page.initial_transform(true).to_kurbo();
+        let transform = onto(area, grid) * page.initial_transform(true).to_kurbo();
 
         // Every context starts a thread pool of its own, which takes about 0.5 ms. In
         // return, the number of threads can differ from tile to tile.
@@ -455,6 +452,7 @@ impl<'a> Painter<'a> {
             &mut ctx,
             transform,
         );
+        undrawn::draw(page, grid, area, &mut ctx);
         ctx.flush();
         ctx
     }
@@ -483,6 +481,14 @@ impl<'a> Painter<'a> {
         );
         rgba
     }
+}
+
+/// Returns how the points of a page, from its top-left corner, get onto the picture of `area`.
+fn onto(area: &Area, grid: &TileGrid) -> Affine {
+    // Shift the page so the area's top-left corner lands at the origin.
+    let offset = |at: u32| NUDGE - f64::from(at);
+    Affine::translate((offset(area.x), offset(area.y)))
+        * Affine::scale_non_uniform(grid.scale_x, grid.scale_y)
 }
 
 fn size(page: &Page<'_>) -> Size {

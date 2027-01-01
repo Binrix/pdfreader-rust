@@ -1,15 +1,17 @@
-//! Paints changed markings onto the pictures that the window already has.
+//! Paints changed markings and notes onto the pictures that the window already has.
 //!
 //! Until the changed file has been worked out and drawn, the old picture of a page stays. The
 //! user would wait for a marking on a large scan for a tenth of a second and more. So it is
 //! painted onto that picture, the same way as the renderer does it: the pictures that come later
 //! look the same, and nobody sees the change.
 //!
-//! What cannot be painted stays as it was until then. A line cannot be taken away again, because
-//! nobody knows what is below it, and neither can markings that another program has drawn.
+//! What cannot be painted stays as it was until then. Lines and notes cannot be taken away again,
+//! because nobody knows what is below them, and neither can what another program has drawn.
+
+use std::collections::BTreeMap;
 
 use blatt_doc::{AnnotationId, Annotations};
-use blatt_pdf::{Annotation, Markup, MarkupKind, Quad, Revised};
+use blatt_pdf::{Annotation, Existing, Layer, Quad, Revised};
 use blatt_render::Size;
 
 use crate::turns::Turn;
@@ -30,75 +32,114 @@ enum Paint {
     Cover([u8; 3]),
 }
 
-impl Stroke {
-    /// Returns what turns the one into the other, or `None` if that cannot be painted.
-    fn between(before: Option<&Markup>, after: Option<&Markup>) -> Option<Self> {
-        let markup = after.or(before)?;
-        let paint = match markup.kind {
-            MarkupKind::Highlight => {
-                let shares = |markup: Option<&Markup>| {
-                    let color = markup.map_or([255; 3], |markup| markup.color);
-                    color.map(|share| f32::from(share) / 255.0)
-                };
-                let (old, new) = (shares(before), shares(after));
-                // Nothing leads back from black.
-                if old.iter().any(|share| *share < 0.1) {
-                    return None;
+/// What an annotation looks like in the picture of its page.
+enum Look {
+    /// It is not there.
+    Gone,
+    /// Another program has drawn it, so nobody knows.
+    Foreign,
+    /// Blatt has drawn it, or it is about to.
+    Ours(Annotation),
+}
+
+impl Look {
+    /// Returns the looks of an annotation that the opened file has on this `page`.
+    fn of(page: u32, existing: &Existing, annotations: &Annotations) -> Self {
+        let old = &existing.annotation;
+        match annotations.revision(page, existing.index as u32) {
+            Some(Revised::Deleted) => Self::Gone,
+            Some(Revised::Edited(edit)) => {
+                // The same rule by which the file gets another picture of it. Where a note has gone,
+                // Blatt's sign stands in for that of another program until the new file is there.
+                let is_redrawn = edit.color.is_some()
+                    || edit.text.is_some() && !old.text().is_empty()
+                    || edit.place.is_some()
+                    || !existing.is_drawn;
+                match is_redrawn {
+                    true => Self::Ours(old.edited(edit)),
+                    false => Self::Foreign,
                 }
-                Paint::Tint(std::array::from_fn(|c| new[c] / old[c]))
             }
-            _ => Paint::Cover(after?.color),
-        };
-        Some(Self {
-            shapes: markup.shapes(),
-            paint,
-        })
+            _ if existing.is_drawn => Self::Foreign,
+            _ => Self::Ours(old.clone()),
+        }
     }
 }
 
+/// Returns what turns the one into the other on a page that the user has turned by so many
+/// `quarter_turns`, or nothing if that cannot be painted.
+fn between(before: &Look, after: &Look, quarter_turns: u8) -> Vec<Stroke> {
+    let layers = |look: &Look| match look {
+        Look::Ours(annotation) => annotation.layers(quarter_turns),
+        Look::Gone | Look::Foreign => Vec::new(),
+    };
+    let (old, new) = (layers(before), layers(after));
+    if old == new {
+        return Vec::new();
+    }
+    // Something opaque can be painted over anything, and a new marking goes where nothing is.
+    let is_note = matches!(after, Look::Ours(Annotation::Note(_)));
+    if matches!(before, Look::Foreign) && !is_note || matches!(after, Look::Foreign) {
+        return Vec::new();
+    }
+    let tint = |layers: &[Layer]| {
+        let tint = layers.iter().find(|layer| layer.is_tint);
+        tint.map_or([1.0; 3], |layer| {
+            layer.color.map(|share| f32::from(share) / 255.0)
+        })
+    };
+    let mut strokes = Vec::new();
+    if old.iter().chain(&new).any(|layer| layer.is_tint) {
+        let (from, to) = (tint(&old), tint(&new));
+        // Nothing leads back from black.
+        if from.iter().all(|share| *share >= 0.1) {
+            let layers = if new.is_empty() { old } else { new };
+            strokes.extend(layers.into_iter().map(|layer| Stroke {
+                shapes: layer.shapes,
+                paint: Paint::Tint(std::array::from_fn(|c| to[c] / from[c])),
+            }));
+        }
+        return strokes;
+    }
+    strokes.extend(new.into_iter().map(|layer| Stroke {
+        shapes: layer.shapes,
+        paint: Paint::Cover(layer.color),
+    }));
+    strokes
+}
+
 /// Returns what to paint onto a page of the opened file to get from the annotations `before` to
-/// those `after`.
-pub fn strokes(page: u32, before: &Annotations, after: &Annotations) -> Vec<Stroke> {
-    let new_on = |annotations: &Annotations| -> Vec<(AnnotationId, Annotation)> {
+/// those `after`. `in_file` are those that the page has in the file, and the user has turned it by
+/// so many `quarter_turns`.
+pub fn strokes(
+    page: u32,
+    quarter_turns: u8,
+    in_file: &[Existing],
+    before: &Annotations,
+    after: &Annotations,
+) -> Vec<Stroke> {
+    let revised = in_file.iter().filter(|existing| {
+        let index = existing.index as u32;
+        // Those that are half opaque are left to the renderer.
+        existing.opacity == 1.0 && before.revision(page, index) != after.revision(page, index)
+    });
+    let revised = revised.flat_map(|existing| {
+        let look = |annotations| Look::of(page, existing, annotations);
+        between(&look(before), &look(after), quarter_turns)
+    });
+    let new_on = |annotations: &Annotations| -> BTreeMap<AnnotationId, Annotation> {
         let new = annotations.added().filter(|(_, new)| new.page == page);
         new.map(|(id, new)| (id, new.annotation.clone())).collect()
     };
     let (old, new) = (new_on(before), new_on(after));
-    let find = |all: &[(AnnotationId, Annotation)], id| {
-        let found = all.iter().find(|(other, _)| *other == id);
-        found.and_then(|(_, annotation)| match annotation {
-            Annotation::Markup(markup) => Some(markup.clone()),
-            _ => None,
-        })
-    };
-    let gone = old.iter().filter(|(id, _)| find(&new, *id).is_none());
-    let ids = gone.chain(&new).map(|(id, _)| *id);
-    let changed = ids.filter_map(|id| {
-        let (before, after) = (find(&old, id), find(&new, id));
-        let has_changed = before != after;
-        has_changed.then(|| Stroke::between(before.as_ref(), after.as_ref()))?
+    let gone = old.keys().filter(|id| !new.contains_key(id));
+    let changed = gone.chain(new.keys()).flat_map(|id| {
+        let look = |all: &BTreeMap<AnnotationId, Annotation>| {
+            all.get(id).cloned().map_or(Look::Gone, Look::Ours)
+        };
+        between(&look(&old), &look(&new), quarter_turns)
     });
-    changed.collect()
-}
-
-/// Returns what to paint for a marking of the opened file that was drawn by Blatt already, because
-/// it has had another color before.
-pub fn recolored(
-    page: u32,
-    markup: &Markup,
-    index: u32,
-    before: &Annotations,
-    after: &Annotations,
-) -> Option<Stroke> {
-    let look = |annotations: &Annotations| match annotations.revision(page, index)? {
-        Revised::Recolored(color) => Some(Markup {
-            color,
-            ..markup.clone()
-        }),
-        _ => None,
-    };
-    let (before, after) = (look(before)?, look(after)?);
-    (before != after).then(|| Stroke::between(Some(&before), Some(&after)))?
+    revised.chain(changed).collect()
 }
 
 /// Where the points of the opened file are in the picture of a page.
@@ -130,18 +171,24 @@ impl Projection {
     }
 }
 
-/// A shape in pixels of a page: a corner, and the unit vectors along two sides with their lengths.
+/// A shape in pixels of a page.
 struct Shape {
-    corner: [f64; 2],
-    sides: [([f64; 2], f64); 2],
+    form: Form,
     /// Left, top, right and bottom side of what it covers.
     bounds: [f64; 4],
+}
+
+enum Form {
+    /// A corner, and the unit vectors along two sides with their lengths.
+    Parallelogram([f64; 2], [([f64; 2], f64); 2]),
+    /// The corners, one after the other on the way around.
+    Any([[f64; 2]; 4]),
 }
 
 impl Shape {
     fn new(quad: &Quad, projection: &Projection) -> Self {
         let corners = quad.0.map(|corner| projection.on_picture(corner));
-        let [corner, right, below, _] = corners;
+        let [corner, right, below, last] = corners;
         let side = |to: [f64; 2]| {
             let along = [to[0] - corner[0], to[1] - corner[1]];
             let length = along[0].hypot(along[1]).max(f64::MIN_POSITIVE);
@@ -151,23 +198,75 @@ impl Shape {
         let bounds = corners.iter().fold(start, |[x0, y0, x1, y1], &[x, y]| {
             [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]
         });
-        Self {
-            corner,
-            sides: [side(right), side(below)],
-            bounds,
-        }
+        let is_parallel = (0..2).all(|i| {
+            let expected = right[i] + below[i] - corner[i];
+            (last[i] - expected).abs() < 0.01
+        });
+        let form = match is_parallel {
+            true => Form::Parallelogram(corner, [side(right), side(below)]),
+            false => Form::Any([corner, right, last, below]),
+        };
+        Self { form, bounds }
     }
 
-    /// Returns how much of the pixel with its center at this point the shape covers. That is exact
-    /// for upright ones, and close to it for all others.
-    fn coverage(&self, x: f64, y: f64) -> f32 {
-        let from = [x - self.corner[0], y - self.corner[1]];
-        let share = self.sides.iter().map(|(along, length)| {
-            let at = from[0] * along[0] + from[1] * along[1];
-            ((at + 0.5).min(*length) - (at - 0.5).max(0.0)).clamp(0.0, 1.0)
-        });
-        share.product::<f64>() as f32
+    /// Adds how much the shape covers of each pixel in a part of a row, of which the first has its
+    /// center at this point. That is exact for upright ones, and close to it for lines of text that
+    /// are tilted.
+    fn cover(&self, [x, y]: [f64; 2], covered: &mut [f32]) {
+        // Each form has a loop of its own. To tell them apart at every pixel takes longer.
+        match &self.form {
+            Form::Parallelogram(corner, sides) => add(covered, x, |x| {
+                let from = [x - corner[0], y - corner[1]];
+                let share = sides.iter().map(|(along, length)| {
+                    let at = from[0] * along[0] + from[1] * along[1];
+                    ((at + 0.5).min(*length) - (at - 0.5).max(0.0)).clamp(0.0, 1.0)
+                });
+                share.product()
+            }),
+            Form::Any(corners) => add(covered, x, |x| area_within(corners, x, y)),
+        }
     }
+}
+
+/// Adds the share of each pixel in a part of a row, of which the first has its center at this `x`.
+fn add(covered: &mut [f32], x: f64, share: impl Fn(f64) -> f64) {
+    for (i, covered) in (0..).zip(covered) {
+        // Where two lines of text touch, each covers a part of the pixel.
+        *covered = (*covered + share(x + f64::from(i)) as f32).min(1.0);
+    }
+}
+
+/// Returns the size of the part of a shape that is in the pixel with its center at this point.
+fn area_within(corners: &[[f64; 2]; 4], x: f64, y: f64) -> f64 {
+    let mut left = corners.to_vec();
+    // Cuts away what is beyond each of the four sides.
+    for (axis, side, sign) in [
+        (0, x - 0.5, 1.0),
+        (0, x + 0.5, -1.0),
+        (1, y - 0.5, 1.0),
+        (1, y + 0.5, -1.0),
+    ] {
+        let inside = |p: &[f64; 2]| (p[axis] - side) * sign;
+        let mut cut = Vec::with_capacity(left.len() + 1);
+        for (i, to) in left.iter().enumerate() {
+            let from = left[(i + left.len() - 1) % left.len()];
+            let (a, b) = (inside(&from), inside(to));
+            if (a < 0.0) != (b < 0.0) {
+                let share = a / (a - b);
+                cut.push([0, 1].map(|i| from[i] + (to[i] - from[i]) * share));
+            }
+            if b >= 0.0 {
+                cut.push(*to);
+            }
+        }
+        left = cut;
+    }
+    let next = left.iter().cycle().skip(1);
+    let doubled = left
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0]);
+    (doubled.sum::<f64>() / 2.0).abs()
 }
 
 /// Strokes on a part of the picture of a page.
@@ -221,11 +320,8 @@ impl Touch {
                     let [x0, _, x1, _] = shape.bounds;
                     let first = ((x0 - left).floor().max(0.0) as usize).min(width);
                     let last = ((x1 - left).ceil().max(0.0) as usize).min(width);
-                    for (x, covered) in (first..).zip(&mut covered[first..last.max(first)]) {
-                        let x = left + x as f64 + 0.5;
-                        // Where two lines of text touch, each covers a part of the pixel.
-                        *covered = (*covered + shape.coverage(x, y)).min(1.0);
-                    }
+                    let x = left + first as f64 + 0.5;
+                    shape.cover([x, y], &mut covered[first..last.max(first)]);
                 }
                 if is_touched {
                     let pixels = pixels.iter_mut().zip(&covered);
@@ -257,10 +353,10 @@ mod tests {
     use std::sync::Arc;
 
     use blatt_doc::{
-        AddAnnotations, DeleteAnnotations, History, NewAnnotation, Pages, RecolorAnnotations,
+        AddAnnotations, DeleteAnnotations, EditAnnotations, History, NewAnnotation, Pages,
         Rotation, State,
     };
-    use blatt_pdf::{Changes, Original, PdfFile};
+    use blatt_pdf::{Changes, Edit, Markup, MarkupKind, Note, Original, PdfFile};
     use blatt_render::{CancelToken, Priority, Renderer, TileGrid, TileRequest};
     use blatt_render_hayro::HayroRenderer;
     use blatt_testkit::pdf;
@@ -319,19 +415,16 @@ mod tests {
             MarkupKind::Underline,
             MarkupKind::StrikeOut,
         ] {
-            let markups = [lines.clone(), [tilted()].into()].map(|areas| Markup {
-                kind,
-                areas,
-                color: YELLOW,
-            });
-            for (markup, limit) in markups.into_iter().zip([2, 40]) {
+            let areas = [lines.clone(), [tilted()].into()];
+            let markups = areas.map(|areas| Markup::new(kind, areas, YELLOW));
+            let markups = markups.map(Annotation::Markup);
+            for (annotation, limit) in markups.into_iter().zip([2, 40]) {
                 for quarters in 0..4 {
                     let scale = 1.7;
                     let mut changes = Changes::none(1);
                     changes.pages[0].quarter_turns = quarters;
                     let mut picture = drawn(&file, &changes, scale);
-                    let annotation = Annotation::Markup(markup.clone());
-                    changes.pages[0].annotations = vec![annotation];
+                    changes.pages[0].annotations = vec![annotation.clone()];
                     let expected = drawn(&file, &changes, scale);
 
                     let rotation = Rotation::from_quarters(quarters);
@@ -344,10 +437,10 @@ mod tests {
                     );
                     let pixels = (picture.width, picture.height);
                     let projection = Projection::new(Turn::new(rotation, size), size, pixels);
-                    let stroke = Stroke::between(None, Some(&markup)).unwrap();
+                    let strokes = between(&Look::Gone, &Look::Ours(annotation.clone()), quarters);
                     let area = [0, 0, pixels.0, pixels.1];
                     let before = picture.rgba.clone();
-                    let touch = Touch::on(&[stroke], &projection, area).unwrap();
+                    let touch = Touch::on(&strokes, &projection, area).unwrap();
                     touch.paint(&mut picture.rgba);
                     assert_ne!(picture.rgba, before);
                     let (most, average) = difference(&picture.rgba, &expected.rgba);
@@ -360,19 +453,17 @@ mod tests {
 
     #[test]
     fn a_highlight_can_be_recolored_and_taken_back() {
-        let markup = |color| Markup {
-            kind: MarkupKind::Highlight,
-            areas: [Quad::upright(2.0, 1.0, 6.0, 3.0)].into(),
-            color,
+        let highlight = |color| {
+            let area = Quad::upright(2.0, 1.0, 6.0, 3.0);
+            Look::Ours(marking(MarkupKind::Highlight, area, color))
         };
         let size = Size {
             width: 8.0,
             height: 4.0,
         };
         let projection = Projection::new(Turn::new(Rotation::R0, size), size, (8, 4));
-        let go = |rgba: &mut Vec<u8>, before: Option<&Markup>, after: Option<&Markup>| {
-            let stroke = Stroke::between(before, after).unwrap();
-            let touch = Touch::on(&[stroke], &projection, [0, 0, 8, 4]);
+        let go = |rgba: &mut Vec<u8>, before: &Look, after: &Look| {
+            let touch = Touch::on(&between(before, after, 0), &projection, [0, 0, 8, 4]);
             touch.unwrap().paint(rgba);
         };
         let gray = |i: usize| (i * 7 % 256) as u8;
@@ -380,14 +471,14 @@ mod tests {
             .flat_map(|i| [gray(i), gray(3 * i), gray(i), 255])
             .collect();
         let mut picture = paper.clone();
-        let (yellow, green) = (markup(YELLOW), markup(GREEN));
-        go(&mut picture, None, Some(&yellow));
+        let (none, yellow, green) = (Look::Gone, highlight(YELLOW), highlight(GREEN));
+        go(&mut picture, &none, &yellow);
         assert_ne!(picture, paper);
-        go(&mut picture, Some(&yellow), Some(&green));
+        go(&mut picture, &yellow, &green);
         let mut expected = paper.clone();
-        go(&mut expected, None, Some(&green));
+        go(&mut expected, &none, &green);
         assert!(difference(&picture, &expected).0 <= 2);
-        go(&mut picture, Some(&green), None);
+        go(&mut picture, &green, &none);
         assert!(difference(&picture, &paper).0 <= 3);
     }
 
@@ -402,7 +493,7 @@ mod tests {
         let mut step = |command| {
             let before = history.state().annotations.clone();
             assert!(history.execute(command));
-            [0, 1].map(|page| strokes(page, &before, &history.state().annotations))
+            [0, 1].map(|page| strokes(page, 0, &[], &before, &history.state().annotations))
         };
         let [first, second] = step(Box::new(AddAnnotations::new([
             add(0, MarkupKind::Highlight),
@@ -411,7 +502,7 @@ mod tests {
         ])));
         assert_eq!((first.len(), second.len()), (1, 2));
         let new = AnnotationId::New;
-        let [first, second] = step(Box::new(RecolorAnnotations::new([
+        let [first, second] = step(Box::new(EditAnnotations::recolor([
             (new(0), GREEN),
             (new(1), GREEN),
         ])));
@@ -430,39 +521,109 @@ mod tests {
         assert!(matches!(second[0].paint, Paint::Tint(_)));
     }
 
-    #[test]
-    fn another_color_is_painted_over_one_by_blatt_but_not_over_a_foreign_one() {
-        let markup = Markup {
-            kind: MarkupKind::Highlight,
-            areas: [Quad::upright(0.0, 0.0, 10.0, 10.0)].into(),
-            color: [1, 2, 3],
-        };
+    /// An annotation of the opened file at place 7 of its page.
+    fn existing(annotation: Annotation, is_drawn: bool) -> Existing {
+        Existing {
+            index: 7,
+            annotation,
+            opacity: 1.0,
+            is_drawn,
+            is_locked: false,
+            is_text_locked: false,
+            author: "".into(),
+            answers: Vec::new(),
+            group: [7].into(),
+        }
+    }
+
+    /// Returns the states that lead from one of these edits to the next, and at last away with it.
+    fn states(edits: &[Edit]) -> Vec<Annotations> {
         let id = AnnotationId::InFile { page: 0, index: 7 };
         let mut history = History::new(State::new(Pages::from_count(1)));
         let mut states = vec![history.state().annotations.clone()];
-        for color in [YELLOW, GREEN] {
-            history.execute(Box::new(RecolorAnnotations::new([(id, color)])));
+        for edit in edits {
+            history.execute(Box::new(EditAnnotations::new([(id, edit.clone())])));
             states.push(history.state().annotations.clone());
         }
-        let between = |a: usize, b: usize| recolored(0, &markup, 7, &states[a], &states[b]);
-        assert!(between(0, 1).is_none() && between(1, 0).is_none());
-        assert!(between(1, 2).is_some() && between(2, 1).is_some());
-        assert!(between(1, 1).is_none());
+        history.execute(Box::new(DeleteAnnotations::new([id])));
+        states.push(history.state().annotations.clone());
+        states
+    }
+
+    #[test]
+    fn another_color_is_painted_over_one_by_blatt_but_not_over_a_foreign_one() {
+        let area = Quad::upright(0.0, 0.0, 10.0, 10.0);
+        let highlight = marking(MarkupKind::Highlight, area, [51, 102, 153]);
+        let states = states(&[YELLOW, GREEN].map(Edit::recolored));
+        for is_drawn in [true, false] {
+            let in_file = [existing(highlight.clone(), is_drawn)];
+            let is_painted = |from: usize, to: usize| {
+                !strokes(0, 0, &in_file, &states[from], &states[to]).is_empty()
+            };
+            // That without a picture of its own has been drawn by Blatt from the beginning.
+            for (from, to) in [(0, 1), (1, 0), (0, 3), (3, 0)] {
+                assert_eq!(is_painted(from, to), !is_drawn, "{from} {to}");
+            }
+            assert!(is_painted(1, 2) && is_painted(2, 1) && is_painted(2, 3));
+            assert!(!is_painted(1, 1));
+        }
+    }
+
+    #[test]
+    fn notes_cover_whatever_is_below_them() {
+        let note = Annotation::Note(Note::new([0.0, 0.0], YELLOW, "Old"));
+        let states = states(&[
+            Edit::moved([30.0, 0.0]),
+            Edit::rewritten("New"),
+            Edit::rewritten("Newer"),
+        ]);
+        let counts = |is_drawn: bool| -> Vec<usize> {
+            let in_file = [existing(note.clone(), is_drawn)];
+            let pairs = states.windows(2);
+            let strokes = pairs.map(|pair| strokes(0, 0, &in_file, &pair[0], &pair[1]).len());
+            strokes.collect()
+        };
+        // What a note says cannot be seen, and nobody knows what has been below it.
+        assert_eq!(counts(true), [3, 0, 0, 0]);
+        assert_eq!(counts(false), [3, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_painted_note_looks_like_a_drawn_one() {
+        let file = PdfFile::new(pdf::one_page("/MediaBox [0 0 200 200]", CONTENT));
+        let note = Annotation::Note(Note::new([61.3, 72.8], GREEN, ""));
+        for quarters in 0..4 {
+            let mut changes = Changes::none(1);
+            changes.pages[0].quarter_turns = quarters;
+            let mut picture = drawn(&file, &changes, 1.7);
+            changes.pages[0].annotations = vec![note.clone()];
+            let expected = drawn(&file, &changes, 1.7);
+            let size = Size {
+                width: 200.0,
+                height: 200.0,
+            };
+            let turn = Turn::new(Rotation::from_quarters(quarters), size);
+            let projection = Projection::new(turn, size, (picture.width, picture.height));
+            let strokes = between(&Look::Gone, &Look::Ours(note.clone()), quarters);
+            let area = [0, 0, picture.width, picture.height];
+            let touch = Touch::on(&strokes, &projection, area).unwrap();
+            touch.paint(&mut picture.rgba);
+            let (most, average) = difference(&picture.rgba, &expected.rgba);
+            assert!(most <= 6, "{quarters}: {most}");
+            assert!(average < 0.01, "{quarters}: {average}");
+        }
     }
 
     #[test]
     fn pictures_beside_a_stroke_are_left_alone() {
-        let markup = Markup {
-            kind: MarkupKind::Highlight,
-            areas: [Quad::upright(10.0, 10.0, 20.0, 20.0)].into(),
-            color: YELLOW,
-        };
+        let area = Quad::upright(10.0, 10.0, 20.0, 20.0);
+        let highlight = marking(MarkupKind::Highlight, area, YELLOW);
         let size = Size {
             width: 100.0,
             height: 100.0,
         };
         let projection = Projection::new(Turn::new(Rotation::R0, size), size, (100, 100));
-        let strokes = [Stroke::between(None, Some(&markup)).unwrap()];
+        let strokes = between(&Look::Gone, &Look::Ours(highlight), 0);
         assert!(Touch::on(&strokes, &projection, [15, 15, 1, 1]).is_some());
         for area in [[30, 0, 20, 50], [0, 20, 50, 20], [0, 0, 10, 10]] {
             assert!(Touch::on(&strokes, &projection, area).is_none(), "{area:?}");

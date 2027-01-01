@@ -51,8 +51,8 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     numbers
         .places
         .extend(ids.iter().flatten().map(|id| (*id, None)));
-    let recolored = numbers.recolored(pdf, changes)?;
-    let mut traces = Traces::find(pdf, &heritage, changes, &recolored);
+    let edited = numbers.edited(pdf, changes)?;
+    let mut traces = Traces::find(pdf, &heritage, changes, &edited);
     numbers
         .places
         .extend(traces.gone.iter().map(|id| (*id, None)));
@@ -89,15 +89,17 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
         let source = change.source;
         let page = &pdf.pages()[source];
         let mut entries = traces.pages.remove(&source).unwrap_or_default();
-        let old = List::of(pdf, page);
-        for (index, drawing) in old.recolored(change, page)? {
-            let place = recolored.get(&(source, index));
-            if let (Some(place), Some(dict)) = (place, &old.0[index].dict) {
-                let appearance = numbers.next();
-                let mut body = Vec::new();
-                let redrawn = drawing.redrawn(dict, appearance);
-                redrawn.write(&mut body, &mut numbers);
-                file.add(*place, &body, &mut numbers);
+        let old = List::of(page);
+        for (index, successor) in old.edited(change, page)? {
+            let Some(place) = edited.get(&(source, index)) else {
+                continue;
+            };
+            let appearance = successor.drawing.is_some().then(|| numbers.next());
+            let (value, drawing) = successor.into_value(appearance);
+            let mut body = Vec::new();
+            value.write(&mut body, &mut numbers);
+            file.add(*place, &body, &mut numbers);
+            if let Some((drawing, appearance)) = drawing.zip(appearance) {
                 file.add_stream(appearance, &drawing.appearance, &drawing.content);
             }
         }
@@ -112,7 +114,7 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
                     .collect(),
             };
             for annotation in &change.annotations {
-                let drawing = Drawing::new(annotation, 1.0, page)?;
+                let drawing = Drawing::new(annotation, 1.0, page, change.quarter_turns)?;
                 let [new, appearance] = [numbers.next(), numbers.next()];
                 let mut body = Vec::new();
                 let value = drawing.annotation(annotation, page, kid, appearance);
@@ -238,26 +240,26 @@ impl Numbers {
         Reference::first(self.count)
     }
 
-    /// Gives new numbers to the annotations that get another color, by page and place in its
-    /// list. Whatever refers to them finds them there.
-    fn recolored(
+    /// Gives new numbers to the annotations that are edited, by page and place in its list.
+    /// Whatever refers to them finds them there.
+    fn edited(
         &mut self,
         pdf: &Pdf,
         changes: &Changes,
     ) -> Result<HashMap<(usize, usize), Reference>, EditError> {
-        let mut recolored = HashMap::new();
+        let mut edited = HashMap::new();
         for change in changes.pages.iter().filter(|page| !page.revised.is_empty()) {
             let page = &pdf.pages()[change.source];
-            let list = List::of(pdf, page);
-            for (index, _) in list.recolored(change, page)? {
+            let list = List::of(page);
+            for (index, _) in list.edited(change, page)? {
                 let place = self.next();
                 if let Some(id) = list.0[index].id {
                     self.places.insert(id, Some(place));
                 }
-                recolored.insert((change.source, index), place);
+                edited.insert((change.source, index), place);
             }
         }
-        Ok(recolored)
+        Ok(edited)
     }
 }
 

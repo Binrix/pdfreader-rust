@@ -7,6 +7,7 @@ use blatt_render::CancelToken;
 use slint::ComponentHandle;
 
 use super::App;
+use super::save::Next;
 use crate::document;
 use crate::printing::{self, News, PrintError, Sent};
 
@@ -163,8 +164,10 @@ impl App {
                 self.notify(&format!("Sent {sides} {pages} to “{printer}”"));
             }
         }
-        // Unless there is an error to read.
-        if printing.quits {
+        // Unless there is an error to read. The user can have changed something meanwhile.
+        if printing.quits
+            && (self.is_given_up(self.openings.latest()) || self.may_leave(Next::Quit))
+        {
             let _ = slint::quit_event_loop();
         }
     }
@@ -203,7 +206,59 @@ fn gaps(pages: &[u32]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use blatt_testkit::pdf;
+
     use super::*;
+    use crate::app::headless;
+    use crate::document::tests::TempFile;
+    use crate::keys::Command;
+    use crate::ui::Answer;
+
+    #[test]
+    fn the_program_does_not_end_with_the_job_if_something_would_be_lost() {
+        let data = pdf::document([("/MediaBox [0 0 200 300]", "")]);
+        let file = TempFile::new("leave-printed.pdf", &data);
+        let (mut app, ui) = headless::start();
+        app.edit_file(&file.0);
+        let finish = |app: &mut App| {
+            app.printed(Ok(Sent {
+                printer: "Printer".into(),
+                sides: 1,
+                failed: Vec::new(),
+            }));
+        };
+        let write = |app: &mut App, text: &str| {
+            app.run(Command::TakeNote);
+            app.run(Command::Write);
+            app.typed(text);
+        };
+        let begin = |app: &mut App| {
+            app.printing = Some(Printing {
+                name: "printed.pdf".into(),
+                cancel: CancelToken::new(),
+                status: Some(Status::Starting),
+                quits: false,
+            });
+        };
+        begin(&mut app);
+        assert!(app.may_leave(Next::Quit) && !app.may_quit());
+        write(&mut app, "draft");
+        finish(&mut app);
+        assert!(ui.get_asks_question());
+
+        // Without saving, it ends with the next job, but not with more changes than these.
+        begin(&mut app);
+        app.answer(Answer::Second);
+        assert!(app.printing.as_ref().is_some_and(|printing| printing.quits));
+        finish(&mut app);
+        assert!(!ui.get_asks_question());
+        begin(&mut app);
+        assert!(!app.may_leave(Next::Quit));
+        app.answer(Answer::Second);
+        write(&mut app, "more");
+        finish(&mut app);
+        assert!(ui.get_asks_question());
+    }
 
     #[test]
     fn the_page_that_is_being_printed_is_named() {
