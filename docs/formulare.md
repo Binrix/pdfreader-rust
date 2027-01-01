@@ -38,7 +38,10 @@ Blatt sagt sie dann, wenn sie jemanden betreffen, und nicht bei jedem Öffnen.
 | Skripte, etwa für Summen | führt sie nicht aus. Beim ersten ausgefüllten Feld: „Blatt does not run the scripts of this form, so check its sums yourself“ |
 | reine XFA-Formulare | „This form only works in programs of Adobe, and cannot be filled in here“, beim ersten Klick oder Tab |
 | Formulare mit beidem | füllt den normalen Teil aus und entfernt den XFA-Teil, sonst zeigte er in Acrobat die alten Werte |
-| Zeichen, die die Schrift nicht hat | „The font of this form cannot show “ж”“. Was geht, bleibt stehen |
+| getippte Zeichen, die keine Schrift des Feldes hat | nimmt es nicht an: „The font of this form cannot show “ж”“. Der übrige Text bleibt stehen |
+| solche Zeichen, die schon in der Datei stehen | behält es im Wert und zeigt an ihrer Stelle ein leeres Kästchen: „The font of this form cannot show “Ł”, “ź”, so boxes take their place“ |
+| Text, der schon in der Datei zu lang für sein Feld ist | lässt sich kürzen, auch Zeichen für Zeichen. Neues kommt erst hinein, wenn Platz ist |
+| Texte über 20.000 Zeichen | lassen sich nicht ändern, sonst ginge der Rest verloren: „This field is locked and cannot be changed“ |
 | Passwörter | sind als Sternchen zu sehen und kommen nie in die Datei: „Passwords are not saved with the document“ |
 | Unterschriftsfelder | „Blatt cannot sign documents“ |
 | Knöpfe | tun nichts: „The buttons of this form do nothing in Blatt“ |
@@ -63,7 +66,9 @@ Vor dem ersten Speichern schlägt Blatt wie bisher eine Kopie vor, weil die Unte
 
 - **Rahmen, Hintergrund und Farben** kommen aus der Datei (`/MK`, `/BS`, `/DA`), mit allen fünf Arten von Rahmen. Auch gedrehte Felder, gedrehte Seiten und verschobene Ränder stimmen.
 - **Die Schrift** ist die des Formulars, wenn sie das Zeichen hat. Fehlt es, nimmt Blatt für dieses eine Zeichen die passende Standardschrift (Helvetica, Times oder Courier). Beides geht im selben Wort.
+- **Namen wie „Łódź“** schreibt Acrobat mit einer eigenen Schrift, die nur im Bild des Feldes steht. Blatt benutzt sie weiter, wenn der Text solche Zeichen enthält. Erst wenn auch sie ein Zeichen nicht hat oder nicht sagt, wofür ihre Zeichen stehen, kommt ein Kästchen. Der Wert in der Datei ist in jedem Fall vollständig.
 - **Ohne feste Schriftgröße** rechnet Blatt sie aus: Eine Zeile füllt die Höhe des Feldes, mehrzeiliger Text ist höchstens 12 Punkt groß. Ist der Text zu lang, schrumpft er, bis 4 Punkt.
+- **Ein Kasten je Zeichen:** Stehen in der Datei mehr Zeichen als Kästen, rücken sie zusammen, damit keines fehlt.
 - **Kästchen und Optionsfelder** behalten das Bild aus der Datei. Fehlt es, zeichnet Blatt das Zeichen, das die Datei nennt: Häkchen, Kreuz, Punkt, Raute, Stern oder Quadrat.
 
 ### Felder ohne Bild
@@ -72,6 +77,7 @@ Manche Programme schreiben nur den Wert in die Datei und verlassen sich darauf, 
 
 - **Das ist keine Änderung.** Kein Punkt vor dem Namen, keine Frage beim Schließen, und eine Kopie ohne weitere Änderung bleibt Byte für Byte die alte.
 - **Sobald jemand etwas ausfüllt,** schreibt Blatt alle fehlenden Bilder mit und nimmt das Kennzeichen heraus. Dann zeigt die Felder auch ein Programm, das selbst keine zeichnet.
+- **Kann Blatt ein Zeichen nicht zeigen,** bleibt das Kennzeichen stehen, damit ein Programm mit mehr Schriften das Feld richtig zeichnet. Ein vorhandenes Bild mit Text ersetzt Blatt dann nur, wenn jemand dieses Feld ändert.
 
 ## So funktioniert es
 
@@ -107,19 +113,23 @@ Die Seite nach jedem Buchstaben neu zu zeichnen, wäre bei großen Seiten zu lan
 
 ### Alte Werte
 
-Überschriebenes muss verschwinden, wie gelöschter Text. Hatte ein Feld beim Öffnen schon einen Wert oder gibt es einen XFA-Teil, schreibt Blatt die Datei beim Speichern neu. Sonst hängt es an.
+Überschriebenes muss verschwinden, wie gelöschter Text. Hatte ein Feld beim Öffnen schon einen Wert oder gibt es einen XFA-Teil, schreibt Blatt die Datei beim Speichern neu. Sonst hängt es an. Als Wert zählt alles, was in `/V`, `/RV` oder `/I` steht, auch wenn Blatt es nicht versteht, etwa eine Auswahl, die es in der Liste gar nicht gibt.
 
 | Stelle | Warum |
 | --- | --- |
 | `/V`, auch ein geerbter darüber | der Wert. Andere Felder, die ihn geerbt haben, bekommen ihn selbst |
 | `/RV` | derselbe Text mit Formatierung |
 | alle Bilder des Feldes | sie zeigen den alten Text, auch die für Maus und Tastendruck |
-| Einträge, die der Standard nicht kennt | nur, wenn sie den alten Wert wiederholen. Programme legen dort eigene Kopien ab |
+| Einträge, die der Standard nicht kennt | nur, wenn sie den alten Wert wiederholen, auch in Listen und Verzeichnissen. Programme legen dort eigene Kopien ab |
 | XFA-Teil | er enthält alle Werte noch einmal |
-| Texte in der Struktur für Screenreader | nur, wenn sie den alten Wert wiederholen |
+| Beschreibung des Feldes (`/Contents`) und Texte in der Struktur für Screenreader | nur, wenn sie den alten Wert wiederholen |
 | ältere Fassungen der Datei | sie fallen beim Neuschreiben weg |
 
-**Der Vorgabewert (`/DV`) bleibt.** Ihn hat der Verfasser des Formulars festgelegt, und „Zurücksetzen“ in anderen Programmen braucht ihn. Nur wenn er genau dem überschriebenen Text entspricht, geht er mit, denn dann ließe sich der alte Wert daran ablesen. Dasselbe gilt für die Beschreibung des Feldes (`/Contents`).
+**Der Vorgabewert (`/DV`) bleibt.** Ihn hat der Verfasser des Formulars festgelegt, und „Zurücksetzen“ in anderen Programmen braucht ihn. Nur wenn er genau dem überschriebenen Wert entspricht, geht er mit, denn dann ließe sich der alte daran ablesen.
+
+**Bei Auswahllisten** hat jede Auswahl zwei Namen, den Wert in der Datei und die Beschriftung. Blatt sucht nach beiden, bei mehreren nach jeder einzelnen. Die Liste der Auswahlen selbst bleibt natürlich stehen.
+
+**Bei Kästchen und Optionsfeldern** sucht Blatt nur in Einträgen, die der Standard nicht kennt. Beschreibung und Struktur nennen dort die Knöpfe selbst und sagen nicht, welcher gedrückt war, und der Vorgabewert ist einer von wenigen Zuständen.
 
 ### Freischaltung von Adobe
 
@@ -228,9 +238,10 @@ Drehen, Markieren und Notizen mit `irs-p17-2023`: `--bench-edit`, `--bench-mark`
 - **Eigene Dateien:** zehn Formulare mit dem, was im Korpus fehlt: Optionsfelder; geerbte Angaben über mehrere Ebenen; Felder an mehreren Stellen und solche, die im Formular fehlen; fehlende Bilder mit `/NeedAppearances`; alle Rahmen; Seiten mit `/Rotate` 0, 90, 180 und 270, verschobenem Rand und gedrehten Feldern; drei Verschlüsselungen. Alle 50 Felder stimmen nach jedem Schritt. Was darin nicht vorkommt, etwa Optionsfelder, die gemeinsam schalten, prüfen eigene Tests.
 - **Mit dem PDF-Leser von Windows:** In allen sieben Korpusformularen und neun eigenen Dateien steht jeder Text im richtigen Feld, höchstens 2 Punkt neben der Stelle, an der Blatt ihn zeigt. So viel macht die andere Ersatzschrift von Windows aus. Neben den Feldern gleicht jedes Pixel dem Original. Die zehnte Datei ist mit AES-256 verschlüsselt, das kennt er nicht. Bei einer Datei meldet das Skript eine Abweichung, weil sich darin zwei Felder überlappen.
 - **Geschützte Dateien:** .NET entschlüsselt neun Fassungen mit RC4, AES-128 und AES-256 und findet genau die neuen Werte. Ohne Passwort steht kein Wert lesbar darin, auch nicht im Bild des Feldes.
-- **Alte Werte:** Eine eigene Datei hat denselben Text in `/V`, `/RV`, `/DV`, im Bild, in privaten Einträgen, in der Beschreibung, in der Struktur für Screenreader und im XFA-Teil. Nach dem Überschreiben steht er nirgends mehr, auch nicht, wenn andere Felder den Wert geerbt haben. Auch von einem Häkchen bleibt nichts.
-- **Verfälschte Dateien:** 12.000 Fassungen von Formularen in den Tests, dazu 4.000 aus dem Testkorpus und 5.000 der eigenen Dateien. Blatt liest, füllt aus, zeichnet und schreibt; nichts stürzt ab, und die langsamste brauchte 1,1 s.
-- **Jedes Bild:** Der Pixeltest klickt jetzt auch in Felder, schreibt, schaltet Kästchen um und macht das rückgängig, während er scrollt, zoomt und dreht, und jede Seite hat zwei Felder. In den drei Durchläufen waren 0 von 67.525 Bildern falsch; in 941 davon war gerade ein Feld offen. Ausgenommen sind Schreibmarke, Auswahl und der Rahmen um das Feld. Gefunden hat er, dass dessen runde Ecken vier Pixel des Feldes verdeckten; das ist behoben.
+- **Alte Werte:** Eine eigene Datei hat denselben Text in `/V`, `/RV`, `/DV`, im Bild, in privaten Einträgen, in der Beschreibung, in der Struktur für Screenreader und im XFA-Teil. Nach dem Überschreiben steht er nirgends mehr, auch nicht, wenn andere Felder den Wert geerbt haben. Bei Auswahllisten gilt das für Wert und Beschriftung, auch bei mehreren, und für Werte, die Blatt nicht versteht. Auch von einem Häkchen bleibt nichts.
+- **Was nicht ins Feld passt:** Felder mit „Łódź“, für das nur das Bild oder gar keine Schrift die Zeichen hat, und mit acht Zeichen, wo vier hineindürfen. Schreiben, kürzen, speichern und schließen ohne Pause dazwischen verliert nichts, auch nicht in anderen Feldern. 5.000 zufällige Eingaben in solchen Feldern ergeben immer etwas, das sich schreiben lässt. Im Fenster ist derselbe Ablauf mit einer Datei geprüft, deren Bild eine eingebettete Schrift hat; danach alles rückgängig gemacht und gespeichert, ist sie Byte für Byte die alte.
+- **Verfälschte Dateien:** 16.000 Fassungen von Formularen in den Tests, dazu 4.000 aus dem Testkorpus und 5.000 der eigenen Dateien. Blatt liest, füllt aus, zeichnet und schreibt; nichts stürzt ab, und die langsamste brauchte 1,1 s.
+- **Jedes Bild:** Der Pixeltest klickt jetzt auch in Felder, schreibt, schaltet Kästchen um und macht das rückgängig, während er scrollt, zoomt und dreht, und jede Seite hat zwei Felder. In den drei Durchläufen waren 0 von 67.950 Bildern falsch; in 998 davon war gerade ein Feld offen. Ausgenommen sind Schreibmarke, Auswahl und der Rahmen um das Feld. Gefunden hat er, dass dessen runde Ecken vier Pixel des Feldes verdeckten; das ist behoben.
 - **Im Fenster, über Fensternachrichten und mit Kopien:** das Steuerformular 1040 mit Maus und Tab ausgefüllt, mit Umlauten und einzelnen Kästen je Ziffer; Kästchen, Optionsfelder, Aufklappliste und Liste mit Mehrfachauswahl; Passwortfeld; gesperrtes Feld; Esc, Strg+Z im Feld und danach; zoomen und weit wegscrollen mitten im Schreiben, dann weitertippen; auf einer gedrehten Seite schreiben; speichern mitten im Schreiben und neu öffnen; Fenster schließen mit angefangenem Feld, abbrechen und dann speichern; geschützte Datei mit Passwort; beide Verbote; reine XFA-Datei; Felder ohne Bild.
 - **Nichts geht unterwegs verloren:** Tests bedienen die ganze App ohne Bildschirm (`app/headless`). Sie schließen das Fenster, öffnen ein anderes Dokument, speichern und drucken, während jemand schreibt, auch während gerade gespeichert oder geladen wird.
 - **Drucken:** Das ausgefüllte 1040 ist mit „Microsoft Print to PDF“ in eine Datei gedruckt, Text und Häkchen sitzen richtig. Ein Test druckt ein nicht gespeichertes Dokument mit einem ausgefüllten Feld und einem ohne Bild auf einen gedachten Drucker und findet beide. Von der Hinterlegung der Felder kommt nichts aufs Papier.
@@ -257,7 +268,7 @@ Das letzte schreibt Kopien in den Ordner für temporäre Dateien (`blatt-bench-�
 **Nicht geprüft**
 
 - **Acrobat, Edge, Firefox und Vorschau.** Ob Acrobat die US-Steuerformulare ohne Siegel klaglos öffnet, ist die wichtigste offene Frage. Alles davon kommt in Schritt 31 dran.
-- **Echte Formulare mit Optionsfeldern, zertifizierte und gesperrte Dateien.** Im Testkorpus gibt es sie nicht, sie sind nach dem Standard nachgebaut.
+- **Echte Formulare mit Optionsfeldern, zertifizierte und gesperrte Dateien,** und solche, in denen Acrobat Namen wie „Łódź“ geschrieben hat. Im Testkorpus gibt es sie nicht, sie sind nach dem Standard nachgebaut.
 - **Linux und macOS:** nicht übersetzt und nicht ausprobiert. Eigenen Code je System gibt es in diesem Schritt nicht.
 - **Ein echter Screenreader.** Jedes Feld nennt Name (`/TU`, sonst `/T`), Art und Wert, bei Passwörtern nicht.
 - **Eingabehilfen** für Chinesisch oder Japanisch, Touch und Stift, und Bildschirme mit anderer Skalierung.
@@ -266,7 +277,9 @@ Das letzte schreibt Kopien in den Ordner für temporäre Dateien (`blatt-bench-�
 **Fehlt**
 
 - **Summen und Prüfungen** von Eingaben. Dafür bräuchte Blatt JavaScript.
-- **Kyrillisch, Griechisch, Chinesisch** und alles andere außerhalb der westeuropäischen Zeichen, wenn das Formular keine Schrift dafür mitbringt.
+- **Kyrillisch, Griechisch, Chinesisch** und alles andere außerhalb der westeuropäischen Zeichen, wenn das Formular keine Schrift dafür mitbringt. Vorhandene Zeichen bleiben im Wert, zu sehen sind Kästchen.
+- **Die Schrift aus dem alten Bild verrät Buchstaben:** Sie enthält oft nur die Zeichen des alten Textes. Braucht der neue Text noch eines davon, das sonst keine Schrift hat, bleibt sie in der Datei, und man sieht ihr an, welche Buchstaben im alten vorkamen, je nach Programm auch, in welcher Reihenfolge sie zuerst kamen. Mit dem letzten solchen Zeichen verschwindet sie.
+- **Kopien unlesbarer Werte:** Steht in `/V` etwas, das gar kein Text ist, entfernt Blatt es, weiß aber nicht, wie eine Kopie davon in einem privaten Eintrag aussähe.
 - **Suche und Textauswahl** erreichen den Inhalt von Feldern nicht, wie schon vorher. Kopieren geht im Feld selbst.
 - **Felder auf gescannten Seiten ohne eigenen Rahmen** sieht man nur an der Hinterlegung.
 - **Ein Formular leeren** geht nur Feld für Feld oder mit Strg+Z.
