@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, Page, PdfFile, Rect};
+use blatt_pdf::{
+    Annotation, Changes, EditError, Markup, MarkupKind, Original, Page, PdfFile, Quad,
+};
 use blatt_render::{CancelToken, Priority, Renderer, Size, Tile, TileGrid, TileRequest};
 use blatt_render_hayro::{HayroDoc, HayroRenderer};
 
@@ -18,7 +20,7 @@ const COLOR: [u8; 3] = [255, 230, 51];
 /// How many pixels around the edge of the highlight may change a little.
 const EDGE: f32 = 2.0;
 /// How much the renderer may round differently, out of 255, on a page that has to be blended.
-const ROUNDING: u8 = 5;
+pub const ROUNDING: u8 = 5;
 /// Pages wider or higher than this many points are not drawn.
 const LARGEST_PAGE: f32 = 6000.0;
 /// Pages with fewer pixels than this in one direction are enlarged.
@@ -242,22 +244,7 @@ impl Test {
     /// Draws a page, or returns `None` if it is too large or cannot be drawn.
     fn draw(&self, doc: &HayroDoc, page: usize) -> Option<Tile> {
         let page = page as u32;
-        let size = self.size(doc, page)?;
-        if size.width > LARGEST_PAGE || size.height > LARGEST_PAGE {
-            return None;
-        }
-        let scale = scale(size);
-        let request = TileRequest {
-            page,
-            scale,
-            edge: TileGrid::whole_page(size, scale).edge,
-            col: 0,
-            row: 0,
-            priority: Priority::Visible,
-        };
-        self.renderer
-            .render_tile(doc, &request, &CancelToken::new())
-            .ok()?
+        picture(&self.renderer, doc, page, scale(self.size(doc, page)?))
     }
 
     fn size(&self, doc: &HayroDoc, page: u32) -> Option<Size> {
@@ -274,18 +261,17 @@ impl Test {
             return wrong("no size");
         };
         let [x0, y0, x1, y1] = AREA;
-        let area = |shift: f32| Rect {
-            x0: (x0 + shift) * size.width,
-            y0: y0 * size.height,
-            x1: (x1 + shift) * size.width,
-            y1: y1 * size.height,
+        let area = |shift: f32| {
+            let (left, right) = ((x0 + shift) * size.width, (x1 + shift) * size.width);
+            Quad::upright(left, y0 * size.height, right, y1 * size.height)
         };
-        let highlight = Highlight {
-            areas: vec![area(if self.is_broken { 0.1 } else { 0.0 })],
+        let highlight = Markup {
+            kind: MarkupKind::Highlight,
+            areas: [area(if self.is_broken { 0.1 } else { 0.0 })].into(),
             color: COLOR,
         };
         let mut changes = self.none();
-        changes.pages[0].annotations = vec![Annotation::Highlight(highlight)];
+        changes.pages[0].annotations = vec![Annotation::Markup(highlight)];
         let file = write(&changes)?;
         keep(&file);
         let after = self.open(&changes, &file)?;
@@ -295,7 +281,7 @@ impl Test {
         if (old.width, old.height) != (new.width, new.height) {
             return wrong("another size");
         }
-        let (area, scale) = (area(0.0), scale(size));
+        let ([left, top, right, bottom], scale) = (area(0.0).bounds(), scale(size));
         let (mut outside, mut inside, mut visible) = (0, 0, 0);
         let pixels = old
             .rgba
@@ -308,10 +294,10 @@ impl Test {
             let (x, y) = (x as f32, y as f32);
             // How far the pixel is inside, or outside if that is negative.
             let sides = [
-                x - area.x0 * scale,
-                y - area.y0 * scale,
-                area.x1 * scale - x - 1.0,
-                area.y1 * scale - y - 1.0,
+                x - left * scale,
+                y - top * scale,
+                right * scale - x - 1.0,
+                bottom * scale - y - 1.0,
             ];
             let depth = sides.into_iter().fold(f32::MAX, f32::min);
             if depth < -EDGE {
@@ -442,8 +428,27 @@ impl Pictures {
     }
 }
 
+/// Draws a page, or returns `None` if it is too large or cannot be drawn.
+pub fn picture(renderer: &HayroRenderer, doc: &HayroDoc, page: u32, scale: f32) -> Option<Tile> {
+    let size = renderer.page_size(doc, page).ok()?;
+    if size.width > LARGEST_PAGE || size.height > LARGEST_PAGE {
+        return None;
+    }
+    let request = TileRequest {
+        page,
+        scale,
+        edge: TileGrid::whole_page(size, scale).edge,
+        col: 0,
+        row: 0,
+        priority: Priority::Visible,
+    };
+    renderer
+        .render_tile(doc, &request, &CancelToken::new())
+        .ok()?
+}
+
 /// Returns the scale at which a page is large enough to compare it.
-fn scale(page: Size) -> f32 {
+pub fn scale(page: Size) -> f32 {
     (SMALLEST_PICTURE / page.width.min(page.height))
         .max(1.0)
         .ceil()

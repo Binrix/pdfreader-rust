@@ -5,7 +5,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use blatt_pdf::{Annotation, Changes, EditError, Highlight, Original, PdfFile, Rect};
+use blatt_pdf::{
+    Annotation, Changes, EditError, Markup, MarkupKind, Original, PdfFile, Quad, Revised,
+};
 use blatt_testkit::damage::Damage;
 use blatt_testkit::{locked, pdf};
 
@@ -38,7 +40,63 @@ fn files() -> Vec<Arc<[u8]>> {
     let image = pdf::a4_with_image("", pdf::FULL_PAGE, (8, 8), "/I Do");
     // Rewritten, all of it would be in a single stream, of which any damage leaves nothing.
     let locked = locked::OPEN[0].1.into();
-    vec![table, packed, on_table, on_packed, image, full(), locked]
+    vec![
+        table,
+        packed,
+        on_table,
+        on_packed,
+        image,
+        full(),
+        marked(),
+        locked,
+    ]
+}
+
+/// A file with markings, whose comments and answers hang together in every way.
+fn marked() -> Arc<[u8]> {
+    let mut b = pdf::PdfBuilder::default();
+    let tree = b.reserve();
+    let [page, root, element] = [(); 3].map(|()| b.reserve());
+    let [first, second, window, answer] = [(); 4].map(|()| b.reserve());
+    let area = "/Rect [9 9 50 20] /QuadPoints [9 20 50 20 9 9 50 9]";
+    let form = b.add_stream_with("/Subtype /Form /BBox [9 9 50 20]", "9 9 41 11 re f");
+    let look = format!("/AP << /N {form} 0 R >> /C [1 1 0]");
+    b.set(
+        first,
+        format!(
+            "<< /Subtype /Highlight {area} {look} /Contents (c) /Popup {window} 0 R /CA 0.5 \
+             /StructParent 0 >>"
+        ),
+    );
+    b.set(
+        second,
+        format!("<< /Subtype /Squiggly {area} {look} /IRT {first} 0 R /RT /Group >>"),
+    );
+    b.set(
+        window,
+        format!("<< /Subtype /Popup /Rect [0 0 9 9] /Parent {first} 0 R >>"),
+    );
+    b.set(
+        answer,
+        format!("<< /Subtype /Text /Rect [0 0 9 9] /IRT {second} 0 R /RC (<p>a</p>) >>"),
+    );
+    let inline = format!("<< /Subtype /StrikeOut {area} {look} >>");
+    b.set(
+        page,
+        format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 99 99] /Rotate 90 \
+             /Annots [{first} 0 R {second} 0 R {window} 0 R {answer} 0 R {inline}] >>"
+        ),
+    );
+    b.set(
+        root,
+        format!("<< /K {element} 0 R /ParentTree << /Nums [0 {element} 0 R] >> >>"),
+    );
+    b.set(
+        element,
+        format!("<< /S /Annot /P {root} 0 R /K << /Type /OBJR /Obj {first} 0 R >> >>"),
+    );
+    b.finish(tree, &[page], &format!("/StructTreeRoot {root} 0 R"))
 }
 
 /// A small file that tells about its pages in all the places where that is possible.
@@ -99,13 +157,9 @@ fn changes(page_count: usize) -> Changes {
     let mut changes = Changes::none(page_count);
     changes.pages.reverse();
     changes.pages[0].quarter_turns = 1;
-    changes.pages[0].annotations = vec![Annotation::Highlight(Highlight {
-        areas: vec![Rect {
-            x0: 10.0,
-            y0: 10.0,
-            x1: 50.0,
-            y1: 20.0,
-        }],
+    changes.pages[0].annotations = vec![Annotation::Markup(Markup {
+        kind: MarkupKind::Highlight,
+        areas: [Quad::upright(10.0, 10.0, 50.0, 20.0)].into(),
         color: [255, 230, 51],
     })];
     changes
@@ -141,7 +195,36 @@ fn write(data: Vec<u8>) -> usize {
         let again = open(file).expect("it is whole again");
         assert_eq!(again.page_count(), fewer.pages.len());
     }
+    change_markings(&original);
     usize::from(is_good) + usize::from(rewritten.is_ok())
+}
+
+/// Recolors and deletes the markings that are still there, every other one by turns.
+fn change_markings(original: &Original) {
+    for nth in 0..2 {
+        let mut changes = Changes::none(original.page_count());
+        let mut has_any = false;
+        for (page, change) in changes.pages.iter_mut().enumerate() {
+            for (i, existing) in original.annotations(page).iter().enumerate() {
+                let revised = match (i + nth) % 2 {
+                    0 => Revised::Deleted,
+                    _ => Revised::Recolored([1, 2, 3]),
+                };
+                change.revised.insert(existing.index, revised);
+                has_any = true;
+            }
+        }
+        if !has_any {
+            return;
+        }
+        if let Ok(file) = original.append(&changes) {
+            let _ = original.check(&changes, &file);
+        }
+        if let Ok(file) = original.rewrite(&changes) {
+            let again = open(file).expect("it is whole again");
+            assert_eq!(again.page_count(), original.page_count());
+        }
+    }
 }
 
 #[test]

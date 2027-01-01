@@ -1,5 +1,6 @@
 //! The opened file, from which every changed version is calculated.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -7,10 +8,11 @@ use std::sync::Arc;
 use blatt_file::PdfFile;
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 
+use crate::existing::List;
 use crate::protection::Protection;
 use crate::traces::Traces;
 use crate::xref::Newest;
-use crate::{Changes, append, find, pages, rewrite, signed};
+use crate::{Changes, Existing, append, find, pages, rewrite, signed};
 
 /// Error returned when a file cannot be changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,15 +171,32 @@ impl Original {
 
     /// Returns whether these changes have to be saved with [`rewrite`](Self::rewrite).
     ///
-    /// That is so if a page has been left out, because it would stay in the file otherwise, and
-    /// if nothing can be appended to the file. It is also so if pages have moved in a file whose
-    /// links count them instead of naming their objects. To find that out takes a while.
+    /// That is so if a page or an annotation has been left out, because it would stay in the file
+    /// otherwise, and if nothing can be appended to the file. It is also so if pages have moved in
+    /// a file whose links count them instead of naming their objects. To find that out takes a
+    /// while.
     pub fn needs_rewrite(&self, changes: &Changes) -> bool {
-        if self.is_damaged() || changes.pages.len() < self.page_count() {
+        if self.is_damaged()
+            || changes.pages.len() < self.page_count()
+            || changes.has_deleted_annotations()
+        {
             return true;
         }
-        let traces = || Ok(Traces::find(&self.pdf, &[], changes).goes_beyond_labels());
-        catch(traces).unwrap_or(true)
+        let traces = || Traces::find(&self.pdf, &[], changes, &HashMap::new());
+        catch(|| Ok(traces().goes_beyond_labels())).unwrap_or(true)
+    }
+
+    /// Returns the annotations of a page that [`Page::revised`](crate::Page::revised) can change,
+    /// in the order in which they are drawn: the markings of text. Those that nobody is to see
+    /// are left out.
+    ///
+    /// If hayro panics on them, there are none.
+    pub fn annotations(&self, page: usize) -> Vec<Existing> {
+        let read = || {
+            let page = self.pdf.pages().get(page);
+            Ok(page.map(|page| List::of(&self.pdf, page).existing(page)))
+        };
+        catch(read).ok().flatten().unwrap_or_default()
     }
 
     /// Appends what is different to the original, in the form that it already uses.
@@ -200,6 +219,7 @@ impl Original {
     ///
     /// Nothing is left of a page that has been left out: neither links, bookmarks and names that
     /// lead to it, nor its form fields, nor what the structure for screen readers says about it.
+    /// The same goes for an annotation, with its comment and the answers to it.
     /// The title of the file, its other properties and attached files stay as they are.
     ///
     /// # Errors

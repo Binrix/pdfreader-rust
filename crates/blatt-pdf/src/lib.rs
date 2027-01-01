@@ -15,6 +15,7 @@
 mod annotation;
 mod append;
 mod changes;
+mod existing;
 mod id;
 mod missing;
 mod original;
@@ -28,7 +29,8 @@ mod write;
 mod xref;
 
 pub use blatt_file::PdfFile;
-pub use changes::{Annotation, Changes, Highlight, Page, Rect};
+pub use changes::{Annotation, Changes, Markup, MarkupKind, Page, Quad, Revised};
+pub use existing::Existing;
 pub use original::{EditError, Original};
 
 use std::fmt;

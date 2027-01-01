@@ -4,13 +4,12 @@ use std::collections::HashSet;
 
 use hayro_syntax::Pdf;
 use hayro_syntax::object::dict::keys::{
-    ANNOTS, CROP_BOX, KIDS, MEDIA_BOX, PAGE, PAGES, PARENT, RESOURCES, ROTATE, TYPE,
+    CROP_BOX, KIDS, MEDIA_BOX, PAGE, PAGES, PARENT, RESOURCES, ROTATE, TYPE,
 };
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect};
 use hayro_syntax::page;
 
 use crate::traces::Entries;
-use crate::value::Value;
 use crate::write::{self, Reference, References};
 use crate::{Changes, EditError, Page};
 
@@ -165,15 +164,14 @@ impl Position<'_> {
     }
 }
 
-/// Writes the dictionary of a page with its changes; `annotations` are the new ones, and
-/// `entries` are different from those of the page.
+/// Writes the dictionary of a page with its changes; `entries` are different from those of the
+/// page, and have its annotations if any of these have changed.
 ///
 /// Without a `position`, the page stays where it is in the tree.
 pub fn write(
     out: &mut Vec<u8>,
     page: &page::Page<'_>,
     change: &Page,
-    annotations: &[Reference],
     position: Option<&Position<'_>>,
     entries: &Entries<'_>,
     references: &mut impl References,
@@ -193,9 +191,6 @@ pub fn write(
     if turns != 0 {
         except.push(ROTATE);
     }
-    if !annotations.is_empty() {
-        except.push(ANNOTS);
-    }
     if position.is_some() {
         except.extend([TYPE, PARENT]);
     }
@@ -210,8 +205,7 @@ pub fn write(
     // The same changes always have to give the same file.
     changed.sort_unstable_by_key(|(key, _)| **key);
     for (key, value) in changed {
-        let is_written_below = *key == ANNOTS && !annotations.is_empty();
-        if let Some(value) = value.as_ref().filter(|_| !is_written_below) {
+        if let Some(value) = value {
             write::name(out, key);
             value.write(out, references);
         }
@@ -231,27 +225,6 @@ pub fn write(
         };
         out.extend(b"/Rotate");
         write::integer(out, (degrees + 90 * turns) % 360);
-    }
-    if !annotations.is_empty() {
-        out.extend(b"/Annots[");
-        match entries.get(ANNOTS) {
-            Some(Some(Value::Array(left))) => {
-                left.iter().for_each(|item| item.write(out, references));
-            }
-            _ => {
-                for item in dict
-                    .get::<Array<'_>>(ANNOTS)
-                    .iter()
-                    .flat_map(Array::raw_iter)
-                {
-                    write::value(out, &item, references);
-                }
-            }
-        }
-        for new in annotations {
-            write::reference(out, *new);
-        }
-        out.push(b']');
     }
     out.extend(b">>");
 }

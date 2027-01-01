@@ -6,14 +6,15 @@ use std::hash::{DefaultHasher, Hasher};
 use blatt_crypt::Cipher;
 use hayro_syntax::Pdf;
 use hayro_syntax::metadata::Metadata;
-use hayro_syntax::object::dict::keys::{INFO, LENGTH, PAGE, PAGES, PIECE_INFO, TYPE};
+use hayro_syntax::object::dict::keys::{ANNOTS, INFO, LENGTH, PAGE, PAGES, PIECE_INFO, TYPE};
 use hayro_syntax::object::{DateTime, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
-use crate::annotation::Objects;
+use crate::annotation::Drawing;
+use crate::existing::List;
 use crate::pages::{self, Heritage, Position};
 use crate::protection::{self, Protection};
-use crate::traces::{Entries, Traces};
+use crate::traces::Traces;
 use crate::value::Value;
 use crate::write::{self, Reference, References};
 use crate::xref::{self, PACKING, Place};
@@ -50,7 +51,8 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     numbers
         .places
         .extend(ids.iter().flatten().map(|id| (*id, None)));
-    let traces = Traces::find(pdf, &heritage, changes);
+    let recolored = numbers.recolored(pdf, changes)?;
+    let mut traces = Traces::find(pdf, &heritage, changes, &recolored);
     numbers
         .places
         .extend(traces.gone.iter().map(|id| (*id, None)));
@@ -83,32 +85,48 @@ pub fn rewrite(original: &Original, changes: &Changes) -> Result<Vec<u8>, EditEr
     pages::write_tree(&mut body, &kids);
     file.add(tree, &body, &mut numbers);
 
-    let unchanged = Entries::new();
     for (change, kid) in changes.pages.iter().zip(kids) {
-        let page = &pdf.pages()[change.source];
-        let mut annotations = Vec::new();
-        for annotation in &change.annotations {
-            let objects = Objects::new(annotation, page)?;
-            let [annotation, appearance] = [numbers.next(), numbers.next()];
-            let mut body = Vec::new();
-            objects.write_annotation(&mut body, kid, appearance);
-            file.add(annotation, &body, &mut numbers);
-            file.add_stream(appearance, &objects.appearance, &objects.content);
-            annotations.push(annotation);
+        let source = change.source;
+        let page = &pdf.pages()[source];
+        let mut entries = traces.pages.remove(&source).unwrap_or_default();
+        let old = List::of(pdf, page);
+        for (index, drawing) in old.recolored(change, page)? {
+            let place = recolored.get(&(source, index));
+            if let (Some(place), Some(dict)) = (place, &old.0[index].dict) {
+                let appearance = numbers.next();
+                let mut body = Vec::new();
+                let redrawn = drawing.redrawn(dict, appearance);
+                redrawn.write(&mut body, &mut numbers);
+                file.add(*place, &body, &mut numbers);
+                file.add_stream(appearance, &drawing.appearance, &drawing.content);
+            }
         }
-        let heritage = &heritage[change.source];
+        if !change.annotations.is_empty() {
+            let mut list = match entries.remove(ANNOTS) {
+                Some(Some(Value::Array(list))) => list,
+                Some(_) => Vec::new(),
+                None => old
+                    .0
+                    .into_iter()
+                    .map(|item| Value::Old(item.value))
+                    .collect(),
+            };
+            for annotation in &change.annotations {
+                let drawing = Drawing::new(annotation, 1.0, page)?;
+                let [new, appearance] = [numbers.next(), numbers.next()];
+                let mut body = Vec::new();
+                let value = drawing.annotation(annotation, page, kid, appearance);
+                value.write(&mut body, &mut numbers);
+                file.add(new, &body, &mut numbers);
+                file.add_stream(appearance, &drawing.appearance, &drawing.content);
+                list.push(Value::New(new));
+            }
+            entries.insert(ANNOTS, Some(Value::Array(list)));
+        }
+        let heritage = &heritage[source];
         let position = Some(&Position { tree, heritage });
-        let entries = traces.pages.get(&change.source).unwrap_or(&unchanged);
         let mut body = Vec::new();
-        pages::write(
-            &mut body,
-            page,
-            change,
-            &annotations,
-            position,
-            entries,
-            &mut numbers,
-        );
+        pages::write(&mut body, page, change, position, &entries, &mut numbers);
         file.add(kid, &body, &mut numbers);
     }
 
@@ -218,6 +236,28 @@ impl Numbers {
     fn next(&mut self) -> Reference {
         self.count += 1;
         Reference::first(self.count)
+    }
+
+    /// Gives new numbers to the annotations that get another color, by page and place in its
+    /// list. Whatever refers to them finds them there.
+    fn recolored(
+        &mut self,
+        pdf: &Pdf,
+        changes: &Changes,
+    ) -> Result<HashMap<(usize, usize), Reference>, EditError> {
+        let mut recolored = HashMap::new();
+        for change in changes.pages.iter().filter(|page| !page.revised.is_empty()) {
+            let page = &pdf.pages()[change.source];
+            let list = List::of(pdf, page);
+            for (index, _) in list.recolored(change, page)? {
+                let place = self.next();
+                if let Some(id) = list.0[index].id {
+                    self.places.insert(id, Some(place));
+                }
+                recolored.insert((change.source, index), place);
+            }
+        }
+        Ok(recolored)
     }
 }
 
