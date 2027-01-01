@@ -55,8 +55,10 @@ fn lines() -> String {
 
 /// Two fields of a form on every page, one to write in and one to tick. They are not in the list of the
 /// form, so they have a picture only once somebody has filled them in.
+///
+/// They are yellow, which nobody takes for paper that shines through at the edge of a page.
 fn fields(page: usize, width: f64) -> String {
-    let (left, looks) = (width / 2.0, "/MK << /BC [0 0.4 0] /BG [1 1 0.8] >>");
+    let (left, looks) = (width / 2.0, "/MK << /BC [0 0.4 0] /BG [1 1 0] >>");
     format!(
         "<< /Subtype /Widget /FT /Tx /T (text {page}) /Rect [{left} 64 {} 84] /F 4 {looks} \
          /DA (/Helv 12 Tf 0 g) >> \

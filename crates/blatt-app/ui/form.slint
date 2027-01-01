@@ -175,8 +175,9 @@ export component ActiveField inherits Rectangle {
         y: root.top - 2px;
         width: root.spot.area.width * 1phx + 4px;
         height: root.spot.area.height * 1phx + 4px;
+        // As wide as the border, which keeps the corners of the field free.
+        border-radius: 2px;
         border-width: 2px;
-        border-radius: 3px;
         border-color: Theme.accent;
     }
 
