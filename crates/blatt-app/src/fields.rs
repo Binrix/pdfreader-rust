@@ -16,6 +16,8 @@ pub struct Spot {
 pub enum Left {
     /// The fonts do not have these characters.
     Characters(Vec<char>),
+    /// The same for characters that have been there before, and stay.
+    Boxes(Vec<char>),
     /// There is only room for so many.
     TooLong(usize),
     /// The box is full, and the form does not want any more in it.
@@ -24,11 +26,21 @@ pub enum Left {
 
 impl std::fmt::Display for Left {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let listed = |chars: &[char]| {
+            let shown = chars.iter().take(8).map(|c| format!("“{c}”"));
+            shown.collect::<Vec<String>>().join(", ")
+        };
         match self {
             Self::Characters(chars) => {
-                let shown: Vec<String> = chars.iter().take(8).map(|c| format!("“{c}”")).collect();
-                let shown = shown.join(", ");
+                let shown = listed(chars);
                 write!(f, "The font of this form cannot show {shown}")
+            }
+            Self::Boxes(chars) => {
+                let shown = listed(chars);
+                write!(
+                    f,
+                    "The font of this form cannot show {shown}, so boxes take their place"
+                )
             }
             Self::TooLong(1) => f.write_str("There is room for one character"),
             Self::TooLong(most) => write!(f, "There is room for {most} characters"),
@@ -48,7 +60,7 @@ pub struct Typed {
 }
 
 /// Takes over what somebody has made of a text, as far as the field can have it. Only what is new can
-/// be left out: what the file has had before stays until somebody deletes it.
+/// be left out: what the file has had before stays until somebody deletes it, and can come back.
 pub fn typed(form: &Form, spot: Spot, old: &str, new: &str, cursor: usize) -> Typed {
     let unchanged = Typed {
         text: new.into(),
@@ -58,6 +70,10 @@ pub fn typed(form: &Form, spot: Spot, old: &str, new: &str, cursor: usize) -> Ty
     let Some(field) = form.field(spot.field) else {
         return unchanged;
     };
+    // Somebody has deleted some of it, or taken that back.
+    if field.is_left_over(new) {
+        return unchanged;
+    }
     let (is_multiline, most, scrolls) = match field.kind {
         FieldKind::Text {
             is_multiline,
@@ -83,7 +99,9 @@ pub fn typed(form: &Form, spot: Spot, old: &str, new: &str, cursor: usize) -> Ty
         // Somebody has pasted several lines.
         false => cleaned.trim_end_matches('\n').replace('\n', " "),
     };
-    let missing = form.unwritable(spot.field, &fitting);
+    let mut missing = form.unwritable(spot.field, &fitting);
+    let in_file = field.shown(&field.value);
+    missing.retain(|c| !in_file.contains(*c));
     if !missing.is_empty() {
         fitting.retain(|c| !missing.contains(&c));
         left = Some(Left::Characters(missing));
@@ -225,9 +243,80 @@ mod tests {
             after(code, "abcdef", "abcXYZdef"),
             ("abcXYdef".into(), 5, full)
         );
-        // Deleting always works, also if there has been too much from the beginning.
+        // Deleting always works, also if there is too much.
         assert_eq!(after(code, "0123456789", "012345678").0, "012345678");
         assert_eq!(after(code, "0123456789", "012345678x9").0, "0123456789");
+    }
+
+    /// A form with one field that has this text.
+    fn with_text(more: &str) -> Form {
+        let widget = "/Type /Annot /Subtype /Widget /Rect [50 340 250 360] /F 4";
+        let objects = [format!("<< {widget} /FT /Tx /T (a) {more} >>")];
+        let page = ("/MediaBox [0 0 300 400]", &[0][..]);
+        let entries = format!("{} /Fields [@0]", form::FONTS);
+        form_of(&form::file(&entries, &[page], &objects))
+    }
+
+    #[test]
+    fn what_the_file_has_can_stay_and_come_back() {
+        let form = with_text("/V <FEFF0416006F0064> /MaxLen 2");
+        let after = |old, new: &str| {
+            let typed = typed(&form, spot(0), old, new, new.len());
+            (typed.text, typed.left)
+        };
+        // There are three letters, and no font has the first one.
+        assert_eq!(after("Жod", "Жo"), ("Жo".into(), None));
+        assert_eq!(after("od", "Жod"), ("Жod".into(), None));
+        let full = Some(Left::TooLong(2));
+        assert_eq!(after("Жod", "Жodx"), ("Жod".into(), full.clone()));
+        assert_eq!(after("o", "oЖ"), ("oЖ".into(), None));
+        assert_eq!(
+            after("o", "oЯ"),
+            ("o".into(), Some(Left::Characters(vec!['Я'])))
+        );
+        assert_eq!(after("do", "doЖ"), ("do".into(), full));
+    }
+
+    #[test]
+    fn whatever_people_do_ends_in_something_that_can_be_written() {
+        let texts = ["", "abcdefgh", "Жaж漢", "äöü", "a b\rc"];
+        let mut state = 7_u32;
+        let mut random = |count: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % count
+        };
+        for (text, more) in texts.iter().flat_map(|text| {
+            [
+                "",
+                "/MaxLen 3",
+                "/MaxLen 3 /Ff 16777216",
+                "/Ff 8388608",
+                "/Ff 4096",
+            ]
+            .map(|more| (text, more))
+        }) {
+            let units: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            let form = with_text(&format!("/V <FEFF{units}> {more}"));
+            let field = form.field(0).unwrap();
+            let mut now = field.shown(&field.value).to_string();
+            for _ in 0..200 {
+                let mut chars: Vec<char> = now.chars().collect();
+                let from = random(chars.len() + 1);
+                let to = (from + random(3)).min(chars.len());
+                let new: Vec<char> = (0..random(3))
+                    .map(|_| ['x', 'Ж', 'я', '漢', '\n', ' ', 'ü', 'a'][random(8)])
+                    .collect();
+                let cursor: usize = chars[..from].iter().chain(&new).map(|c| c.len_utf8()).sum();
+                chars.splice(from..to, new);
+                let wanted: String = chars.into_iter().collect();
+                now = typed(&form, spot(0), &now, &wanted, cursor).text;
+                let value = FieldValue::text(now.as_str());
+                assert!(
+                    form.accepts(0, &value),
+                    "{now:?} instead of {text:?} {more}"
+                );
+            }
+        }
     }
 
     #[test]

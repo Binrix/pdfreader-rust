@@ -435,6 +435,7 @@ impl App {
                 let before = document.edits.state().clone();
                 if document.edits.withdraw() {
                     self.show_changes(&before);
+                    self.changes_withdrawn();
                     self.notify(&Refusal::Edit(e).to_string());
                 } else {
                     // Only the pictures of some fields were to be drawn, and the pages stay as they are.

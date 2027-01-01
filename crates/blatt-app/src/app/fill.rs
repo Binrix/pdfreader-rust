@@ -363,7 +363,8 @@ impl App {
             FieldValue::Options { chosen, .. } => chosen.first().copied(),
             _ => None,
         };
-        let (before, now) = (before.clone(), before.clone());
+        let value = before.clone();
+        let (before, now) = (value.clone(), value.clone());
         self.filling.active = Some(Active {
             spot,
             before,
@@ -379,6 +380,7 @@ impl App {
         self.filling.last = Some(spot);
         self.hand_over_text();
         self.field_changed();
+        self.tell_boxes(spot, &value);
     }
 
     /// Gives the input of the window the text, with the caret where it belongs, and the keyboard.
@@ -530,7 +532,15 @@ impl App {
         if is_known {
             return;
         }
-        self.tell_limits(spot);
+        // Everything that people can do in a field ends in something that it can have. If not, that
+        // would take all later changes along once it fails.
+        if !edits.form().accepts(spot.field, &value) {
+            debug_assert!(false, "a value that does not fit its field");
+            return self.notify("This cannot be written into the field");
+        }
+        if !self.tell_boxes(spot, &value) {
+            self.tell_limits(spot);
+        }
         let command = FillField::new(spot.field, page, value.clone());
         let mut is_new = false;
         self.edit(|edits| {
@@ -542,6 +552,30 @@ impl App {
         });
         let number = self.last_edit().unwrap_or(0);
         self.filling.stepped = (is_step && is_new).then_some((spot.field, number));
+    }
+
+    /// Tells the user which characters of a field cannot be shown, if there are any. They are still in
+    /// its value, and nobody would know what the boxes mean.
+    fn tell_boxes(&mut self, spot: Spot, value: &FieldValue) -> bool {
+        let form = self.form();
+        let Some((form, field)) = form.and_then(|form| Some((form, form.field(spot.field)?)))
+        else {
+            return false;
+        };
+        let shown = match &field.kind {
+            Kind::Text {
+                is_password: true, ..
+            } => return false,
+            // All of its options are to be seen.
+            Kind::List { options, .. } => options.iter().map(|option| &*option.label).collect(),
+            _ => field.shown(value).to_string(),
+        };
+        let missing = form.unwritable(spot.field, &shown);
+        let has_any = !missing.is_empty();
+        if has_any {
+            self.notify(&fields::Left::Boxes(missing).to_string());
+        }
+        has_any
     }
 
     /// Tells the user once what other programs would do with this form.
@@ -2090,6 +2124,87 @@ mod tests {
         app.type_in("1");
         app.save_and_wait();
         assert_eq!(saved(&file, place::CODE), text("991"));
+    }
+
+    /// Three fields: one with letters that no font has, one with too much text, and a usual one.
+    fn with_odd_texts() -> std::sync::Arc<[u8]> {
+        let widget = "/Type /Annot /Subtype /Widget /F 4 /FT /Tx";
+        let objects = [
+            format!("<< {widget} /Rect [50 340 250 360] /T (a) /V <FEFF014100F30064017A> >>"),
+            format!("<< {widget} /Rect [50 300 250 320] /T (b) /MaxLen 4 /V (abcdefgh) >>"),
+            format!("<< {widget} /Rect [50 260 250 280] /T (c) >>"),
+        ];
+        let entries = format!("{} /Fields [@0 @1 @2]", form::FONTS);
+        let page = ("/MediaBox [0 0 300 400]", &[0, 1, 2][..]);
+        form::file(&entries, &[page], &objects)
+    }
+
+    #[test]
+    fn what_the_file_has_goes_on_without_any_loss() {
+        let (mut app, ui, file) = opened("fill-odd.pdf", &with_odd_texts());
+        ui.window().set_size(PhysicalSize::new(1000, 900));
+        ui.show().unwrap();
+        // Nobody waits for the changed file in between.
+        app.click(spot(0, 0));
+        let boxes = "The font of this form cannot show “Ł”, “ź”, so boxes take their place";
+        assert_eq!(ui.get_notice(), boxes);
+        app = press_in_window(app, &ui, Key::End);
+        app = press_in_window(app, &ui, "x");
+        assert_eq!(ui.get_field_draft(), "Łódźx");
+        app = press_in_window(app, &ui, Key::Return);
+        assert_eq!(ui.get_notice(), boxes);
+
+        app.click(spot(1, 0));
+        app = press_in_window(app, &ui, Key::End);
+        app = press_in_window(app, &ui, "x");
+        assert_eq!(ui.get_notice(), "There is room for 4 characters");
+        app = press_in_window(app, &ui, Key::Backspace);
+        assert_eq!(ui.get_field_draft(), "abcdefg");
+        app = press_in_window(app, &ui, Key::Return);
+
+        app.click(spot(2, 0));
+        app.type_in("usual");
+        // Saved while somebody writes, and then the window closes.
+        app.save_and_wait();
+        assert!(!ui.get_asks_question() && !app.has_field_draft());
+        for (id, words) in [(0, "Łódźx"), (1, "abcdefg"), (2, "usual")] {
+            assert_eq!(app.value_of(id), text(words));
+            assert_eq!(saved(&file, id), text(words));
+        }
+        assert!(app.may_leave(Next::Quit));
+
+        // All of it can be taken back, and closing saves what comes then.
+        app.click(spot(0, 0));
+        for _ in 0..3 {
+            app.run(Command::Undo);
+        }
+        assert_eq!(app.value_of(0), text("Łódź"));
+        app.click(spot(1, 0));
+        app.field_moved(0, 3);
+        app.field_typed("defgh", 0);
+        assert!(!app.may_leave(Next::Quit) && ui.get_asks_question());
+        app.answer(Answer::First);
+        app.wait_until("it is saved", |app| !app.saving_is_busy());
+        assert!(!ui.get_asks_question() && ui.get_error_title().is_empty());
+        for (id, words) in [(0, "Łódź"), (1, "defgh"), (2, "")] {
+            assert_eq!(saved(&file, id), text(words));
+        }
+    }
+
+    #[test]
+    fn nobody_is_told_that_changes_are_there_if_they_are_not() {
+        let (mut app, ui, file) = opened("fill-impossible.pdf", &sample());
+        let before = std::fs::read(&file.0).unwrap();
+        // No window can do that.
+        app.edit(|edits| edits.execute(Box::new(FillField::new(place::LOCKED, 0, text("x")))));
+        assert!(!app.may_leave(Next::Quit) && ui.get_asks_question());
+        app.answer(Answer::First);
+        app.wait_until("it has failed", |app| {
+            !app.saving_is_busy() && !app.document.as_ref().unwrap().edits.is_unsaved()
+        });
+        assert!(!ui.get_asks_question());
+        assert_eq!(app.value_of(place::LOCKED), text("fixed"));
+        assert_eq!(std::fs::read(&file.0).unwrap(), before);
     }
 
     #[test]
