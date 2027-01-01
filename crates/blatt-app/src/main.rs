@@ -32,6 +32,8 @@ mod labels;
 mod licenses;
 mod links;
 mod list;
+mod marking;
+mod marks;
 mod match_list;
 mod match_texts;
 mod near_pages;
@@ -60,6 +62,7 @@ mod text;
 mod texts;
 mod thumbs;
 mod tiles;
+mod touch;
 mod trail;
 mod turns;
 mod versions;
@@ -78,7 +81,8 @@ mod ui {
     slint::include_modules!();
 }
 use ui::{
-    Action, Area, MainWindow, MarkSet, MatchRow, OutlineRow, PointedAt, SidebarTab, ThumbCell,
+    Action, Area, MainWindow, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, SidebarTab,
+    Swatch, ThumbCell,
 };
 
 fn main() -> ExitCode {

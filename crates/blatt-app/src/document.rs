@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use blatt_doc::Pages;
+use blatt_doc::State;
 use blatt_pdf::EditError;
 use blatt_render::{PdfFile, Renderer, Size};
 use blatt_render_hayro::{Error, HayroDoc, HayroRenderer};
@@ -22,6 +22,7 @@ use crate::edits::{Edits, Prepared, Refusal};
 use crate::history::Spots;
 use crate::labels::Labels;
 use crate::links::PageLinks;
+use crate::marking::Lines;
 use crate::match_texts::MatchReader;
 use crate::outline::Outline;
 use crate::page_texts::{self, PageCache, PageReader};
@@ -147,6 +148,13 @@ pub enum Message {
         text: Arc<SelectableText>,
         links: PageLinks,
     },
+    /// The lines of a passage that is to be marked, by the pages of the opened file. Pages without
+    /// text are missing.
+    Lines {
+        /// The number of the passage.
+        passage: u64,
+        lines: Vec<Lines>,
+    },
     /// The copy of this number is done.
     Copied {
         copy: u64,
@@ -162,8 +170,8 @@ pub enum Message {
         generation: u64,
         /// The number of the edit.
         number: u64,
-        /// The pages that it has led to.
-        pages: Pages,
+        /// What it has led to.
+        state: State,
         version: Result<Box<Version>, EditError>,
     },
     /// Saving has ended, one way or the other.

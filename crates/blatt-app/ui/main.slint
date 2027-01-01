@@ -3,11 +3,11 @@ import { Toolbar, Action } from "toolbar.slint";
 import { DocumentView, Area, MarkSet, PointedAt } from "document-view.slint";
 import { Banner, DropHint, LinkTarget, Notice, PrintProgress, AboutDialog, PasswordDialog, QuestionDialog, Answer } from "panels.slint";
 import { StartView, RecentFile } from "start-view.slint";
-import { EditBar } from "edit-bar.slint";
+import { EditBar, MarkTool, Swatch } from "edit-bar.slint";
 import { FindBar } from "find-bar.slint";
 import { Sidebar, SidebarTab, MatchRow, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Answer, Area, MarkSet, MatchRow, OutlineRow, PointedAt, RecentFile, SidebarTab, Theme, ThumbCell }
+export { Action, Answer, Area, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, RecentFile, SidebarTab, Swatch, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -23,6 +23,24 @@ export component MainWindow inherits Window {
     in property <bool> can-undo;
     in property <bool> can-redo;
     in property <int> selected-pages;
+    // Whether the document allows to change its pages and its annotations.
+    in property <bool> may-arrange;
+    in property <bool> may-mark;
+    // What the user marks text with, and the color of each of the tools.
+    in property <MarkTool> mark-tool;
+    in property <color> highlight-color;
+    in property <color> underline-color;
+    in property <color> strike-out-color;
+    // The colors to choose from, and which one is in use; -1 for none of them.
+    in property <[Swatch]> swatches;
+    in property <int> current-swatch: -1;
+    in property <int> selected-marks;
+    // What the tool does, or which markings are selected.
+    in property <string> mark-status;
+    in property <[Area]> mark-frames <=> view.mark-frames;
+    in property <bool> has-mark <=> view.has-mark;
+    // Laid over selected text: with a tool in hand, in its color.
+    out property <color> selection-tint: root.mark-tool == MarkTool.highlight ? root.highlight-color.with-alpha(0.5) : root.mark-tool == MarkTool.underline ? root.underline-color.with-alpha(0.3) : root.mark-tool == MarkTool.strike-out ? root.strike-out-color.with-alpha(0.3) : Theme.selection;
     in property <string> loading;
     // Whether that is the document Blatt was started with.
     in property <bool> starting;
@@ -197,6 +215,7 @@ export component MainWindow inherits Window {
     callback leave-view <=> view.leave-view;
     pure callback pointed-at <=> view.pointed-at;
     callback copy-link-address <=> view.copy-link-address;
+    callback pick-swatch(nth: int);
     // Returns whether the key meant something.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
@@ -325,11 +344,22 @@ export component MainWindow inherits Window {
                 open: root.editing;
                 page: root.page-label;
                 selected-pages: root.selected-pages;
+                may-arrange: root.may-arrange;
+                may-mark: root.may-mark;
+                tool: root.mark-tool;
+                highlight-color: root.highlight-color;
+                underline-color: root.underline-color;
+                strike-out-color: root.strike-out-color;
+                swatches: root.swatches;
+                current-swatch: root.current-swatch;
+                selected-marks: root.selected-marks;
+                mark-status: root.mark-status;
                 can-undo: root.can-undo;
                 can-redo: root.can-redo;
                 unsaved: root.unsaved;
                 saving: root.saving;
                 run(action) => { root.run(action); }
+                pick-swatch(nth) => { root.pick-swatch(nth); }
             }
             find-bar := FindBar {
                 open: root.find-open;
@@ -350,7 +380,7 @@ export component MainWindow inherits Window {
                     has-document: root.has-document;
                     page: root.page - 1;
                     page-count: root.page-count;
-                    editing: root.editing;
+                    editing: root.editing && root.may-arrange;
                     selected-pages: root.selected-pages;
                     run(action) => { root.run(action); }
                     tab-changed => { root.sidebar-changed(); }
@@ -362,6 +392,9 @@ export component MainWindow inherits Window {
                         page: root.page-label;
                         page-count: root.page-count;
                         page-by-page: root.page-by-page;
+                        selection-tint: root.selection-tint;
+                        may-mark: root.editing && root.may-mark;
+                        run(action) => { root.run(action); }
                         copy => { root.run(Action.copy); }
                         select-all => { root.run(Action.select-all); }
                     }

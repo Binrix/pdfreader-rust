@@ -11,6 +11,7 @@ mod expected;
 mod find;
 mod links;
 mod lists;
+mod mark;
 mod matches;
 mod motion;
 mod pages;
@@ -88,6 +89,9 @@ pub struct App {
     copying: Option<select::Copying>,
     links: links::Links,
     editing: edit::Editing,
+    marking: mark::Marking,
+    /// Around the selected markings in view.
+    mark_frames: Rc<VecModel<Area>>,
     selected_pages: PageSet,
     /// The mouse, while its button is held on the thumbnails.
     drag: Option<pages::PageDrag>,
@@ -333,14 +337,15 @@ impl App {
                     text,
                     links,
                 } => self.text_arrived(generation, page, text, links),
+                Message::Lines { passage, lines } => self.lines_arrived(passage, lines),
                 Message::Copied { copy, result } => self.copied(copy, result),
                 Message::Editable { generation, result } => self.editable(generation, result),
                 Message::Revised {
                     generation,
                     number,
-                    pages,
+                    state,
                     version,
-                } => self.revised(generation, number, pages, version),
+                } => self.revised(generation, number, state, version),
                 Message::Saved { generation, saved } => self.saved(generation, saved),
                 #[cfg(windows)]
                 Message::Printing(news) => self.printing_goes_on(news),

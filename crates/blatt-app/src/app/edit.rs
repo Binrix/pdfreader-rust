@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use blatt_doc::{PageRef, Pages, RotatePages, Rotation};
+use blatt_doc::{Annotations, PageRef, Pages, RotatePages, Rotation, State};
 use blatt_pdf::EditError;
 use blatt_render::Size;
 use blatt_view::{Layout, PagePoint, Point, Rect, Revision, Revisions};
@@ -110,16 +110,20 @@ impl App {
         self.editing.is_on = true;
         self.editing.settings = Some(self.settings);
         ui.set_editing(true);
+        let edits = self.document.as_ref().map(|document| &document.edits);
+        let allowed = edits.map(Edits::allowed).unwrap_or_default();
+        ui.set_may_arrange(allowed.pages);
+        ui.set_may_mark(allowed.annotations);
         // That is where the pages are to be selected.
         let sidebar = (ui.get_sidebar_open(), ui.get_sidebar_tab());
-        if sidebar != (true, SidebarTab::Thumbnails) {
+        if allowed.pages && sidebar != (true, SidebarTab::Thumbnails) {
             self.editing.before = Some(sidebar);
             ui.set_sidebar_open(true);
             ui.set_sidebar_tab(SidebarTab::Thumbnails);
         }
         self.view_changed();
         self.show_edits();
-        self.show();
+        self.marks_changed();
     }
 
     /// Hides the tools. What has been changed stays as it is.
@@ -130,6 +134,7 @@ impl App {
         }
         self.selected_pages.clear();
         self.drag = None;
+        self.forget_marks();
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_editing(false);
         if let Some((is_open, tab)) = self.editing.before.take()
@@ -143,6 +148,21 @@ impl App {
         self.show();
     }
 
+    /// Returns whether the pages can be turned, moved and deleted now.
+    pub(super) fn is_arranging(&self) -> bool {
+        let edits = self.document.as_ref().map(|document| &document.edits);
+        self.is_editing() && edits.is_some_and(|edits| edits.allowed().pages)
+    }
+
+    /// Does the same, and tells the user if the document does not allow it.
+    pub(super) fn may_arrange(&mut self) -> bool {
+        let is_arranging = self.is_arranging();
+        if self.is_editing() && !is_arranging {
+            self.notify("The author of this document does not allow changing its pages");
+        }
+        is_arranging
+    }
+
     /// Returns the page the user is on.
     pub(super) fn current_page(&self) -> u32 {
         let page = self.document.as_ref().and_then(|document| {
@@ -154,7 +174,7 @@ impl App {
 
     /// Turns the selected pages clockwise, or the current one if none is selected.
     pub(super) fn rotate(&mut self, by: Rotation) {
-        if !self.is_editing() {
+        if !self.may_arrange() {
             return;
         }
         let pages = self.chosen_pages().into_iter();
@@ -191,7 +211,7 @@ impl App {
         let Some(document) = &mut self.document else {
             return Vec::new();
         };
-        let before = document.edits.pages().clone();
+        let before = document.edits.state().clone();
         if edit(&mut document.edits) {
             self.show_changes(&before)
         } else {
@@ -199,16 +219,27 @@ impl App {
         }
     }
 
-    /// Brings everything in line with the pages, which were like `before` until now. Returns
-    /// those that the edit is about.
-    fn show_changes(&mut self, before: &Pages) -> Vec<u32> {
+    /// Brings everything in line with the document, which was like `before` until now. Returns the
+    /// pages that the edit is about.
+    fn show_changes(&mut self, before: &State) -> Vec<u32> {
         let Some(document) = &mut self.document else {
             return Vec::new();
         };
-        let after = document.edits.pages().clone();
+        let edits = &document.edits;
+        let marked = before.annotations.changed_pages(edits.annotations());
+        let marked = marked
+            .into_iter()
+            .filter_map(|page| edits.map().shown(page));
+        let marked: BTreeSet<u32> = marked.collect();
+        let after = edits.pages().clone();
+        let annotations = &before.annotations;
+        let before = &before.pages;
         let moves = Moves::between(before, &after);
         let moves = moves.as_ref();
-        let revisions = revisions(before, &after, moves, &document.file_sizes);
+        if moves.is_none() && *before == after {
+            return self.show_marked(annotations, marked);
+        }
+        let revisions = revisions(before, &after, moves, &marked, &document.file_sizes);
         let changed: BTreeSet<u32> = revisions
             .pages
             .iter()
@@ -274,11 +305,43 @@ impl App {
             },
             Moves::subjects,
         );
+        let marked: Vec<u32> = marked.into_iter().collect();
+        self.paint_marks(annotations, &marked);
         self.revise_thumbs(&revisions, moves, &subjects);
+        self.prune_marks();
         self.show_labels();
         self.show_edits();
         self.show();
         subjects
+    }
+
+    /// Does the same if nothing but the annotations of the pages `marked` has changed, which were
+    /// like `before`. Everything stays where it is.
+    fn show_marked(&mut self, before: &Annotations, marked: BTreeSet<u32>) -> Vec<u32> {
+        let Some(document) = &mut self.document else {
+            return Vec::new();
+        };
+        let marked: Vec<u32> = marked.into_iter().collect();
+        document.edits.revise(marked.iter().copied());
+        let sizes = document.viewer.sizes();
+        let revision = |&page: &u32| Revision {
+            page,
+            size: sizes[page as usize],
+            quarter_turns: 0,
+        };
+        let revisions = Revisions {
+            origins: None,
+            pages: marked.iter().map(revision).collect(),
+        };
+        let zoom = document.viewer.zoom();
+        let plan = document.viewer.revise(&revisions, zoom, |_, view| view);
+        document.render(plan);
+        document.thumbs.revise(&revisions);
+        self.paint_marks(before, &marked);
+        self.prune_marks();
+        self.show_edits();
+        self.show();
+        marked
     }
 
     /// Takes everything that the window remembers about its pages to where they are now.
@@ -330,7 +393,7 @@ impl App {
         &mut self,
         generation: u64,
         number: u64,
-        pages: Pages,
+        state: State,
         version: Result<Box<Version>, EditError>,
     ) {
         let Some(document) = self.document_of(generation) else {
@@ -339,7 +402,7 @@ impl App {
         match version {
             Ok(version) => {
                 let old = document.latest.replace(*version);
-                document.edits.revised(number, pages);
+                document.edits.revised(number, state);
                 let plan = document.viewer.plan();
                 document.render(plan);
                 #[cfg(feature = "bench")]
@@ -353,7 +416,7 @@ impl App {
             // There is a later edit, which may work or not.
             Err(_) if number != document.edits.number() => {}
             Err(e) => {
-                let before = document.edits.pages().clone();
+                let before = document.edits.state().clone();
                 if document.edits.withdraw() {
                     self.show_changes(&before);
                     self.notify(&Refusal::Edit(e).to_string());
@@ -370,6 +433,7 @@ impl App {
         ui.set_can_undo(edits.is_some_and(|edits| edits.can_undo()));
         ui.set_can_redo(edits.is_some_and(|edits| edits.can_redo()));
         ui.set_selected_pages(self.selected_pages.len() as i32);
+        self.show_mark_tools();
     }
 }
 
@@ -437,8 +501,15 @@ fn size(page: &PageRef, in_file: &[Size]) -> Size {
     turned(size.unwrap_or(document::FALLBACK_PAGE), page.rotation)
 }
 
-/// Compares the pages before and after an edit, `moves` being where they have gone.
-fn revisions(before: &Pages, after: &Pages, moves: Option<&Moves>, in_file: &[Size]) -> Revisions {
+/// Compares the pages before and after an edit, `moves` being where they have gone. Those that are
+/// `marked` have other annotations.
+fn revisions(
+    before: &Pages,
+    after: &Pages,
+    moves: Option<&Moves>,
+    marked: &BTreeSet<u32>,
+    in_file: &[Size],
+) -> Revisions {
     let revision = |(page, new): (u32, &PageRef)| {
         let from = moves.map_or(Some(page), |moves| moves.origin(page));
         let old = from.and_then(|from| before.get(from as usize));
@@ -446,7 +517,8 @@ fn revisions(before: &Pages, after: &Pages, moves: Option<&Moves>, in_file: &[Si
             new.rotation.then(old.rotation.inverse())
         });
         // Of a page that comes back, nobody knows the size.
-        (old != Some(new)).then(|| Revision {
+        let has_changed = old != Some(new) || marked.contains(&page);
+        has_changed.then(|| Revision {
             page,
             size: size(new, in_file),
             quarter_turns: by.quarters(),
@@ -532,7 +604,7 @@ mod tests {
     fn compared(before: &Pages, after: &Pages) -> Revisions {
         let sizes = [PORTRAIT, LANDSCAPE, PORTRAIT, PORTRAIT];
         let moves = Moves::between(before, after);
-        revisions(before, after, moves.as_ref(), &sizes)
+        revisions(before, after, moves.as_ref(), &BTreeSet::new(), &sizes)
     }
 
     fn summary(revisions: &Revisions) -> Vec<(u32, u8, Size)> {
@@ -573,6 +645,19 @@ mod tests {
         // Taking everything back at once turns it as well.
         let all = compared(history.state(), &Pages::from_count(4));
         assert_eq!(summary(&all), [(1, 3, LANDSCAPE), (2, 0, PORTRAIT)]);
+    }
+
+    #[test]
+    fn a_page_with_other_annotations_is_revised_wherever_it_has_gone() {
+        let sizes = [PORTRAIT, LANDSCAPE, PORTRAIT];
+        let before = Pages::from_count(3);
+        let mut history = History::new(before.clone());
+        history.execute(Box::new(MovePages::new([0], 3)));
+        let after = history.state();
+        let moves = Moves::between(&before, after);
+        let marked = BTreeSet::from([0]);
+        let found = revisions(&before, after, moves.as_ref(), &marked, &sizes);
+        assert_eq!(summary(&found), [(0, 0, LANDSCAPE)]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { Theme, Modal } from "theme.slint";
-import { BottomLine, Centered, IconButton, Panel, TextButton } from "controls.slint";
+import { BottomLine, ButtonBase, Centered, IconButton, Panel, TextButton } from "controls.slint";
 import { Action } from "toolbar.slint";
 
 component Separator inherits Rectangle {
@@ -11,19 +11,99 @@ component Separator inherits Rectangle {
     }
 }
 
+// What the user marks text with.
+export enum MarkTool { none, highlight, underline, strike-out }
+
+// A color to mark with.
+export struct Swatch { name: string, color: color }
+
+// A tool to mark with, and the color that it has.
+component MarkButton inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> checked;
+    in property <color> ink;
+    callback clicked <=> button.clicked;
+
+    width: 40px;
+    height: 40px;
+    button := IconButton {
+        label: root.label;
+        shortcut: root.shortcut;
+        icon: root.icon;
+        enabled: root.enabled;
+        checkable: true;
+        checked: root.checked;
+    }
+    Rectangle {
+        y: 32px;
+        width: 20px;
+        height: 4px;
+        border-radius: 2px;
+        background: root.ink;
+        opacity: root.enabled ? 1 : 0.35;
+    }
+}
+
+component SwatchButton inherits ButtonBase {
+    in property <color> ink;
+    in property <string> shortcut;
+
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    checkable: true;
+    // Not only the color tells which one it is.
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        border-width: root.checked ? 2px : 0px;
+        border-color: Theme.ink;
+    }
+    Rectangle {
+        width: root.hovered && !root.checked ? 22px : 20px;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: Theme.ink.with-alpha(0.35);
+        background: root.ink;
+    }
+    Tooltip { text: @markdown("\{root.label + " (" + root.shortcut + ")"}"); }
+}
+
 // The tools for changing the document; takes no space while they are not wanted.
+//
+// With a tool to mark text in hand, or with a marking selected, the colors take the place of the
+// tools for pages.
 export component EditBar inherits Panel {
     in property <bool> open;
     // What the document calls the current page.
     in property <string> page;
     // How many pages are selected in the thumbnails.
     in property <int> selected-pages;
+    // Whether the document allows to change its pages and its annotations.
+    in property <bool> may-arrange;
+    in property <bool> may-mark;
+    in property <MarkTool> tool;
+    in property <color> highlight-color;
+    in property <color> underline-color;
+    in property <color> strike-out-color;
+    in property <[Swatch]> swatches;
+    in property <int> current-swatch;
+    in property <int> selected-marks;
+    in property <string> mark-status;
     in property <bool> can-undo;
     in property <bool> can-redo;
     in property <bool> unsaved;
     in property <bool> saving;
 
+    property <bool> marks: root.tool != MarkTool.none || root.selected-marks > 0;
+
     callback run(action: Action);
+    callback pick-swatch(nth: int);
 
     visible: root.open;
     height: root.open ? root.sharp(48px) : 0px;
@@ -31,7 +111,8 @@ export component EditBar inherits Panel {
     accessible-role: groupbox;
     accessible-label: @tr("Edit");
 
-    HorizontalLayout {
+    // Only once they are wanted, because the first page waits for the whole window.
+    if root.open: HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 6px;
@@ -40,7 +121,7 @@ export component EditBar inherits Panel {
                 label: @tr("Undo");
                 shortcut: "Ctrl+Z";
                 icon: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3";
-                enabled: root.open && root.can-undo;
+                enabled: root.can-undo;
                 clicked => { root.run(Action.undo); }
             }
         }
@@ -49,55 +130,113 @@ export component EditBar inherits Panel {
                 label: @tr("Redo");
                 shortcut: "Ctrl+Y";
                 icon: "M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3";
-                enabled: root.open && root.can-redo;
+                enabled: root.can-redo;
                 clicked => { root.run(Action.redo); }
             }
         }
         Centered { Separator { } }
         Centered {
-            IconButton {
-                label: @tr("Rotate left");
-                shortcut: "Shift+R";
-                icon: "M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5";
-                enabled: root.open;
-                clicked => { root.run(Action.rotate-left); }
+            MarkButton {
+                label: @tr("Highlight text");
+                shortcut: "H";
+                icon: "M8.500 13.500L15 4l4 2.800-6.500 9.500zM8.500 13.500l-1.500 3.500 3 .300 2.500-1";
+                enabled: root.may-mark;
+                checked: root.tool == MarkTool.highlight;
+                ink: root.highlight-color;
+                clicked => { root.run(Action.highlight); }
             }
         }
         Centered {
-            IconButton {
-                label: @tr("Rotate right");
-                shortcut: "R";
-                icon: "M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5";
-                enabled: root.open;
-                clicked => { root.run(Action.rotate-right); }
+            MarkButton {
+                label: @tr("Underline text");
+                shortcut: "U";
+                icon: "M7.500 4v6.500a4.500 4.500 0 0 0 9 0V4";
+                enabled: root.may-mark;
+                checked: root.tool == MarkTool.underline;
+                ink: root.underline-color;
+                clicked => { root.run(Action.underline); }
+            }
+        }
+        Centered {
+            MarkButton {
+                label: @tr("Strike out text");
+                shortcut: "S";
+                icon: "M4.500 10.500h15M16 6.300C15.400 4.600 13.900 4 12 4 9.700 4 8 5 8 7c0 1.400.900 2.400 2.400 3.500M8 14c.500 2 2 3 4 3 2.400 0 4-1.100 4-3.200 0-1.400-.600-2.400-1.800-3.300";
+                enabled: root.may-mark;
+                checked: root.tool == MarkTool.strike-out;
+                ink: root.strike-out-color;
+                clicked => { root.run(Action.strike-out); }
             }
         }
         Centered { Separator { } }
-        Centered {
-            IconButton {
-                label: @tr("Move up");
-                shortcut: "Alt+↑";
-                icon: "M12 19V5M6 11l6-6 6 6";
-                enabled: root.open;
-                clicked => { root.run(Action.move-pages-up); }
+        if root.marks: HorizontalLayout {
+            spacing: 2px;
+            for swatch[i] in root.swatches: Centered {
+                SwatchButton {
+                    label: swatch.name;
+                    shortcut: i + 1;
+                    ink: swatch.color;
+                    checked: i == root.current-swatch;
+                    clicked => { root.pick-swatch(i); }
+                }
             }
         }
-        Centered {
+        if root.marks: Centered {
             IconButton {
-                label: @tr("Move down");
-                shortcut: "Alt+↓";
-                icon: "M12 5v14M6 13l6 6 6-6";
-                enabled: root.open;
-                clicked => { root.run(Action.move-pages-down); }
-            }
-        }
-        Centered {
-            IconButton {
-                label: @tr("Delete");
+                label: @tr("Delete marking");
                 shortcut: "Del";
                 icon: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5";
-                enabled: root.open;
-                clicked => { root.run(Action.delete-pages); }
+                enabled: root.selected-marks > 0;
+                clicked => { root.run(Action.delete-mark); }
+            }
+        }
+        if !root.marks: HorizontalLayout {
+            spacing: 6px;
+            Centered {
+                IconButton {
+                    label: @tr("Rotate left");
+                    shortcut: "Shift+R";
+                    icon: "M4 12a8 8 0 1 0 2.400-5.700M4 4v4.500h4.500";
+                    enabled: root.may-arrange;
+                    clicked => { root.run(Action.rotate-left); }
+                }
+            }
+            Centered {
+                IconButton {
+                    label: @tr("Rotate right");
+                    shortcut: "R";
+                    icon: "M20 12a8 8 0 1 1-2.400-5.700M20 4v4.500h-4.500";
+                    enabled: root.may-arrange;
+                    clicked => { root.run(Action.rotate-right); }
+                }
+            }
+            Centered { Separator { } }
+            Centered {
+                IconButton {
+                    label: @tr("Move up");
+                    shortcut: "Alt+↑";
+                    icon: "M12 19V5M6 11l6-6 6 6";
+                    enabled: root.may-arrange;
+                    clicked => { root.run(Action.move-pages-up); }
+                }
+            }
+            Centered {
+                IconButton {
+                    label: @tr("Move down");
+                    shortcut: "Alt+↓";
+                    icon: "M12 5v14M6 13l6 6 6-6";
+                    enabled: root.may-arrange;
+                    clicked => { root.run(Action.move-pages-down); }
+                }
+            }
+            Centered {
+                IconButton {
+                    label: @tr("Delete");
+                    shortcut: "Del";
+                    icon: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5";
+                    enabled: root.may-arrange;
+                    clicked => { root.run(Action.delete-pages); }
+                }
             }
         }
         // What the tools work on.
@@ -105,7 +244,7 @@ export component EditBar inherits Panel {
             horizontal-stretch: 1;
             min-width: 60px;
             preferred-width: 0px;
-            text: root.selected-pages > 1 ? @tr("{} pages selected", root.selected-pages) : root.selected-pages == 1 ? @tr("1 page selected") : @tr("Page {}", root.page);
+            text: root.mark-status != "" ? root.mark-status : root.selected-pages > 1 ? @tr("{} pages selected", root.selected-pages) : root.selected-pages == 1 ? @tr("1 page selected") : @tr("Page {}", root.page);
             color: Theme.mute;
             font-size: Theme.text;
             vertical-alignment: center;
@@ -117,7 +256,7 @@ export component EditBar inherits Panel {
                 height: 34px;
                 text: root.saving ? @tr("Saving…") : @tr("Save");
                 label: self.text;
-                enabled: root.open && root.unsaved && !root.saving;
+                enabled: root.unsaved && !root.saving;
                 primary: true;
                 clicked => { root.run(Action.save); }
                 Tooltip { text: @markdown("Save (Ctrl+S)"); }

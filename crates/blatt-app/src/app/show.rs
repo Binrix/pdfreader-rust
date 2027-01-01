@@ -125,6 +125,7 @@ impl App {
             let matches = &self.sidebar.matches;
             bench.rows_shown(matches.is_waiting(), matches.size());
         }
+        self.show_mark_frames(&visible);
         self.want_texts(visible, frame.complete);
         self.update_hover();
         self.watch_spot();

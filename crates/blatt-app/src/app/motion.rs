@@ -32,6 +32,9 @@ impl App {
         if command == Command::Open {
             return self.choose_file();
         }
+        if command != Command::Delete {
+            self.marking.goes_on();
+        }
         let Some(document) = &self.document else {
             return;
         };
@@ -60,6 +63,13 @@ impl App {
             Command::Redo => self.redo(),
             Command::RotateRight => self.rotate(Rotation::R90),
             Command::RotateLeft => self.rotate(Rotation::R270),
+            Command::Mark(kind) => self.mark(kind),
+            Command::PickInk(ink) => self.pick_ink(ink),
+            Command::NextMark => self.step_mark(true),
+            Command::PreviousMark => self.step_mark(false),
+            Command::SelectMark => self.select_mark(),
+            Command::DeleteMark => self.delete_mark(),
+            Command::Delete => self.delete(),
             Command::DeletePages => self.delete_pages(),
             Command::MovePagesUp => self.move_pages(Way::Up),
             Command::MovePagesDown => self.move_pages(Way::Down),

@@ -20,6 +20,7 @@ use crate::document::{self, Inbox, Outbox};
 use crate::highlights::Highlights;
 use crate::history::History;
 use crate::keys::{Command, ListKey, Modifiers};
+use crate::marks::Ink;
 use crate::openings::Openings;
 use crate::page_turns::PageTurns;
 use crate::scroll::Scroller;
@@ -55,6 +56,8 @@ pub fn create(
     ui.set_tiles(tiles.images());
     ui.set_tile_areas(tiles.areas());
     ui.set_pages(ModelRc::from(pages.clone()));
+    let mark_frames = Rc::new(VecModel::default());
+    ui.set_mark_frames(ModelRc::from(mark_frames.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sidebar_open(settings.sidebar_open);
     ui.set_sidebar_tab(settings.sidebar_tab.into());
@@ -105,6 +108,8 @@ pub fn create(
         copying: None,
         links: Links::default(),
         editing: Default::default(),
+        marking: Default::default(),
+        mark_frames,
         selected_pages: Default::default(),
         drag: None,
         saving: Default::default(),
@@ -202,6 +207,11 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_hover(|x, y| with_app(|app| app.hover((x, y))));
     ui.on_leave_view(|| with_app(App::leave_view));
+    ui.on_pick_swatch(|nth| {
+        if let Some(ink) = Ink::ALL.get(nth as usize) {
+            with_app(|app| app.pick_ink(*ink));
+        }
+    });
     ui.on_copy_link_address(|| with_app(App::copy_address));
     ui.on_find_edited(|text| with_app(|app| app.find_typed(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));

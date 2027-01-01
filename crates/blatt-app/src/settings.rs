@@ -11,6 +11,7 @@ use std::{fs, io};
 use blatt_view::Arrangement;
 
 use crate::SidebarTab;
+use crate::marks::{Ink, Inks};
 use crate::zoom::ZoomMode;
 
 /// What the sidebar shows.
@@ -60,6 +61,8 @@ pub struct Settings {
     pub sidebar_tab: Tab,
     /// Width of the sidebar in logical pixels.
     pub sidebar_width: f32,
+    /// The colors to mark text with.
+    pub inks: Inks,
     /// Whether Blatt keeps a list of the files opened, and where reading stopped in them.
     pub remembers_files: bool,
 }
@@ -76,6 +79,7 @@ impl Default for Settings {
             sidebar_open: false,
             sidebar_tab: Tab::default(),
             sidebar_width: 240.0,
+            inks: Inks::default(),
             remembers_files: true,
         }
     }
@@ -154,6 +158,9 @@ impl Settings {
                         s.sidebar_width = v as f32;
                     }
                 }
+                "highlight-color" => set_ink(&mut s.inks.highlight, value),
+                "underline-color" => set_ink(&mut s.inks.underline, value),
+                "strikeout-color" => set_ink(&mut s.inks.strike_out, value),
                 "remember-files" => set_flag(&mut s.remembers_files, value),
                 _ => {}
             }
@@ -185,9 +192,23 @@ impl Settings {
         };
         let _ = writeln!(out, "sidebar-tab = {tab}");
         let _ = writeln!(out, "sidebar-width = {}", self.sidebar_width);
+        for (tool, ink) in [
+            ("highlight", self.inks.highlight),
+            ("underline", self.inks.underline),
+            ("strikeout", self.inks.strike_out),
+        ] {
+            let name = ink.name().to_ascii_lowercase();
+            let _ = writeln!(out, "{tool}-color = {name}");
+        }
         let _ = writeln!(out, "remember-files = {}", self.remembers_files);
         out
     }
+}
+
+/// Sets a color to the one of this name, or leaves it if there is none.
+fn set_ink(ink: &mut Ink, name: &str) {
+    let named = |ink: &Ink| ink.name().eq_ignore_ascii_case(name);
+    *ink = Ink::ALL.into_iter().find(named).unwrap_or(*ink);
 }
 
 /// Sets a flag to what `value` says, or leaves it if that is neither true nor false.
@@ -264,6 +285,11 @@ mod tests {
                 sidebar_open: true,
                 sidebar_tab: Tab::Outline,
                 sidebar_width: 312.8,
+                inks: Inks {
+                    highlight: Ink::Blue,
+                    underline: Ink::Red,
+                    strike_out: Ink::Green,
+                },
                 remembers_files: false,
             };
             assert_eq!(Settings::parse(&s.to_text()), s);
@@ -277,7 +303,7 @@ mod tests {
             "\u{0}\u{1}\u{fffd}",
             "=\n==\nzoom",
             "{\"zoom\": 3}",
-            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0\nremember-files = maybe\ntwo-pages = 2\ncover-page =\npage-by-page = yes",
+            "zoom =\nwindow = \nview = x\nmaximized = maybe\ndevice-scale = NaN\nsidebar = 7\nsidebar-tab = x\nsidebar-width = 0\nremember-files = maybe\nhighlight-color = pink\nstrikeout-color =\ntwo-pages = 2\ncover-page =\npage-by-page = yes",
         ] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
         }

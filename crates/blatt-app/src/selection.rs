@@ -195,6 +195,16 @@ impl Selector {
         self.drag.is_some_and(|drag| drag.is_held)
     }
 
+    /// Returns whether it is known what the mouse has selected.
+    pub fn is_settled(&self) -> bool {
+        self.drag.is_none()
+    }
+
+    /// Returns how many clicks have followed each other at last; the third one selects a line.
+    pub fn clicks(&self) -> u32 {
+        self.last_press.map_or(0, |press| press.clicks)
+    }
+
     /// Returns the pages whose text decides what is selected.
     pub fn awaited(&self) -> impl Iterator<Item = u32> + use<> {
         let drag = self.drag;

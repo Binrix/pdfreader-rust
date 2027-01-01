@@ -201,7 +201,8 @@ export component PageField inherits Rectangle {
             }
             // A field for numbers passes letters on, but some of them mean something elsewhere.
             if !root.labelled && !event.modifiers.control && !event.modifiers.alt {
-                if event.text == "e" || event.text == "E" || event.text == "r" || event.text == "R" {
+                let letter = event.text.to-lowercase();
+                if letter == "e" || letter == "r" || letter == "h" || letter == "u" || letter == "s" || letter == "m" {
                     return accept;
                 }
             }

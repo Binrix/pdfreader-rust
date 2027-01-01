@@ -94,11 +94,40 @@ impl App {
             let text = document.page_texts.get(page.index);
             let areas = chars.zip(text).map(|(chars, text)| text.areas(chars));
             for r in areas.iter().flatten() {
-                let color = theme.get_selection();
+                let color = ui.get_selection_tint();
                 if let Some(on_page) = clip.intersection(&in_window(page.rect)) {
                     let alpha = f32::from(color.alpha()) / 255.0;
                     out.blend(area(r), on_page, rgb(color), alpha);
                 }
+            }
+        }
+
+        // The corners of the frames around selected markings are hard to predict.
+        let width = (2.0 * f64::from(self.view.scale)).ceil() + 1.0;
+        let pages = frame.pages.first().zip(frame.pages.last());
+        let visible = pages.map_or(0..0, |(first, last)| first.index..last.index + 1);
+        let frames = self.mark_frames(&visible);
+        let document = self.document.as_ref()?;
+        out.shows_markings = !frames.is_empty();
+        for r in frames.into_iter().map(in_window) {
+            let outer = r.inflate(1.0, 1.0);
+            for side in [
+                Rect::new(outer.x, outer.y, outer.width, width + 1.0),
+                Rect::new(
+                    outer.x,
+                    outer.bottom() - width - 1.0,
+                    outer.width,
+                    width + 1.0,
+                ),
+                Rect::new(outer.x, outer.y, width + 1.0, outer.height),
+                Rect::new(
+                    outer.right() - width - 1.0,
+                    outer.y,
+                    width + 1.0,
+                    outer.height,
+                ),
+            ] {
+                out.ignore_within(side, clip);
             }
         }
 

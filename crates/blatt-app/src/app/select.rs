@@ -29,7 +29,9 @@ const NOTICE: Duration = Duration::from_secs(5);
 pub struct Mouse {
     /// Position in logical pixels of the view; can be outside of it.
     at: (f32, f32),
-    /// Where the button went down, if that can become a click that follows a link.
+    /// Where the button went down, in the same way.
+    start: (f32, f32),
+    /// The place in the opened file that is there, if that can become a click that follows a link.
     click: Option<PagePoint>,
     /// Whether it still is where it went down on a link.
     rests_on_link: bool,
@@ -60,7 +62,7 @@ pub struct Copying {
 }
 
 /// Counts pages for the user.
-fn in_pages(count: u32) -> String {
+pub fn in_pages(count: u32) -> String {
     match count {
         1 => "1 page".into(),
         _ => format!("{count} pages"),
@@ -83,12 +85,15 @@ impl App {
         let is_repeated = self.selector.is_repeated(at, now);
         // Can move the view, so this comes before everything else.
         self.settle_click(is_repeated);
+        self.forget_marked_word(is_repeated);
+        self.marking.goes_on();
         let Some(point) = self.page_point(at) else {
             return;
         };
         self.selector.press(at, now, point, extend);
         self.mouse = Some(Mouse {
             at,
+            start: at,
             click: (!is_repeated && !extend).then_some(point),
             rests_on_link: self.link_at(at).is_some(),
             edge: EdgeScroll::new(at),
@@ -113,10 +118,18 @@ impl App {
         }
     }
 
-    /// Ends selecting; what is selected stays. If that is nothing, it was a click.
+    /// Ends selecting; what is selected stays, or is marked if there is a tool for that in hand. If
+    /// that is nothing, it was a click.
     pub fn release(&mut self) {
         let mouse = self.mouse;
         self.cancel_press();
+        let has_moved = mouse.is_some_and(|mouse| {
+            let (at, start) = (mouse.at, mouse.start);
+            (at.0 - start.0).hypot(at.1 - start.1) > CLICK_DISTANCE
+        });
+        if mouse.is_some() && self.use_tool(has_moved) {
+            return;
+        }
         if let Some(Mouse {
             click: Some(pressed),
             at,
@@ -160,8 +173,8 @@ impl App {
         })
     }
 
-    /// Leaves the innermost of what is going on: a long copy, moving pages with the mouse, or the
-    /// selection of text or pages.
+    /// Leaves the innermost of what is going on: a long copy or marking, moving pages with the
+    /// mouse, the selection of text or markings, the tool in hand, or the selection of pages.
     ///
     /// Returns `false` if there is neither. With the keyboard `in_search`, its field or its list,
     /// the search is what the user wants to leave, and the selection stays.
@@ -171,6 +184,10 @@ impl App {
             self.notify("Copying was cancelled");
             return true;
         }
+        if self.stop_marking() {
+            self.notify("Marking was cancelled");
+            return true;
+        }
         if self.cancel_drag() {
             return true;
         }
@@ -178,7 +195,7 @@ impl App {
             return false;
         }
         if self.selector.span().is_none() {
-            return self.deselect_pages();
+            return self.leave_marks() || self.leave_tool() || self.deselect_pages();
         }
         self.mouse = None;
         self.selector.clear();
@@ -316,10 +333,7 @@ impl App {
         if let Some(bench) = &mut self.bench {
             bench.text_arrived();
         }
-        self.text_version = self.text_version.wrapping_add(1);
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_text_version(self.text_version);
-        }
+        self.texts_changed();
         let is_awaited = self.selector.awaited().any(|p| p == page);
         let is_selected = self
             .selector
@@ -330,6 +344,15 @@ impl App {
         self.wanted_texts.retain(|&p| p != page);
         self.update_hover();
         self.follow_click();
+        self.go_on_marking();
+    }
+
+    /// Has the window ask again what is under the mouse.
+    pub(super) fn texts_changed(&mut self) {
+        self.text_version = self.text_version.wrapping_add(1);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_text_version(self.text_version);
+        }
     }
 
     /// Copies the selected text; the clipboard gets it as soon as it has been read.
@@ -415,7 +438,7 @@ impl App {
     }
 
     /// Shows a short message, for good if no time is given.
-    fn show_notice(&mut self, text: &str, time: Option<Duration>) {
+    pub(super) fn show_notice(&mut self, text: &str, time: Option<Duration>) {
         // The check of all frames does not know what is below it.
         #[cfg(feature = "pixel-check")]
         if self.check.is_some() {

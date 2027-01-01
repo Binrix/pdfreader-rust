@@ -228,47 +228,14 @@ fn gather(
         .filter(|&i| excerpts[i].get().is_none())
         .map(|i| first + i as u32)
         .collect();
-    let failed = AtomicUsize::new(0);
-    if !unread.is_empty() {
-        let doc = source.document().ok_or(CopyError::Unreadable)?;
-        let taken = AtomicUsize::new(0);
-        let work = || {
-            let pages = std::iter::from_fn(|| {
-                let nth = taken.fetch_add(1, Ordering::Relaxed);
-                let page = unread.get(nth).filter(|_| is_wanted())?;
-                Some(map.in_file(*page)? as usize)
-            });
-            doc.for_each_page_text(pages, |page, text| {
-                if text.is_err() {
-                    failed.fetch_add(1, Ordering::Relaxed);
-                }
-                let text = SelectableText::new(text.unwrap_or_default());
-                let page = map.shown(page as u32);
-                if page.is_some_and(|page| keep(page, &text)) {
-                    ControlFlow::Continue(())
-                } else {
-                    // The other threads need not go on either.
-                    taken.fetch_max(unread.len(), Ordering::Relaxed);
-                    ControlFlow::Break(())
-                }
-            });
-        };
-        thread::scope(|scope| {
-            for _ in 1..search_threads().min(unread.len()) {
-                let _ = thread::Builder::new()
-                    .name("copy".into())
-                    .spawn_scoped(scope, work);
-            }
-            work();
-        });
-    }
+    let failed = read_pages(source, map, &unread, is_wanted, &keep);
+    let failed = failed.ok_or(CopyError::Unreadable)?;
     if !is_wanted() {
         return Ok(None);
     }
     if size.into_inner() > limit {
         return Err(CopyError::TooLong);
     }
-    let failed = failed.into_inner();
     let (text, unknown) = join(excerpts.into_iter().filter_map(OnceLock::into_inner));
     if text.is_empty() {
         return Err(if failed > 0 {
@@ -282,6 +249,55 @@ fn gather(
         failed,
     };
     Ok(Some((text, copied)))
+}
+
+/// Reads the text of these `pages` of the window on several threads and hands each to `keep`, which
+/// returns whether to go on. So does `is_wanted`.
+///
+/// Returns how many could not be read and came without text, or `None` if that goes for the whole
+/// document.
+pub fn read_pages(
+    source: &Source,
+    map: &PageMap,
+    pages: &[u32],
+    is_wanted: &(dyn Fn() -> bool + Sync),
+    keep: &(dyn Fn(u32, &SelectableText) -> bool + Sync),
+) -> Option<usize> {
+    if pages.is_empty() {
+        return Some(0);
+    }
+    let doc = source.document()?;
+    let (taken, failed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let work = || {
+        let wanted = std::iter::from_fn(|| {
+            let nth = taken.fetch_add(1, Ordering::Relaxed);
+            let page = pages.get(nth).filter(|_| is_wanted())?;
+            Some(map.in_file(*page)? as usize)
+        });
+        doc.for_each_page_text(wanted, |page, text| {
+            if text.is_err() {
+                failed.fetch_add(1, Ordering::Relaxed);
+            }
+            let text = SelectableText::new(text.unwrap_or_default());
+            let page = map.shown(page as u32);
+            if page.is_some_and(|page| keep(page, &text)) {
+                ControlFlow::Continue(())
+            } else {
+                // The other threads need not go on either.
+                taken.fetch_max(pages.len(), Ordering::Relaxed);
+                ControlFlow::Break(())
+            }
+        });
+    };
+    thread::scope(|scope| {
+        for _ in 1..search_threads().min(pages.len()) {
+            let _ = thread::Builder::new()
+                .name("read".into())
+                .spawn_scoped(scope, work);
+        }
+        work();
+    });
+    Some(failed.into_inner())
 }
 
 /// Joins pages with line breaks and returns whether most of the characters are unknown.
