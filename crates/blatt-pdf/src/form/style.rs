@@ -1,11 +1,13 @@
 //! How a field looks apart from what is in it: its box, border, colors, and how text is set in it.
 
+use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::dict::keys::{BORDER, RECT};
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Rect, String as PdfString};
 use hayro_syntax::page::Page;
 
 use crate::annotation::from_page;
 use crate::changes::Quad;
+use crate::write;
 
 /// Largest and smallest font that a field can ask for.
 const MOST: f32 = 300.0;
@@ -70,34 +72,38 @@ pub struct Instructions {
 impl Instructions {
     /// Reads the operators of `/DA`. What comes last counts, as some programs write it twice.
     pub fn read(text: &[u8]) -> Self {
-        let text = String::from_utf8_lossy(text);
         let (mut font, mut size, mut ink) = (Vec::new(), 0.0, None);
-        let mut operands: Vec<&str> = Vec::new();
-        for token in text.split_whitespace() {
-            let count = match token {
-                "Tf" => 2,
-                "g" => 1,
-                "rg" => 3,
-                "k" => 4,
-                _ => {
-                    operands.push(token);
+        // They are written like the content of a page.
+        let mut all = UntypedIter::new(text);
+        while let Some(instruction) = all.next() {
+            let operands: Vec<&Object<'_>> = instruction.operands().collect();
+            let count = match &**instruction.operator {
+                b"Tf" => {
+                    if let [.., Object::Name(name), Object::Number(number)] = &operands[..] {
+                        font = name.as_ref().to_vec();
+                        size = number.as_f32();
+                    }
                     continue;
                 }
+                b"g" => 1,
+                b"rg" => 3,
+                b"k" => 4,
+                _ => continue,
             };
-            let start = operands.len().saturating_sub(count);
-            let own = operands.split_off(start);
-            operands.clear();
-            let numbers: Vec<f32> = own.iter().filter_map(|n| n.parse().ok()).collect();
-            let numbers = numbers.iter().filter(|n| n.is_finite()).count();
-            match &own[..] {
-                [name, number] if token == "Tf" && numbers == 1 => {
-                    font = unescaped(name.trim_start_matches('/'));
-                    size = number.parse().unwrap_or(0.0);
+            let own = &operands[operands.len().saturating_sub(count)..];
+            let numbers = own.iter().filter_map(|operand| match operand {
+                Object::Number(number) => Some(number.as_f64().clamp(0.0, 1.0)),
+                _ => None,
+            });
+            let numbers: Vec<f64> = numbers.collect();
+            if numbers.len() == count {
+                let mut written = Vec::new();
+                for number in numbers {
+                    write::decimal(&mut written, number);
                 }
-                own if token != "Tf" && numbers == count => {
-                    ink = Some(format!("{} {token}", own.join(" ")));
-                }
-                _ => {}
+                let numbers = String::from_utf8_lossy(&written);
+                let operator = String::from_utf8_lossy(instruction.operator);
+                ink = Some(format!("{} {operator}", numbers.trim_start()));
             }
         }
         Self {
@@ -106,13 +112,6 @@ impl Instructions {
             ink: ink.unwrap_or_else(|| "0 g".into()),
         }
     }
-}
-
-/// Returns a name without the numbers that stand for some of its characters.
-fn unescaped(name: &str) -> Vec<u8> {
-    let data = format!("/{name}");
-    let name: Option<Name<'_>> = hayro_syntax::object::FromBytes::from_bytes(data.as_bytes());
-    name.map_or_else(Vec::new, |name| name.as_ref().to_vec())
 }
 
 impl Style {
@@ -310,8 +309,23 @@ mod tests {
         // As in the forms of the IRS.
         let twice = read("/ZaDb 5.6 Tf 0 g /ZaDb 6 Tf 0.000 0.000 0.502 rg ");
         assert_eq!((&twice.font[..], twice.size), (&b"ZaDb"[..], 6.0));
-        assert_eq!(twice.ink, "0.000 0.000 0.502 rg");
+        assert_eq!(twice.ink, "0 0 0.502 rg");
         assert_eq!(read("/A#20B 0 Tf").font, b"A B");
+    }
+
+    #[test]
+    fn instructions_need_no_spaces_where_something_else_ends_them() {
+        for text in [
+            "0 0 1 rg/Helv 9 Tf",
+            "/Helv 9 Tf%blue\n0 0 1 rg",
+            "[1 2]0 d(x)Tj/Helv 9 Tf<41>Tj 0 0 1 rg",
+            "\0/Helv\x0C9 Tf\x000 0 1 rg\r",
+            "/Tx BMC 0 0 1 rg/Helv 9 Tf 2 Tr EMC",
+        ] {
+            let read = Instructions::read(text.as_bytes());
+            let found = (&read.font[..], read.size, &read.ink[..]);
+            assert_eq!(found, (&b"Helv"[..], 9.0, "0 0 1 rg"), "{text:?}");
+        }
     }
 
     #[test]
@@ -327,7 +341,7 @@ mod tests {
             let read = Instructions::read(text.as_bytes());
             assert_eq!((read.size, &*read.ink), (0.0, "0 g"), "{text}");
         }
-        assert_eq!(Instructions::read(b"/F 1e9 Tf").size, MOST);
+        assert_eq!(Instructions::read(b"/F 99999 Tf").size, MOST);
         assert_eq!(Instructions::read(b"/F -5 Tf").size, 0.0);
     }
 }
