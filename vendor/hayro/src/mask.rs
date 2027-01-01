@@ -1,9 +1,18 @@
+// Changed for Blatt: groups without an effect of their own get no layer. See vendor/README.md.
+
 use crate::{GlobalState, Renderer, convert_blend_mode, derive_settings};
 use hayro_interpret::{BlendMode, CacheKey, MaskType, SoftMask};
 use kurbo::Rect;
 use vello_cpu::color::palette::css::BLACK;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::{Mask, Pixmap, RenderSettings};
+
+/// A transparency group that is being drawn.
+pub(crate) struct Group {
+    /// Whether it is drawn apart from what is below.
+    has_layer: bool,
+    knockout: bool,
+}
 
 impl Renderer<'_> {
     pub(super) fn apply_soft_mask(&mut self, mask: Option<&SoftMask<'_>>) {
@@ -31,7 +40,26 @@ impl Renderer<'_> {
         opacity: f32,
         mask: Option<SoftMask<'_>>,
         blend_mode: BlendMode,
+        isolated: bool,
+        knockout: bool,
     ) {
+        // Without any of these, a group looks the same as its elements do on their own. Drawn
+        // directly, they blend with what is below the group, as they should. Only inside of a
+        // knockout group, they must not blend with the elements before them.
+        let has_layer = isolated
+            || knockout
+            || opacity < 1.0
+            || mask.is_some()
+            || blend_mode != BlendMode::Normal
+            || self.groups.last().is_some_and(|group| group.knockout);
+        self.groups.push(Group {
+            has_layer,
+            knockout,
+        });
+        if !has_layer {
+            return;
+        }
+
         let settings = *self.ctx.render_settings();
         let global = self.global;
         self.ctx.push_layer(
@@ -53,7 +81,9 @@ impl Renderer<'_> {
     }
 
     pub(super) fn pop_transparency_group(&mut self) {
-        self.ctx.pop_layer();
+        if self.groups.pop().is_some_and(|group| group.has_layer) {
+            self.ctx.pop_layer();
+        }
     }
 }
 

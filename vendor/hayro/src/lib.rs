@@ -1,3 +1,5 @@
+// Changed for Blatt: passes on what kind of group it is. See vendor/README.md.
+
 /*!
 A crate for rendering PDF files.
 
@@ -105,6 +107,7 @@ pub(crate) struct Renderer<'a> {
     pub(crate) inside_pattern: bool,
     pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
     pub(crate) in_type3_glyph: bool,
+    pub(crate) groups: Vec<mask::Group>,
 }
 
 impl<'r> Renderer<'r> {
@@ -115,6 +118,7 @@ impl<'r> Renderer<'r> {
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
             in_type3_glyph: false,
+            groups: Vec::new(),
         }
     }
 
@@ -163,10 +167,10 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         opacity: f32,
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
-        _: bool,
-        _: bool,
+        isolated: bool,
+        knockout: bool,
     ) {
-        Self::push_transparency_group(self, opacity, mask, blend_mode);
+        Self::push_transparency_group(self, opacity, mask, blend_mode, isolated, knockout);
     }
 
     fn pop_clip(&mut self) {
