@@ -83,7 +83,7 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 
 ### Markierung
 
-- **Der Textmarker** multipliziert seine Farbe mit der Seite, damit der Text durchscheint. Das Erscheinungsbild darf dafür keine Transparenzgruppe sein: hayro rechnet eine Gruppe für sich allein, und die Markierung würde den Text verdecken. Der Versuch hatte diesen Fehler. Er fiel nicht auf, weil dort nur gezählt wurde, ob sich Pixel ändern, und nicht, wie.
+- **Der Textmarker** multipliziert seine Farbe mit der Seite, damit der Text durchscheint. Das Erscheinungsbild ist dafür keine Transparenzgruppe: Das veröffentlichte hayro rechnet eine Gruppe für sich allein, und die Markierung würde in anderen Programmen, die es benutzen, den Text verdecken. Blatt selbst zeichnet auch solche Gruppen richtig, siehe [vendor/README.md](../vendor/README.md#hayro). Der Versuch hatte diesen Fehler. Er fiel nicht auf, weil dort nur gezählt wurde, ob sich Pixel ändern, und nicht, wie.
 - **Linien** decken. Ihre Lage kommt aus der Höhe der Textzeile, schräg laufender Text bekommt also schräge Linien.
 - **Flächen** (`Quad`) sind Vierecke in Leserichtung und dürfen schräg liegen. Alle Flächen einer Markierung werden auf einmal gefüllt, damit überlappende Zeilen nicht doppelt gefärbt sind.
 - **Ohne Angaben zur Person:** Eine neue Markierung nennt weder Verfasser noch Datum.

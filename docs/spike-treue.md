@@ -107,7 +107,7 @@ Die Dateien mit verschobener Xref öffnen beide fehlerfrei. Dass PDFium abgeschn
 
 | Befund | Dateien | Upstream |
 |---|---|---|
-| Nicht isolierte Gruppen werden wie isolierte gerendert. Ein Blend-Modus innerhalb der Gruppe mischt dann nicht mit dem Hintergrund der Seite: Cyan statt Grün, verdeckter Text statt sichtbarem Text. | knockout_blend_multiply, nonisolated_blend_smask | PR #1395 „Support knockout groups“ offen. Seit #1807 werden die Flags an vello_cpu durchgereicht, umgesetzt sind sie dort noch nicht. |
+| Nicht isolierte Gruppen werden wie isolierte gerendert. Ein Blend-Modus innerhalb der Gruppe mischt dann nicht mit dem Hintergrund der Seite: Cyan statt Grün, verdeckter Text statt sichtbarem Text. | knockout_blend_multiply, nonisolated_blend_smask | PR #1395 „Support knockout groups“ offen. Seit #1807 werden die Flags an vello_cpu durchgereicht, umgesetzt sind sie dort noch nicht. Blatt zeichnet `nonisolated_blend_smask` seit dem 1. Januar 2027 mit einer eigenen Kopie richtig, siehe [vendor/README.md](../vendor/README.md#hayro). |
 | Knockout fehlt. In der getesteten Datei rendert PDFium es ebenfalls falsch, deshalb zeigt der Vergleich keinen Unterschied. | knockout_isolated_overlap | PR #1395 |
 | `B`/`b` mit Alpha legt die Kontur über die eigene Füllung. Die Spezifikation verlangt, beides wie eine Knockout-Gruppe zu behandeln. | SelfIntersecting-Transparency, alphatrans | Issue #1585 offen |
 | AES-256-Datei mit `StmF`/`StrF` = Identity, bei der nur eingebettete Dateien verschlüsselt sind (`EFF`), lässt sich nicht öffnen. | pdfjs-encrypted-attachment | kein Issue gefunden; #1910 und #1911 (Identity-Filter) sind in 0.10.0 bereits enthalten |
