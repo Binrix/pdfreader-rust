@@ -25,6 +25,18 @@ pub fn decode_text(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| pdf_doc_char(b)).collect()
 }
 
+/// Encodes a text so that [`decode_text`] and all other readers get it back: as it is if it is plain
+/// ASCII, and otherwise in UTF-16.
+pub fn encode_text(text: &str) -> Vec<u8> {
+    // Some control characters mean something else in PDFDocEncoding.
+    let is_plain = |b: u8| matches!(b, b'\t' | b'\n' | b'\r' | b' '..=b'~');
+    if text.bytes().all(is_plain) {
+        return text.into();
+    }
+    let units = text.encode_utf16().flat_map(u16::to_be_bytes);
+    [0xFE, 0xFF].into_iter().chain(units).collect()
+}
+
 /// Returns the character that `b` stands for in PDFDocEncoding.
 pub fn pdf_doc_char(b: u8) -> char {
     const LOW: [char; 8] = [
@@ -55,6 +67,15 @@ mod tests {
         assert_eq!(decode_text(&[0xFE, 0xFF, 0x00, 0xDC, 0x00, 0x62]), "Üb");
         assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF, 0xC3, 0xA4]), "ä");
         assert_eq!(decode_text(&[0x84, 0xA0, 0xE4]), "—€ä");
+    }
+
+    #[test]
+    fn every_text_can_be_encoded() {
+        assert_eq!(encode_text("Why?\r(1)"), b"Why?\r(1)");
+        assert_eq!(encode_text("ü"), [0xFE, 0xFF, 0x00, 0xFC]);
+        for text in ["", "þÿ", "\u{18}", "Grün, 漢字 and 🙂\n"] {
+            assert_eq!(decode_text(&encode_text(text)), text);
+        }
     }
 
     #[test]

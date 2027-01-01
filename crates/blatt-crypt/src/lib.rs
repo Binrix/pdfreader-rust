@@ -18,7 +18,7 @@ mod key;
 mod password;
 
 pub use cipher::{Cipher, random};
-pub use encoding::{decode_text, pdf_doc_char};
+pub use encoding::{decode_text, encode_text, pdf_doc_char};
 pub use encryption::Encryption;
 pub use key::Key;
 
