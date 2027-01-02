@@ -318,6 +318,42 @@ function New-MarkedPdf([string]$name, $kind) {
     ) (Get-IdEntry $id)
 }
 
+# Writes a page with a form: a field with text in it, two buttons of which one can be on, and some
+# options to choose from.
+function New-FormPdf([string]$name, $kind, [string]$user) {
+    $id = Get-Fixed "$name id" 16
+    $lock = New-Lock $name $kind $user $owner $id
+    $string = { param([int]$number, [string]$text) Get-String $lock $kind $number $text }
+    $widget = '<< /Type /Annot /Subtype /Widget /F 4 /MK << /BC [0 0 0] >>'
+    $picture = {
+        param([int]$number, [int]$width, [string]$content)
+        , (Get-Stream (Protect-Bytes $lock $kind $number $latin.GetBytes($content)) (
+            "/Type /XObject /Subtype /Form /BBox [0 0 $width 20] " +
+            '/Resources << /Font << /Helv 3 0 R >> >> '))
+    }
+    $options = (@('First', 'Second', 'Third') | ForEach-Object { & $string 14 $_ }) -join ' '
+    Write-Pdf $name @(
+        '<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>',
+        '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+        ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 7 0 R ' +
+            '/Annots [8 0 R 11 0 R 12 0 R 14 0 R] >>'),
+        ('<< /Fields [8 0 R 10 0 R 14 0 R] /DR << /Font << /Helv 3 0 R >> >> ' +
+            "/DA $(& $string 5 '/Helv 12 Tf 0 g') >>"),
+        $lock.Dict,
+        (Get-Stream (Protect-Bytes $lock $kind 7 $latin.GetBytes('0 g 20 20 160 30 re f'))),
+        ("$widget /Rect [20 250 180 270] /FT /Tx /T $(& $string 8 'name') " +
+            "/TU $(& $string 8 'Your name') /V $(& $string 8 'Old value') /AP << /N 9 0 R >> >>"),
+        (& $picture 9 160 '/Tx BMC q BT /Helv 12 Tf 0 g 2 6 Td (Old value) Tj ET Q EMC'),
+        "<< /FT /Btn /Ff 49152 /T $(& $string 10 'side') /Kids [11 0 R 12 0 R] >>",
+        "$widget /Parent 10 0 R /Rect [20 220 40 240] /AS /Off /AP << /N << /left 13 0 R >> >> >>",
+        "$widget /Parent 10 0 R /Rect [50 220 70 240] /AS /Off /AP << /N << /right 13 0 R >> >> >>",
+        (& $picture 13 20 'q BT /Helv 14 Tf 5 5 Td (X) Tj ET Q'),
+        ("$widget /Rect [20 190 180 210] /FT /Ch /Ff 131072 /T $(& $string 14 'choice') " +
+            "/Opt [$options] >>")
+    ) (Get-IdEntry $id)
+}
+
 $filters = '/CF << /StdCF << /CFM /{0} /AuthEvent /DocOpen /Length {1} >> >> /StmF /StdCF /StrF /StdCF'
 $rc4Short = @{ V = 1; R = 2; Bytes = 5 }
 $rc4      = @{ V = 2; R = 3; Bytes = 16 }
@@ -359,4 +395,12 @@ New-LockedPdf 'aes-128-no-changes' $aes '' $owner
 $bans = $all - 8 - 1024
 New-LockedPdf 'rc4-128-open' $rc4 '' $owner @()
 New-LockedPdf 'aes-256-open' $aesLong '' $owner
+# The first one of these lets people fill in its form and nothing else, and the last one everything
+# but that.
+$bans = $all - 32 - 8 - 1024
+New-FormPdf 'rc4-128-form' $rc4 ''
+$bans = $all
+New-FormPdf 'aes-128-form' $aes $user
+$bans = $all - 32 - 256
+New-FormPdf 'aes-256-form' $aesLong ''
 Get-ChildItem $Out -Filter *.pdf | ForEach-Object { '{0,8}  {1}' -f $_.Length, $_.Name }

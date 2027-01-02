@@ -53,6 +53,21 @@ fn lines() -> String {
         .collect()
 }
 
+/// Two fields of a form on every page, one to write in and one to tick. They are not in the list of the
+/// form, so they have a picture only once somebody has filled them in.
+///
+/// They are yellow, which nobody takes for paper that shines through at the edge of a page.
+fn fields(page: usize, width: f64) -> String {
+    let (left, looks) = (width / 2.0, "/MK << /BC [0 0.4 0] /BG [1 1 0] >>");
+    format!(
+        "<< /Subtype /Widget /FT /Tx /T (text {page}) /Rect [{left} 64 {} 84] /F 4 {looks} \
+         /DA (/Helv 12 Tf 0 g) >> \
+         << /Subtype /Widget /FT /Btn /T (box {page}) /Rect [{left} 40 {} 56] /F 4 {looks} >>",
+        left + 120.0,
+        left + 16.0
+    )
+}
+
 /// A document with pages of `sizes` in turn; `content` gets the page and its size.
 fn pdf(
     pages: usize,
@@ -72,8 +87,9 @@ fn pdf(
             "/MediaBox [0 0 {width} {height}] /Rotate {rotate} /Annots [\
              << /Subtype /Link /Rect [0 {middle} {width} {height}] /Dest [{next} /XYZ 0 300 0] >> \
              << /Subtype /Link /Rect [0 {} {width} {middle}] \
-                /A << /S /URI /URI (https://example.org/a/page/on/the/web) >> >> {bare}]",
-            middle - 90.0
+                /A << /S /URI /URI (https://example.org/a/page/on/the/web) >> >> {bare} {}]",
+            middle - 90.0,
+            fields(page, width)
         );
         (entries, content(page, width, height))
     }))
@@ -124,6 +140,7 @@ fn check(folder: &Path, pdf: &Path, percent: u32, page: u32, arrangement: &str) 
         ("TARGETS", 1),
         ("MARKINGS", 1),
         ("NOTES", 1),
+        ("FIELDS", 2),
         ("LISTS", 1),
     ] {
         let line = report.lines().find(|l| l.starts_with(name));

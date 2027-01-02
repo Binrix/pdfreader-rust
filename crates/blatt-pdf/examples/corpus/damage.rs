@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use blatt_pdf::{
-    Annotation, Changes, Edit, Markup, MarkupKind, Note, Original, PdfFile, Quad, Revised,
+    Annotation, Changes, Edit, FieldKind, FieldValue, Markup, MarkupKind, Note, Original, PdfFile,
+    Quad, Revised,
 };
 use blatt_testkit::damage::Damage;
 
@@ -83,6 +84,17 @@ fn write_all(file: &PdfFile) -> Vec<String> {
                 change.revised.insert(existing.index, revised);
             }
         }
+    }
+    changes.draws_fields = true;
+    let form = original.form();
+    for (field, id) in form.fields.iter().zip(0..) {
+        let value = match &field.kind {
+            _ if !field.is_open() => continue,
+            FieldKind::Text { .. } => FieldValue::text("7"),
+            FieldKind::CheckBox | FieldKind::Radio { .. } => field.clicked(0, &field.value),
+            _ => FieldValue::option((!field.kind.options().is_empty()).then_some(0)),
+        };
+        changes.fields.insert(id, value);
     }
     let appended = original.append(&changes);
     let checked = appended.and_then(|file| original.check(&changes, &file));

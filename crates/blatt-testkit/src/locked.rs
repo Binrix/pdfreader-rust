@@ -1,8 +1,8 @@
 //! Encrypted PDF files that need a password.
 //!
 //! `tools/make-locked-pdfs.ps1` has written them, with the hashes and ciphers of .NET and Windows.
-//! They forbid printing and copying, and all but [`ATTACHMENT`], [`MIXED`], [`BOOK`] and
-//! [`MARKED`] have two pages with text, an outline, page labels and links.
+//! They forbid printing and copying, and all but [`ATTACHMENT`], [`MIXED`], [`BOOK`], [`MARKED`]
+//! and [`FORMS`] have two pages with text, an outline, page labels and links.
 
 /// The password for users of all files, which leaves the bans in place.
 pub const USER: &str = "Schlüssel";
@@ -52,6 +52,28 @@ pub const MARKED: [(&str, &[u8]); 2] = [
 ];
 /// What these files say about the marking: who has made it, the comment and the answer.
 pub const COMMENT: [&str; 3] = ["The author", "The comment", "The answer"];
+
+/// Files with a form: a field with a text, [`FORM_VALUE`], two buttons, and a choice of three. The
+/// first and the last one open without a password. The first one lets people fill in the form and do
+/// nothing else, and the last one turn and move its pages only.
+pub const FORMS: [(&str, &str, &[u8]); 3] = [
+    (
+        "RC4, 128 bits",
+        "",
+        include_bytes!("locked/rc4-128-form.pdf"),
+    ),
+    (
+        "AES, 128 bits",
+        USER,
+        include_bytes!("locked/aes-128-form.pdf"),
+    ),
+    (
+        "AES, 256 bits",
+        "",
+        include_bytes!("locked/aes-256-form.pdf"),
+    ),
+];
+pub const FORM_VALUE: &str = "Old value";
 
 /// A file with AES whose key has only 40 bits, which are filled up in a way that no standard says.
 pub const SHORT_KEY: &[u8] = include_bytes!("locked/aes-128-short-key.pdf");

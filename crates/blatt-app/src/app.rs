@@ -8,6 +8,7 @@ mod connect;
 mod edit;
 #[cfg(feature = "pixel-check")]
 mod expected;
+mod fill;
 mod find;
 #[cfg(test)]
 mod headless;
@@ -53,7 +54,7 @@ use crate::settings::Settings;
 use crate::sidebar::Sidebar;
 use crate::tiles::TileList;
 use crate::zoom::{View, WheelZoom, ZoomMode};
-use crate::{Area, MainWindow};
+use crate::{Area, FieldSpot, MainWindow};
 
 pub use connect::create;
 
@@ -93,6 +94,9 @@ pub struct App {
     links: links::Links,
     editing: edit::Editing,
     marking: mark::Marking,
+    filling: fill::Filling,
+    /// Where the fields of the form are in view.
+    field_spots: Rc<VecModel<FieldSpot>>,
     /// Around the selected markings in view.
     mark_frames: Rc<VecModel<Area>>,
     selected_pages: PageSet,
@@ -299,12 +303,13 @@ impl App {
                     if let Some(document) = self.document_of(generation) {
                         document.outline = Some(navigation.outline);
                         document.file_labels = navigation.labels;
-                        document.edits.know(navigation.annotations);
+                        document.edits.know(navigation.annotations, navigation.form);
                         document.arrange_navigation();
                         self.show_labels();
                         // What is under the mouse can have something to read.
                         self.texts_changed();
                         self.update_hover();
+                        self.form_arrived();
                         self.news = true;
                     }
                 }
@@ -353,6 +358,11 @@ impl App {
                     state,
                     version,
                 } => self.revised(generation, number, state, version),
+                Message::FieldDrawn {
+                    generation,
+                    number,
+                    picture,
+                } => self.field_drawn(generation, number, picture),
                 Message::Saved { generation, saved } => self.saved(generation, saved),
                 #[cfg(windows)]
                 Message::Printing(news) => self.printing_goes_on(news),
@@ -434,6 +444,7 @@ impl App {
         self.forget_selection();
         self.forget_links(&ui);
         self.stop_editing();
+        self.forget_form();
         self.forget_saving();
         if let Some(old) = self.document.replace(document) {
             free(old);

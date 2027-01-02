@@ -9,6 +9,7 @@
 
 mod area;
 mod contents;
+mod part;
 mod recordings;
 mod undrawn;
 
@@ -27,11 +28,13 @@ use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::vello_cpu::color::{AlphaColor, Srgb};
 use hayro::vello_cpu::{self, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings};
 
 use area::Area;
 use contents::Contents;
+pub use part::draw_part;
 use recordings::Recordings;
 
 /// Shifts every page by a distance too small to see.
@@ -388,10 +391,10 @@ impl<'a> Painter<'a> {
             let area = &recording.area;
             let scene = scene.get_or_insert_with(|| self.draw(page, &grid, area, threads));
             self.recorded = Some(Instant::now());
-            self.rasterize(scene, area, &tile)
+            self.rasterize(scene, area, &tile, WHITE)
         } else {
             let scene = self.draw(page, &grid, &tile, threads);
-            self.rasterize(&scene, &tile, &tile)
+            self.rasterize(&scene, &tile, &tile, WHITE)
         };
         if cancel.is_cancelled() {
             return Ok(None);
@@ -457,12 +460,19 @@ impl<'a> Painter<'a> {
         ctx
     }
 
-    /// Returns the pixels of `tile` from a scene that shows `area`.
-    fn rasterize(&mut self, scene: &RenderContext, area: &Area, tile: &Area) -> Vec<u8> {
+    /// Returns the pixels of `tile` from a scene that shows `area`. The `paper` is white if the area is
+    /// larger.
+    fn rasterize(
+        &mut self,
+        scene: &RenderContext,
+        area: &Area,
+        tile: &Area,
+        paper: AlphaColor<Srgb>,
+    ) -> Vec<u8> {
         // With an offset, vello_cpu clears the target on a single thread, pixel by pixel.
         // Drawing over white pixels gives the same result sooner.
         let (byte, target_init) = if area == tile {
-            (0, TargetInit::Clear(WHITE))
+            (0, TargetInit::Clear(paper))
         } else {
             (255, TargetInit::SrcOver)
         };

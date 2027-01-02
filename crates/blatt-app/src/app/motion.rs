@@ -44,6 +44,20 @@ fn ends_writing(command: Command) -> bool {
     )
 }
 
+/// Returns whether a command does nothing but scroll. What somebody writes in a field stays a draft
+/// then, and they go on with it wherever the view has gone.
+fn scrolls(command: Command) -> bool {
+    matches!(
+        command,
+        Command::ScreenUp
+            | Command::ScreenDown
+            | Command::LineUp
+            | Command::LineDown
+            | Command::LineLeft
+            | Command::LineRight
+    )
+}
+
 /// Returns where an arrow key points to, right and down.
 fn direction(command: Command) -> Option<(f32, f32)> {
     Some(match command {
@@ -65,7 +79,10 @@ impl App {
             self.marking.goes_on();
         }
         if ends_writing(command) {
-            self.finish_writing();
+            self.finish_note();
+            if !scrolls(command) {
+                self.finish_field(command == Command::Save);
+            }
             if self.saving.is_about_comments() {
                 return self.postpone(command);
             }
@@ -220,6 +237,9 @@ impl App {
 
     pub(super) fn wheel(&mut self, delta: (f32, f32), at: (f32, f32), ctrl: bool, shift: bool) {
         let scale = self.view.scale;
+        if !ctrl && !shift && delta.1 != 0.0 && self.scroll_options(at, delta.1) {
+            return;
+        }
         if ctrl {
             let steps = self.wheel_zoom.add(delta.1);
             if steps != 0

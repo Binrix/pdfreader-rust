@@ -85,6 +85,12 @@ impl Saving {
 }
 
 impl App {
+    /// Returns whether the disk is being written to.
+    #[cfg(test)]
+    pub fn saving_is_busy(&self) -> bool {
+        self.saving.is_writing
+    }
+
     fn is_unsaved(&self) -> bool {
         let document = self.document.as_ref();
         document.is_some_and(|document| document.edits.is_unsaved())
@@ -237,7 +243,23 @@ impl App {
             Err(SaveError::File(blatt_save::SaveError::Changed)) => {
                 self.ask(Question::Changed(target.path));
             }
+            // What could not be written is no longer there, and nobody has to save anything.
+            Err(e) if !self.is_unsaved() => {
+                self.saving.next = None;
+                self.show_error(&format!("Cannot save “{name}”"), &e.to_string());
+            }
             Err(e) => self.ask_about(Question::Failed, &name, &e.to_string()),
+        }
+    }
+
+    /// Takes back the question where else to save changes that are not there any more.
+    pub(super) fn changes_withdrawn(&mut self) {
+        if self.saving.question == Some(Question::Failed) && !self.is_unsaved() {
+            self.saving.question = None;
+            self.saving.next = None;
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_asks_question(false);
+            }
         }
     }
 

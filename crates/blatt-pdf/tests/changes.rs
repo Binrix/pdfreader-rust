@@ -68,6 +68,7 @@ fn pages(count: usize) -> Arc<[u8]> {
 fn order(sources: &[usize]) -> Changes {
     Changes {
         pages: sources.iter().copied().map(Page::new).collect(),
+        ..Changes::default()
     }
 }
 

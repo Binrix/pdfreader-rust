@@ -8,6 +8,7 @@ use blatt_text::SelectableText;
 use blatt_view::{Layout, PagePoint, PageSlot, Point, Rect};
 use slint::{Timer, TimerMode};
 
+use super::fill::Click;
 use super::{App, with_app};
 #[cfg(feature = "bench")]
 use crate::copy::{self, Copier};
@@ -79,10 +80,24 @@ pub fn range(pages: &[PageSlot]) -> Range<u32> {
 }
 
 impl App {
-    /// Begins to select at a position of the view in logical pixels, or extends the selection to it.
-    pub fn press(&mut self, at: (f32, f32), extend: bool) {
+    /// Begins to select at a position of the view in logical pixels, or extends the selection to it
+    /// with Shift. A field of a form takes the press for itself.
+    pub fn press(&mut self, at: (f32, f32), extend: bool, ctrl: bool) {
         let now = Instant::now();
         let is_repeated = self.selector.is_repeated(at, now);
+        if let Some(place) = self.page_point(at).filter(|place| self.is_on_field(*place)) {
+            self.finish_note();
+            self.links.forget_click();
+            self.selector.press(at, now, place, extend);
+            self.press_on_field(Click {
+                place,
+                count: self.selector.clicks(),
+                shift: extend,
+                ctrl,
+            });
+            self.selector.clear();
+            return self.selection_moved();
+        }
         self.finish_writing();
         // Can move the view, so this comes before everything else.
         self.settle_click(is_repeated);
@@ -111,7 +126,7 @@ impl App {
     ///
     /// A mouse can report its position eight times per frame, so this only notes it.
     pub fn drag(&mut self, at: (f32, f32)) {
-        if self.drag_note(at) {
+        if self.drag_in_field(at) || self.drag_note(at) {
             return;
         }
         if let Some(mouse) = &mut self.mouse {
@@ -130,7 +145,7 @@ impl App {
     /// Ends selecting; what is selected stays, or is marked if there is a tool for that in hand. If
     /// that is nothing, it was a click.
     pub fn release(&mut self) {
-        if self.release_note() {
+        if self.release_field() || self.release_note() {
             return;
         }
         let mouse = self.mouse;
@@ -209,6 +224,9 @@ impl App {
         }
         if self.marking.writing.is_some() {
             self.finish_writing();
+            return true;
+        }
+        if self.discard_field() {
             return true;
         }
         if self.selector.span().is_none() {

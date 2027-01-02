@@ -32,6 +32,7 @@ Jeder Schritt bekommt eine eigene Sitzung auf einem eigenen Branch. Die Spalte �
 | 23 | Seiten löschen und verschieben | In den Miniaturen mit Ziehen, Tasten und Mehrfachauswahl, rückgängig auch nach dem Speichern. Nach 1 bis 3 ms steht alles scharf da. Suche, Links, Gliederung, Seitennamen und Lesestelle gehen mit. Beim Speichern verschwindet auch, was Formular, Gliederung und Struktur über gelöschte Seiten sagen; in 23 von 23 mehrseitigen Testdateien bleibt nichts zurück. Start, Bildrate und Drehen unverändert. [seiten-loeschen.md](seiten-loeschen.md) |
 | 24 | Text markieren | Textmarker, Unterstreichen und Durchstreichen in vier Farben, mit Maus und Tastatur. Anklicken, umfärben und löschen geht auch bei Markierungen aus anderen Programmen. Die Markierung steht im nächsten Bild und ist in Textdokumenten nach 16 bis 29 ms neu gezeichnet. Eine gelöschte verschwindet samt Kommentar aus der Datei. 94 der 100 Testdateien kommen durch Markieren, Umfärben und Löschen. Start, Bildrate, Textauswahl und Drehen unverändert. [text-markieren.md](text-markieren.md) |
 | 25 | Notizen | Notizen setzen, ändern, verschieben, umfärben und löschen, mit Maus und Tastatur. Notizen und Kommentare aus anderen Programmen zeigt Blatt mit Antworten und Verfassern, auch ohne „Bearbeiten“ und auch, wenn sie kein eigenes Bild haben. Eine neue Notiz steht im nächsten Bild und ist in Textdokumenten nach 12 bis 22 ms neu gezeichnet. Geänderter Text verschwindet aus der Datei wie gelöschter. 94 der 100 Testdateien kommen durch alle Schritte. Start, Bildrate und die übrigen Werkzeuge unverändert. [notizen.md](notizen.md) |
+| 27 | Formulare ausfüllen | Textfelder, Kästchen, Optionsfelder und Auswahllisten, mit Maus und Tab, auch ohne „Bearbeiten“. Ein Buchstabe steht nach rund 3 ms da, an derselben Stelle wie später in der Datei, und jeder Leser zeigt ihn. Alte Werte verschwinden aus der Datei, auch der XFA-Teil und das Siegel von Adobe. Alle sieben ausfüllbaren Formulare des Testkorpus kommen durch, und der PDF-Leser von Windows zeigt sie genauso. Skripte führt Blatt nicht aus. Start, Bildrate und die übrigen Werkzeuge unverändert. Mit Acrobat noch nicht geprüft. [formulare.md](formulare.md) |
 | 28 | Verschlüsselte Dateien speichern | Geschützte Dateien lassen sich ändern und bleiben geschützt, mit denselben Passwörtern und Verboten, für RC4, AES-128 und AES-256. Alle Verfahren kommen aus RustCrypto, auch die der Passwortabfrage. .NET und der PDF-Leser von Windows bestätigen das Ergebnis. Passt der Schlüssel nicht zur Datei, speichert Blatt nicht. Unverschlüsselte Dateien ergeben dieselben Bytes, Start unverändert. [verschluesselt-speichern.md](verschluesselt-speichern.md) |
 
 ### Code-Bewertung
@@ -66,12 +67,11 @@ Alle geplanten Schritte sind erledigt, und der Kernumfang „Lesen“ aus dem [K
 
 ## Bearbeiten 0.2
 
-Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Die Schritte 21 bis 25 und 28 sind erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
+Der Plan steht in [bearbeiten.md](bearbeiten.md), mit einem Versuch an den 100 Testdateien. Die Schritte 21 bis 25, 27 und 28 sind erledigt. PDFs schreibt eigener Code auf hayro-syntax statt lopdf, die Kryptografie kommt aus fertigen Bibliotheken (RustCrypto). Gelöschtes verschwindet beim Speichern wirklich aus der Datei. Der Änderungsverlauf kommt erst nach 0.2.
 
 | # | Schritt | wartet auf |
 |---|---|---|
 | 26 | Freihand | – |
-| 27 | Formulare ausfüllen | – |
 | 29 | Seiten aus einer anderen PDF einfügen | – |
 | 30 | Nach einem Absturz wiederherstellen | – |
 | 31 | Abschluss mit Code-Bewertung und „Bereinigt speichern“ | alle |

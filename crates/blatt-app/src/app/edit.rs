@@ -76,6 +76,7 @@ impl App {
         if document.edits.is_ready() {
             return self.start_editing();
         }
+        // Somebody can have asked already, because of a form.
         let source = document.source.clone();
         let outbox = self.outbox.clone();
         document.edits.prepare(source, document.generation, outbox);
@@ -93,13 +94,18 @@ impl App {
             .prepared(result, generation, renderer, threads, outbox);
         let is_wanted = self.editing.is_wanted;
         match prepared {
-            Ok(()) if is_wanted => self.start_editing(),
-            Ok(()) => {}
+            Ok(()) => {
+                if is_wanted {
+                    self.start_editing();
+                }
+                self.form_ready();
+            }
             Err(refusal) => {
                 self.editing.is_wanted = false;
                 if is_wanted {
                     self.notify(&refusal.to_string());
                 }
+                self.form_refused(&refusal);
             }
         }
     }
@@ -107,11 +113,14 @@ impl App {
     fn start_editing(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         self.editing.is_wanted = false;
+        let edits = self.document.as_ref().map(|document| &document.edits);
+        let allowed = edits.map(Edits::allowed).unwrap_or_default();
+        if !allowed.has_tools() {
+            return self.notify(&Refusal::Forbidden.to_string());
+        }
         self.editing.is_on = true;
         self.editing.settings = Some(self.settings);
         ui.set_editing(true);
-        let edits = self.document.as_ref().map(|document| &document.edits);
-        let allowed = edits.map(Edits::allowed).unwrap_or_default();
         ui.set_may_arrange(allowed.pages);
         ui.set_may_mark(allowed.annotations);
         // That is where the pages are to be selected.
@@ -235,7 +244,8 @@ impl App {
         let marked = marked
             .into_iter()
             .filter_map(|page| edits.map().shown(page));
-        let marked: BTreeSet<u32> = marked.collect();
+        let mut marked: BTreeSet<u32> = marked.collect();
+        marked.extend(edits.pages_of(before.fields.changed(&edits.state().fields)));
         let after = edits.pages().clone();
         let annotations = &before.annotations;
         let before = &before.pages;
@@ -321,8 +331,8 @@ impl App {
     }
 
     /// Does the same if nothing but the annotations of the pages `marked` has changed, which were
-    /// like `before`. Everything stays where it is.
-    fn show_marked(&mut self, before: &Annotations, marked: BTreeSet<u32>) -> Vec<u32> {
+    /// like `before`, or what is in their fields. Everything stays where it is.
+    pub(super) fn show_marked(&mut self, before: &Annotations, marked: BTreeSet<u32>) -> Vec<u32> {
         let Some(document) = &mut self.document else {
             return Vec::new();
         };
@@ -343,6 +353,7 @@ impl App {
         document.render(plan);
         document.thumbs.revise(&revisions);
         self.paint_marks(before, &marked);
+        self.paint_field();
         self.prune_marks();
         self.show_edits();
         self.show();
@@ -424,7 +435,13 @@ impl App {
                 let before = document.edits.state().clone();
                 if document.edits.withdraw() {
                     self.show_changes(&before);
+                    self.changes_withdrawn();
                     self.notify(&Refusal::Edit(e).to_string());
+                } else {
+                    // Only the pictures of some fields were to be drawn, and the pages stay as they are.
+                    document.edits.revised(number, before);
+                    let plan = document.viewer.plan();
+                    document.render(plan);
                 }
             }
         }
@@ -434,7 +451,8 @@ impl App {
     pub(super) fn show_edits(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let edits = self.document.as_ref().map(|document| &document.edits);
-        ui.set_unsaved(edits.is_some_and(|edits| edits.is_unsaved()));
+        let has_draft = self.has_field_draft();
+        ui.set_unsaved(has_draft || edits.is_some_and(|edits| edits.is_unsaved()));
         ui.set_can_undo(edits.is_some_and(|edits| edits.can_undo()));
         ui.set_can_redo(edits.is_some_and(|edits| edits.can_redo()));
         ui.set_selected_pages(self.selected_pages.len() as i32);

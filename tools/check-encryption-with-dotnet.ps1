@@ -9,7 +9,8 @@
 #   cargo run --release -p blatt-pdf --example corpus -- check --out C:\temp\changed corpus
 #   tools\check-encryption-with-dotnet.ps1 -Changed C:\temp\changed [-Corpus corpus]
 #
-# The same with `notes` in place of `check`, which writes files with a note.
+# The same with `notes` in place of `check`, which writes files with a note, and with `forms`, which
+# fills in those in crates\blatt-testkit\src\locked that have a form.
 #
 # Files that are not encrypted are left out, and so are those with ciphers of different kinds.
 
@@ -290,6 +291,11 @@ public class Pdf {
         if (text.StartsWith("/G gs 1 0.902 0.2 rg")) return "the highlight";
         string[] lines = { "0.302 0.271 0.059 rg", "0.18 0.278 0.165 rg" };
         if (lines.Any(line => text.StartsWith(line))) return "the note";
+        // That is what programs look for in the picture of a field.
+        if (text.Contains("/Tx BMC")) {
+            var words = Regex.Matches(text, @"\((.*?)\) ?Tj").Cast<Match>();
+            return "the field '" + string.Concat(words.Select(word => word.Groups[1].Value)) + "'";
+        }
         using (var hash = SHA256.Create()) return "stream " + Convert.ToBase64String(hash.ComputeHash(data));
     }
 
@@ -410,9 +416,14 @@ $notes   = @{
     'note-edited' = 'string Something else'
 }
 
+# What the example writes into the form of these files. Anything else, such as the name of an option,
+# has been there before.
+$umlaut, $euro = [char]0xE4, [char]0x20AC
+$fields = @{ 'form-new' = 'Zq0', 'Third'; 'form-changed' = 'Xw0', 'First' }
+
 $bad = 0
 foreach ($original in Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Object Name) {
-    $kinds    = 'highlight', 'turn', 'order', 'rewrite', 'rewrite-highlight', 'rewrite-order', 'note-new', 'note-edited', 'note-deleted'
+    $kinds    = 'highlight', 'turn', 'order', 'rewrite', 'rewrite-highlight', 'rewrite-order', 'note-new', 'note-edited', 'note-deleted', 'form-new', 'form-changed', 'form-emptied'
     $versions = @($kinds |
         ForEach-Object { Join-Path $Changed "$_-$($original.Name)" } |
         Where-Object { Test-Path -LiteralPath $_ })
@@ -432,10 +443,17 @@ foreach ($original in Get-ChildItem -LiteralPath $Corpus -Filter *.pdf | Sort-Ob
             foreach ($kind in $notes.Keys) {
                 if ($name -like "$kind-*") { $wanted = "$($notes[$kind]), the note" }
             }
+            foreach ($kind in $fields.Keys) {
+                if ($name -notlike "$kind-*") { continue }
+                $text, $option = $fields[$kind]
+                $value  = $latin.GetString([Text.Encoding]::BigEndianUnicode.GetBytes("$([char]0xFEFF)$text $umlaut$euro"))
+                $wanted = "string $value, the field '$option', the field '$text $umlaut$([char]0x80)'"
+            }
+            if ($name -like 'form-emptied-*') { $wanted = "the field '', the field ''" }
             $new = @($new | Sort-Object)
             $streams = @($after | Where-Object { $_ -like 'stream *' }).Count
             $isRight = $streams -and ($new -join ', ') -eq $wanted
-            $result = if ($isRight) { 'ok' } else { $bad++; "WRONG: $($new.Count) are not in the original" }
+            $result = if ($isRight) { 'ok' } else { $bad++; "WRONG: $($new.Count) are not in the original: $($new -join ', ')" }
             "${name}: $result ($streams streams, $($after.Count - $streams) others, new: $($new.Count))"
         } catch {
             $bad++

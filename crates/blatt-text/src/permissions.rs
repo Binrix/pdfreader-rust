@@ -15,6 +15,8 @@ pub struct Permissions {
     pub arrange: bool,
     /// Whether annotations may be added, changed and deleted.
     pub annotate: bool,
+    /// Whether the fields of a form may be filled in.
+    pub fill: bool,
 }
 
 impl Permissions {
@@ -24,6 +26,7 @@ impl Permissions {
         copy: true,
         arrange: true,
         annotate: true,
+        fill: true,
     };
 
     /// Reads what a file allows to those who have opened it with the password for users.
@@ -45,6 +48,9 @@ impl Permissions {
             arrange: is_set(4) || revision >= 3 && is_set(11),
             // The one for changes of any kind does not include this one.
             annotate: is_set(6),
+            // Whoever may annotate may do this as well. Since the third revision, it can be allowed
+            // alone.
+            fill: is_set(6) || revision >= 3 && is_set(9),
         }
     }
 }
@@ -60,5 +66,20 @@ mod tests {
         assert!(!Permissions::from_flags(flags, 2).arrange);
         assert!(Permissions::from_flags(flags, 3).arrange);
         assert!(Permissions::from_flags(8, 2).arrange);
+    }
+
+    #[test]
+    fn forms_can_be_open_although_annotations_are_not() {
+        let (annotate, fill) = (1 << 5, 1 << 8);
+        let allowed = |flags, revision| {
+            let found = Permissions::from_flags(flags, revision);
+            (found.annotate, found.fill)
+        };
+        assert_eq!(allowed(fill, 3), (false, true));
+        assert_eq!(allowed(annotate, 3), (true, true));
+        assert_eq!(allowed(!(annotate | fill), 4), (false, false));
+        // In the oldest files, that bit means nothing.
+        assert_eq!(allowed(fill, 2), (false, false));
+        assert_eq!(allowed(annotate, 2), (true, true));
     }
 }

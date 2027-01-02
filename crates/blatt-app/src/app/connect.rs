@@ -17,6 +17,7 @@ use crate::address;
 use crate::backlog::Backlog;
 use crate::copy::{self, Copier};
 use crate::document::{self, Inbox, Outbox};
+use crate::fields::Spot;
 use crate::highlights::Highlights;
 use crate::history::History;
 use crate::keys::{Command, ListKey, Modifiers};
@@ -58,6 +59,8 @@ pub fn create(
     ui.set_pages(ModelRc::from(pages.clone()));
     let mark_frames = Rc::new(VecModel::default());
     ui.set_mark_frames(ModelRc::from(mark_frames.clone()));
+    let field_spots = Rc::new(VecModel::default());
+    ui.set_field_spots(ModelRc::from(field_spots.clone()));
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sidebar_open(settings.sidebar_open);
     ui.set_sidebar_tab(settings.sidebar_tab.into());
@@ -109,6 +112,8 @@ pub fn create(
         links: Links::default(),
         editing: Default::default(),
         marking: Default::default(),
+        filling: Default::default(),
+        field_spots,
         mark_frames,
         selected_pages: Default::default(),
         drag: None,
@@ -196,7 +201,7 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_scroll_to_x(|position| with_app(|app| app.scroll_bar(Some(position), None)));
     ui.on_scroll_to_y(|position| with_app(|app| app.scroll_bar(None, Some(position))));
-    ui.on_press(|x, y, extend| with_app(|app| app.press((x, y), extend)));
+    ui.on_press(|x, y, shift, ctrl| with_app(|app| app.press((x, y), shift, ctrl)));
     ui.on_drag(|x, y| with_app(|app| app.drag((x, y))));
     ui.on_release(|| with_app(App::release));
     ui.on_cancel_press(|| with_app(App::cancel_press));
@@ -216,6 +221,31 @@ fn connect(ui: &MainWindow) {
     ui.on_write(|| with_app(App::enter));
     ui.on_finish_writing(|| with_app(App::finish_writing));
     ui.on_close_card(|| with_app(App::close_card));
+    ui.on_step_field(|is_forward| {
+        let mut is_there = false;
+        with_app(|app| is_there = app.step_field(is_forward));
+        is_there
+    });
+    let spot = |field: i32, widget: i32| Spot {
+        field: field as u32,
+        widget: widget as u32,
+    };
+    ui.on_use_field(move |field, place| with_app(|app| app.use_field(spot(field, place))));
+    ui.on_set_field(move |field, place, text| {
+        with_app(|app| app.set_field(spot(field, place), &text));
+    });
+    ui.on_field_typed(|text, cursor| {
+        with_app(|app| app.field_typed(&text, cursor.max(0) as usize));
+    });
+    ui.on_field_moved(|anchor, cursor| {
+        with_app(|app| app.field_moved(anchor.max(0) as usize, cursor.max(0) as usize));
+    });
+    ui.on_field_key(|text, ctrl, shift, alt| {
+        let mut is_taken = false;
+        with_app(|app| is_taken = app.field_key(&text, ctrl, shift, alt));
+        is_taken
+    });
+    ui.on_choose(|nth| with_app(|app| app.choose(nth.max(0) as usize)));
     ui.on_copy_link_address(|| with_app(App::copy_address));
     ui.on_find_edited(|text| with_app(|app| app.find_typed(&text)));
     ui.on_find_step(|by| with_app(|app| app.find_step(by)));

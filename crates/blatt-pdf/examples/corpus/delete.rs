@@ -112,6 +112,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
         };
         let changes = Changes {
             pages: sources.into_iter().map(Page::new).collect(),
+            ..Changes::default()
         };
         let file = match original.rewrite(&changes) {
             Ok(file) => source.with_data(file),
@@ -133,6 +134,7 @@ fn check(path: &Path, is_broken: bool, out: Option<&Path>) -> io::Result<Row> {
     let kept: Vec<usize> = (0..count).rev().collect();
     let changes = Changes {
         pages: kept.iter().copied().map(Page::new).collect(),
+        ..Changes::default()
     };
     let file = match original.needs_rewrite(&changes) {
         true => original.rewrite(&changes),

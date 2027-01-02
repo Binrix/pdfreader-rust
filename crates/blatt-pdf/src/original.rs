@@ -3,13 +3,15 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use blatt_file::PdfFile;
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 
 use crate::existing::List;
+use crate::form::{self, FieldId, Filled, Form, Sheet};
 use crate::protection::Protection;
+use crate::signed::Signature;
 use crate::traces::Traces;
 use crate::xref::Newest;
 use crate::{Changes, Existing, append, find, pages, rewrite, signed};
@@ -101,6 +103,8 @@ pub struct Original {
     pub(crate) newest: Option<Newest>,
     /// `None` if the file is not encrypted.
     pub(crate) protection: Option<Protection>,
+    /// Read when somebody asks for it, since most files have none.
+    form: OnceLock<Arc<Form>>,
 }
 
 impl fmt::Debug for Original {
@@ -140,6 +144,7 @@ impl Original {
                 file: file.clone(),
                 pdf,
                 newest,
+                form: OnceLock::new(),
             })
         })
     }
@@ -161,27 +166,67 @@ impl Original {
         self.newest.is_none()
     }
 
-    /// Returns whether somebody has signed the file.
+    /// Returns whether somebody has signed the file, and what that means for changes.
     ///
-    /// Whoever checks the signature later can take every change for a forgery, and after
-    /// [`rewrite`](Self::rewrite) there is nothing left to check.
+    /// Whoever checks the signature later can take every change for a forgery that it does not allow,
+    /// and after [`rewrite`](Self::rewrite) there is nothing left to check.
+    pub fn signature(&self) -> Signature {
+        catch(|| Ok(signed::signature(&self.pdf))).unwrap_or(Signature::None)
+    }
+
+    /// Returns whether somebody has signed the file.
     pub fn is_signed(&self) -> bool {
-        catch(|| Ok(signed::is_signed(&self.pdf))).unwrap_or(false)
+        self.signature() != Signature::None
+    }
+
+    /// Returns the form of the file with everything that it takes to fill it in. The first call reads
+    /// it, which takes some milliseconds.
+    pub fn form(&self) -> &Arc<Form> {
+        self.form
+            .get_or_init(|| Arc::new(form::form(&self.pdf, true)))
+    }
+
+    /// Prepares pictures of a field, to show while somebody fills it in. `widget` is its place in
+    /// [`Field::widgets`](crate::Field::widgets), and the user has turned its page by so many
+    /// `quarter_turns`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no such field, or if its fonts are damaged.
+    pub fn sheet(
+        &self,
+        field: FieldId,
+        widget: usize,
+        quarter_turns: u8,
+    ) -> Result<Sheet, EditError> {
+        let form = Arc::clone(self.form());
+        catch(|| Sheet::new(self, form, field, widget, quarter_turns))
     }
 
     /// Returns whether these changes have to be saved with [`rewrite`](Self::rewrite).
     ///
-    /// That is so if a page or an annotation has been left out or has another text, because the old
-    /// one would stay in the file otherwise, and if nothing can be appended to the file. It is also so if pages have moved in
-    /// a file whose links count them instead of naming their objects. To find that out takes a
-    /// while.
+    /// That is so if a page or an annotation has been left out or has another text, or if a field has
+    /// had another value, because the old one would stay in the file otherwise. It is also so if
+    /// nothing can be appended to the file, and if pages have moved in a file whose links count them
+    /// instead of naming their objects. To find that out takes a while.
     pub fn needs_rewrite(&self, changes: &Changes) -> bool {
-        if self.is_damaged() || changes.pages.len() < self.page_count() || changes.has_lost_words()
+        if self.is_damaged()
+            || changes.pages.len() < self.page_count()
+            || changes.has_lost_words()
+            || self.loses_values(changes)
         {
             return true;
         }
-        let traces = || Traces::find(&self.pdf, &[], changes, &HashMap::new());
+        let traces = || {
+            let filled = Filled::default();
+            Traces::find(&self.pdf, &[], changes, &HashMap::new(), &filled)
+        };
         catch(|| Ok(traces().goes_beyond_labels())).unwrap_or(true)
+    }
+
+    /// Returns whether the file has values of fields that are not to be in the new one. This is quick.
+    pub fn loses_values(&self, changes: &Changes) -> bool {
+        !changes.fields.is_empty() && form::loses_values(self.form(), &changes.fields)
     }
 
     /// Returns the annotations of a page that [`Page::revised`](crate::Page::revised) can change,
@@ -213,8 +258,8 @@ impl Original {
     ///
     /// Nothing is left of a page that has been left out: neither links, bookmarks and names that
     /// lead to it, nor its form fields, nor what the structure for screen readers says about it.
-    /// The same goes for an annotation, with its comment and the answers to it, and for a text that
-    /// has been replaced.
+    /// The same goes for an annotation, with its comment and the answers to it, for a text that has
+    /// been replaced, and for what has been in a field.
     /// The title of the file, its other properties and attached files stay as they are.
     ///
     /// # Errors

@@ -6,11 +6,11 @@ use std::thread;
 use std::time::Duration;
 
 use blatt_pdf::{
-    Annotation, Changes, Edit, EditError, Markup, MarkupKind, Note, Original, PdfFile, Quad,
-    Revised, undrawn,
+    Annotation, Changes, Edit, EditError, FieldKind, FieldValue, Markup, MarkupKind, Note,
+    Original, PdfFile, Quad, Revised, undrawn,
 };
 use blatt_testkit::damage::Damage;
-use blatt_testkit::{discussion, locked, pdf};
+use blatt_testkit::{discussion, form, locked, pdf};
 use hayro_syntax::Pdf;
 
 /// Damaged versions of each file. The corpus tool tries many more, on real files.
@@ -238,9 +238,131 @@ fn change_annotations(original: &Original) {
     }
 }
 
+/// Files with forms: one with a field of each kind, one where everything hangs together in the wrong
+/// way, one without pictures, one with a font that only a picture has, and an encrypted one.
+fn forms() -> Vec<Arc<[u8]>> {
+    let widget = "/Type /Annot /Subtype /Widget /F 4 /MK << /BC [0 0 0] /BG [1] /R 90 >>";
+    let objects = [
+        "<< /T (a) /FT /Tx /DA (/Helv 0 Tf 0 g) /V (inherited) /Kids [@1 @2 @0] >>".to_owned(),
+        format!("<< {widget} /Parent @0 /T (b) /Rect [9 9 90 30] /Ff 4096 /Parent @2 >>"),
+        format!(
+            "<< {widget} /Parent @1 /Rect [9 40 90 60] /AP << /N @3 >> /Ff 16777216 /MaxLen 3 >>"
+        ),
+        form::picture(80, 20, "BT /Helv 9 Tf (old) Tj ET"),
+        format!(
+            "<< {widget} /FT /Ch /T (c) /Rect [9 70 90 95] /Opt [(1) [(2) (x)] @3] /V [(1) (2)] >>"
+        ),
+        format!(
+            "<< {widget} /FT /Btn /T (d) /Rect [95 9 99 30] /AP << /N << /On @3 >> >> /Ff 32768 >>"
+        ),
+    ];
+    let page = ("/MediaBox [0 0 99 99] /Rotate 90", &[1, 2, 4, 5][..]);
+    let entries = format!(
+        "{} /Fields [@0 @4 @5 @4] /NeedAppearances true",
+        form::FONTS
+    );
+    // Nobody needs the font of the picture but this text.
+    let own = [
+        format!(
+            "<< {widget} /FT /Tx /T (a) /Rect [9 9 90 30] /V <FEFF0141> /DV (z9) /MaxLen 1 \
+             /Copy [(z9) << /Of /z9 >>] /AP << /N @1 >> >>"
+        ),
+        form::stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 81 21] /Resources << /Font << /Own << \
+             /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences \
+             [1 /Lslash] >> >> >> >>",
+            "BT /Own 9 Tf <01> Tj ET",
+        ),
+        format!(
+            "<< {widget} /FT /Ch /Ff 131072 /T (b) /Rect [9 40 90 60] /Copy (Zebra) /DV (z9) \
+             /Opt [[(z9) (Zebra)] [(l9) <FEFF0416>]] /V (z9) >>"
+        ),
+    ];
+    let page_of_own = ("/MediaBox [0 0 99 99]", &[0, 2][..]);
+    let entries_of_own = format!("{} /Fields [@0 @2]", form::FONTS);
+    vec![
+        form::sample(),
+        form::file(&entries, &[page, page], &objects),
+        form::file(&entries_of_own, &[page_of_own], &own),
+        locked::FORMS[0].2.into(),
+    ]
+}
+
+/// Reads the form of a file, fills in everything that is there, and writes it in both ways. Returns how
+/// many of them have worked.
+fn fill(data: Vec<u8>) -> usize {
+    let Ok(original) = open(data) else {
+        return 0;
+    };
+    let form = original.form();
+    if original.page_count() == 0 {
+        return 0;
+    }
+    let mut changes = Changes::none(original.page_count());
+    changes.draws_fields = true;
+    for (field, id) in form
+        .fields
+        .iter()
+        .zip(0..)
+        .filter(|(field, _)| field.is_open())
+    {
+        let chosen = |count: usize| FieldValue::option((count as u32).checked_sub(1));
+        let value = match &field.kind {
+            FieldKind::CheckBox | FieldKind::Radio { .. } => {
+                field.clicked(field.widgets.len().saturating_sub(1), &field.value)
+            }
+            FieldKind::Combo { options, .. } | FieldKind::List { options, .. } => {
+                chosen(options.len())
+            }
+            FieldKind::Text { max_len, .. } => {
+                let most = max_len.map_or(usize::MAX, |most| most as usize);
+                let text: String = "ŁжGröße 1\nx".chars().take(most).collect();
+                form.unwritable(id, &text);
+                FieldValue::text(text)
+            }
+            _ => continue,
+        };
+        for (nth, widget) in field.widgets.iter().enumerate() {
+            if let Some(layout) = form.layout(id, nth, "some words\n") {
+                layout.scrolled(3, [0.0; 2]);
+                layout.areas(0, 5);
+            }
+            if let Ok(sheet) = original.sheet(id, nth, 1) {
+                let _ = sheet.file(&value, [1.0, 2.0]);
+            }
+            widget.style.in_box([1.0, 1.0]);
+        }
+        changes.fields.insert(id, value);
+    }
+    original.needs_rewrite(&changes);
+    let appended = original.append(&changes);
+    let is_good = appended.is_ok_and(|file| original.check(&changes, &file).is_ok());
+    let rewritten = original.rewrite(&changes);
+    if let Ok(file) = &rewritten {
+        let again = open(Arc::clone(file)).expect("it is whole again");
+        assert_eq!(again.page_count(), original.page_count());
+        again.form();
+    }
+    changes.pages.pop();
+    if !changes.pages.is_empty() {
+        let _ = original.rewrite(&changes);
+    }
+    usize::from(is_good) + usize::from(rewritten.is_ok())
+}
+
+#[test]
+fn damaged_forms_neither_crash_nor_hang() {
+    try_all(forms(), fill);
+}
+
 #[test]
 fn damaged_files_neither_crash_nor_hang() {
-    let tests: Vec<_> = files()
+    try_all(files(), write);
+}
+
+/// Damages each of the files again and again. `write` returns what has worked with one of them.
+fn try_all(files: Vec<Arc<[u8]>>, write: fn(Vec<u8>) -> usize) {
+    let tests: Vec<_> = files
         .into_iter()
         .enumerate()
         .map(|(i, file)| {

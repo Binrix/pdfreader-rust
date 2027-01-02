@@ -16,6 +16,7 @@ mod annotation;
 mod append;
 mod changes;
 mod existing;
+mod form;
 mod id;
 mod missing;
 mod original;
@@ -33,7 +34,12 @@ pub use changes::{
     Annotation, Changes, Edit, Layer, Markup, MarkupKind, Note, Page, Quad, Revised,
 };
 pub use existing::{Comment, Existing, MAX_TEXT, Undrawn, clean as clean_text, undrawn};
+pub use form::{
+    Choice, Field, FieldId, FieldKind, FieldValue, Form, Layout, MAX_FIELD_TEXT, Rows, Sheet,
+    Style, Widget, form,
+};
 pub use original::{EditError, Original, annotations};
+pub use signed::Signature;
 
 use std::fmt;
 use std::sync::Arc;

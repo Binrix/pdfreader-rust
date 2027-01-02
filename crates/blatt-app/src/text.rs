@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use blatt_pdf::Existing;
+use blatt_pdf::{Existing, Form};
 use blatt_text::{PdfFile, Permissions, SearchQuery, SearchText, TextDocument, TextMatch};
 
 use crate::document::{Message, Outbox};
@@ -29,6 +29,8 @@ pub struct Navigation {
     pub labels: Labels,
     /// The markings and notes of each page.
     pub annotations: Vec<Vec<Existing>>,
+    /// The fields of the form, without what it takes to draw them.
+    pub form: Arc<Form>,
 }
 
 /// The document as all threads see it that read its text.
@@ -167,6 +169,7 @@ impl Reader {
                             annotations: (0..doc.page_count())
                                 .map(|page| blatt_pdf::annotations(doc.pdf(), page))
                                 .collect(),
+                            form: Arc::new(blatt_pdf::form(doc.pdf(), false)),
                         }),
                     });
                 }

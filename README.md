@@ -9,7 +9,7 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 
 | Crate | Aufgabe |
 |---|---|
-| `blatt-pdf` | PDF-Kern: liest vorhandene Markierungen, Notizen und Kommentare und schreibt Änderungen in PDFs, angehängt oder die ganze Datei neu. Liest über hayro-syntax. Ohne Oberfläche. |
+| `blatt-pdf` | PDF-Kern: liest vorhandene Markierungen, Notizen, Kommentare und Formulare, füllt Formulare aus und schreibt Änderungen in PDFs, angehängt oder die ganze Datei neu. Liest über hayro-syntax. Ohne Oberfläche. |
 | `blatt-crypt` | Verschlüsselung von PDFs nach ISO 32000-2: vom Passwort zum Schlüssel der Datei, und was womit verschlüsselt wird. Alle Verfahren kommen aus RustCrypto, keines ist selbst geschrieben. |
 | `blatt-file` | Eine PDF-Datei im Speicher mit ihrem Passwort. Alles, was ein Dokument öffnet, nimmt sie entgegen. |
 | `blatt-render` | `Renderer`-Trait, Kachelraster, Abbruch und Prioritäten. Das Backend (PDFium oder hayro) ist austauschbar. |
@@ -17,14 +17,14 @@ Konzept und klickbarer Prototyp der Oberfläche: [docs/konzept.html](docs/konzep
 | `blatt-render-hayro` | hayro-Backend (reines Rust): ein Worker-Thread pro Dokument, optional mehrere Raster-Threads pro Seite. Zeichnet auch Notizen und Markierungen, die kein eigenes Bild haben. |
 | `blatt-view` | Viewer-Kern ohne Oberfläche: Seitenlayout, Kachel-Cache mit Speicherbudget, Planer und Ersatzkacheln beim Zoom. |
 | `blatt-text` | Text mit Positionen, Suche, Gliederung, Seitenbeschriftungen, Links und was ein Dokument verbietet. |
-| `blatt-doc` | Dokumentzustand aus Seiten und Anmerkungen: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
+| `blatt-doc` | Dokumentzustand aus Seiten, Anmerkungen und ausgefüllten Feldern: jede Änderung ist ein `Command`, dazu Undo/Redo und Speicherstand. |
 | `blatt-save` | Ersetzt eine Datei in einem Schritt, damit ein abgebrochenes Speichern die alte heil lässt, und merkt fremde Änderungen. |
 | `blatt-api` | Erweiterungs-API: `Extension`, `Host`, `Manifest`, Rechte, API-Version. |
 | `blatt-plugin-host` | Installiert Erweiterungen, prüft die API-Version, verteilt Befehle und Ereignisse. |
 | `blatt-dialog` | Dialoge von Windows zum Öffnen und Speichern, die die gewählte Datei ohne Wartezeit melden. |
 | `blatt-print` | Drucken: Einpassen auf das Papier, Seiten in Druckauflösung, Druckdialog und Drucker von Windows. `unsafe` steht nur hier, in `blatt-dialog`, in `blatt-save` und im Pixeltest. |
 | `blatt-testkit` | Nur für Tests: kleine Test-PDFs, verschlüsselte aus `tools/make-locked-pdfs.ps1`, zufällige Schäden und gemeinsame Prüfungen für jeden `Renderer`. |
-| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text, zuletzt geöffneten Dateien, Passwortabfrage und Drucken (unter Windows), Lesen von Notizen und Kommentaren, dazu Seiten drehen, löschen und verschieben, Text markieren, Notizen schreiben, rückgängig machen und speichern. |
+| `blatt-app` | Die Anwendung (Binary `blatt`): Slint-Fenster mit Öffnen, Scrollen, Blättern, Einzel- und Doppelseite, Zoom, Suche mit Trefferliste, Gliederung, Miniaturen, Links, Kopieren von Text, zuletzt geöffneten Dateien, Passwortabfrage und Drucken (unter Windows), Lesen von Notizen und Kommentaren, Ausfüllen von Formularen, dazu Seiten drehen, löschen und verschieben, Text markieren, Notizen schreiben, rückgängig machen und speichern. |
 
 Abhängigkeiten zeigen nur nach unten, Erweiterungen sehen ausschließlich `blatt-api`.
 Heute nutzt `blatt-app` alle davon bis auf `blatt-render-pdfium`, `blatt-api` und `blatt-plugin-host`; `blatt-dialog` und `blatt-print` nur unter Windows, `blatt-testkit` nur in den Tests. Erweiterungen sind noch nicht angebunden.
@@ -55,7 +55,7 @@ git config core.hooksPath .githooks
 cargo run --release -p blatt-app -- pfad\zur\datei.pdf
 ```
 
-Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md), Seiten löschen und verschieben: [docs/seiten-loeschen.md](docs/seiten-loeschen.md), Text markieren: [docs/text-markieren.md](docs/text-markieren.md), Notizen und Kommentare: [docs/notizen.md](docs/notizen.md), geschützte Dateien ändern: [docs/verschluesselt-speichern.md](docs/verschluesselt-speichern.md)
+Bedienung, Aufbau und Messwerte der App: [docs/oberflaeche.md](docs/oberflaeche.md), Suche und Seitenleiste: [docs/suche-seitenleiste.md](docs/suche-seitenleiste.md), Trefferliste: [docs/trefferliste.md](docs/trefferliste.md), Einzel- und Doppelseite: [docs/seitenanordnung.md](docs/seitenanordnung.md), Text auswählen und kopieren: [docs/textauswahl.md](docs/textauswahl.md), Links: [docs/links.md](docs/links.md), zuletzt geöffnete Dateien: [docs/zuletzt-geoeffnet.md](docs/zuletzt-geoeffnet.md), Drucken: [docs/drucken.md](docs/drucken.md), Dateien mit Passwort: [docs/passwort.md](docs/passwort.md), Seiten drehen und speichern: [docs/drehen-speichern.md](docs/drehen-speichern.md), Seiten löschen und verschieben: [docs/seiten-loeschen.md](docs/seiten-loeschen.md), Text markieren: [docs/text-markieren.md](docs/text-markieren.md), Notizen und Kommentare: [docs/notizen.md](docs/notizen.md), Formulare ausfüllen: [docs/formulare.md](docs/formulare.md), geschützte Dateien ändern: [docs/verschluesselt-speichern.md](docs/verschluesselt-speichern.md)
 
 Wie Blatt PDFs schreibt, und wie sich das am Korpus prüfen lässt: [docs/pdf-schreiben.md](docs/pdf-schreiben.md)
 
@@ -99,7 +99,7 @@ Mit `--backend hayro` (optional `--raster-threads 4`) misst das Werkzeug hayro s
 
 ## Nächste Schritte
 
-Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Gerade lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)), Seiten drehen, löschen, verschieben, Text markieren, Notizen schreiben und speichern geht schon; alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
+Gewählt sind hayro als Renderer und Slint als Oberfläche ([Lizenzprüfung](docs/lizenz-slint.md)). Der Viewer 0.1 ist fertig. Gerade lernt Blatt das Bearbeiten ([Plan](docs/bearbeiten.md)), Seiten drehen, löschen, verschieben, Text markieren, Notizen schreiben, Formulare ausfüllen und speichern geht schon; alle Schritte und ihre Abhängigkeiten stehen in [docs/fahrplan.md](docs/fahrplan.md).
 
 ## Lizenz
 

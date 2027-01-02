@@ -6,6 +6,7 @@
 
 mod annotations;
 mod changelog;
+mod fields;
 mod history;
 mod pages;
 mod state;
@@ -14,6 +15,7 @@ pub use annotations::{
     AddAnnotations, AnnotationId, Annotations, DeleteAnnotations, EditAnnotations, NewAnnotation,
 };
 pub use changelog::{ChangeLog, Entry, Recording};
+pub use fields::{Fields, FillField};
 pub use history::{Change, Command, History, Moment};
 pub use pages::{DeletePages, MovePages, PageRef, Pages, RotatePages, Rotation};
 pub use state::State;

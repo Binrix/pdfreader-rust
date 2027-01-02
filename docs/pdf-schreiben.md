@@ -1,8 +1,8 @@
 # PDFs schreiben
 
-Stand: 1. Januar 2027 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in den Schritten 23 bis 25. Verschlüsselte Dateien kamen mit [Schritt 28](verschluesselt-speichern.md) dazu
+Stand: 1. Januar 2027 · Schritt 21 aus dem [Fahrplan](fahrplan.md), geplant in [bearbeiten.md](bearbeiten.md), ergänzt in den Schritten 23 bis 25 und 27. Verschlüsselte Dateien kamen mit [Schritt 28](verschluesselt-speichern.md) dazu
 
-`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren, Notizen setzen, vorhandene Markierungen und Notizen ändern und löschen. Die App benutzt alles davon, siehe [drehen-speichern.md](drehen-speichern.md), [seiten-loeschen.md](seiten-loeschen.md), [text-markieren.md](text-markieren.md) und [notizen.md](notizen.md).
+`blatt-pdf` schreibt geänderte PDFs: Seiten drehen, umsortieren und weglassen, Text markieren, Notizen setzen, vorhandene Markierungen und Notizen ändern und löschen, Formulare ausfüllen. Die App benutzt alles davon, siehe [drehen-speichern.md](drehen-speichern.md), [seiten-loeschen.md](seiten-loeschen.md), [text-markieren.md](text-markieren.md), [notizen.md](notizen.md) und [formulare.md](formulare.md).
 
 Kurzfassung: Es gibt zwei Wege. Anhängen lässt das Original Byte für Byte stehen und dauert mit dem erneuten Öffnen meist unter 0,1 ms, bei 1.298 Seiten 11 ms. Neu schreiben behält nur, was noch gebraucht wird, und repariert dabei beschädigte Dateien. Von den 100 Testdateien lassen sich 90 ergänzen und 94 neu schreiben, und die Seiten sehen danach aus wie vorher. Neu geschrieben ist keine mehr als 0,3 % größer als das Original, zusammen sind sie kleiner. Der PDF-Leser von Windows bestätigt das.
 
@@ -19,7 +19,7 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 ```
 
 - **`Original`** ist die Datei, wie sie geöffnet wurde. Sie wird einmal gelesen und ändert sich nie. Das Öffnen gehört in den Hintergrund, weil es bei großen Dateien bis zu 70 ms dauert, siehe [Zeit](#zeit).
-- **`Changes`** ist die vollständige Liste der Änderungen seit dem Öffnen. Sie nennt alle Seiten der neuen Datei in ihrer Reihenfolge, jede mit Drehung, neuen Anmerkungen und dem, was aus vorhandenen wird (`Page::revised`). Wer fehlt, fällt weg.
+- **`Changes`** ist die vollständige Liste der Änderungen seit dem Öffnen. Sie nennt alle Seiten der neuen Datei in ihrer Reihenfolge, jede mit Drehung, neuen Anmerkungen und dem, was aus vorhandenen wird (`Page::revised`). Wer fehlt, fällt weg. Dazu kommen die Werte ausgefüllter Felder (`fields`) und ob Felder ohne Bild eines bekommen (`draws_fields`).
 - **Heraus kommen** die Bytes der ganzen Datei oder ein `EditError`. Dieselben Änderungen ergeben immer dieselben Bytes, außer bei verschlüsselten Dateien: Dort stecken Zufallswerte darin.
 - **Positionen** gelten wie in `blatt-text` und `blatt-render`: in Punkten ab der linken oberen Ecke der Seite, so wie das Original sie zeigt.
 
@@ -30,8 +30,10 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 | `check` | öffnet ein Ergebnis und vergleicht die Seitenzahl. Vor dem Speichern eines Anhangs Pflicht |
 | `annotations` | die Markierungen und Notizen, die eine Seite schon hat: wo, in welcher Farbe, mit welchem Text, von wem, mit welchen Antworten und was beim Löschen mitgeht. Gibt es auch ohne `Original`, für alle, die nur lesen |
 | `undrawn` | wie Markierungen und Notizen aussehen, die kein eigenes Bild haben. Der Renderer zeichnet sie danach |
-| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite oder eine vorhandene Anmerkung weggefallen ist, wenn eine jetzt etwas anderes sagt, wenn das Original beschädigt ist, und nach dem Umsortieren, wenn Links ihre Seiten nur mit einer Nummer nennen. Das herauszufinden dauert, also nicht auf dem UI-Thread fragen |
-| `is_damaged`, `is_signed` | sagen, was der Nutzer vor dem Speichern wissen sollte. Ein leeres Feld für eine Unterschrift zählt nicht als Signatur |
+| `form` | das Formular: Felder mit Art, Wert und Ort, und wie ihr Text gesetzt wird |
+| `sheet` | ein einzelnes Feld als winzige PDF. Die App zeichnet es bei jedem Buchstaben |
+| `needs_rewrite` | sagt, ob beim Speichern neu geschrieben werden muss: wenn eine Seite oder eine vorhandene Anmerkung weggefallen ist, wenn eine Anmerkung oder ein ausgefülltes Feld jetzt etwas anderes sagt, wenn sich in einem Formular mit XFA-Teil ein Wert ändert, wenn das Original beschädigt ist, und nach dem Umsortieren, wenn Links ihre Seiten nur mit einer Nummer nennen. Das herauszufinden dauert, also nicht auf dem UI-Thread fragen |
+| `is_damaged`, `signature` | sagen, was der Nutzer vor dem Speichern wissen sollte. Ein leeres Feld für eine Unterschrift zählt nicht als Signatur. `OpenForm` heißt: zertifiziert, aber das Ausfüllen ist erlaubt |
 
 | Fehler | Bedeutung |
 | --- | --- |
@@ -43,7 +45,7 @@ let saved = original.rewrite(&changes)?;  // zum Speichern, wenn nötig
 | `WrongPageCount` | Das Ergebnis hat eine andere Seitenzahl als verlangt |
 | `Unreadable`, `TooLarge`, `InvalidChanges` | hayro kann die Datei nicht lesen, sie würde größer als 2 GB, oder die Änderungen passen nicht zu ihr |
 
-**Erweitern:** Freihand wird eine weitere Variante von `Annotation`. Ihr Aussehen gehört in `Annotation::layers`, daraus entstehen das Bild in der Datei, die Vorschau der App und der Ersatz für fehlende Bilder. Welche vorhandenen Anmerkungen sich ändern lassen, entscheidet `existing.rs`; was zusammengehört und gemeinsam geht, findet es schon für alle Arten. Feldwerte von Formularen bekommen ein eigenes Feld in `Changes`.
+**Erweitern:** Freihand wird eine weitere Variante von `Annotation`. Ihr Aussehen gehört in `Annotation::layers`, daraus entstehen das Bild in der Datei, die Vorschau der App und der Ersatz für fehlende Bilder. Welche vorhandenen Anmerkungen sich ändern lassen, entscheidet `existing.rs`; was zusammengehört und gemeinsam geht, findet es schon für alle Arten.
 
 ## So funktioniert es
 
@@ -57,13 +59,14 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 | `pages` | Seiten und Seitenbaum |
 | `annotation` | Markierungen und Notizen zeichnen und beschreiben, neue wie geänderte |
 | `existing` | Anmerkungen, die schon in der Datei stehen, und was zu ihnen gehört |
+| `form` | Formulare lesen, Text setzen, Felder zeichnen und ausfüllen |
 | `xref` | Querverweise lesen und schreiben |
 | `missing` | Nummern finden, die die Datei benutzt, ohne das Objekt zu haben |
 | `traces` | was sonst noch von den Seiten erzählt: Links, Namen, Gliederung, Formular, Struktur für Screenreader, gemeinsame Ressourcen, Seitennamen |
 | `value` | Werte, die anders sind als im Original |
 | `write` | einzelne Werte und Objekte schreiben |
 | `id` | die Kennung der Datei (`/ID`) |
-| `signed` | ob jemand die Datei signiert hat |
+| `signed` | ob jemand die Datei signiert hat, was das erlaubt und sperrt, und das Siegel von Adobe, das bei jeder Änderung geht |
 | `protection` | verschlüsselt, was in eine geschützte Datei kommt |
 
 ### Anhängen
@@ -96,6 +99,12 @@ Gelesen wird nur mit hayro-syntax, also mit demselben Parser, der die Seiten zei
 - **Ein anderer Text** zählt wie Löschen: Gespeichert wird neu, und vom alten bleibt nichts übrig. Wo er überall stehen kann, steht in [notizen.md](notizen.md#wenn-sich-ein-text-ändert).
 - **Löschen** nimmt mit, was dazugehört: Kommentar, Fenster, Antworten und Antworten darauf, und was ein Programm als eine Anmerkung behandelt (`/RT /Group`). Auch das Element in der Struktur für Screenreader geht. Gespeichert wird dann neu geschrieben.
 - **Steht dieselbe Anmerkung auf zwei Seiten,** bleibt sie auf der anderen stehen.
+
+### Formulare
+
+- **Ausfüllen** ändert den Wert und zeichnet das Feld neu. War es leer und hat das Formular keinen XFA-Teil, wird angehängt, sonst neu geschrieben, damit der alte Wert verschwindet. Wo er überall stehen kann, steht in [formulare.md](formulare.md#alte-werte).
+- **Felder ohne Bild** bekommen eines, sobald `draws_fields` gesetzt ist.
+- **Passwörter** nimmt `Changes::forget_passwords` vor dem Speichern heraus.
 
 ### Verschlüsselte Dateien
 

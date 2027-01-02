@@ -6,9 +6,10 @@ import { StartView, RecentFile } from "start-view.slint";
 import { EditBar, MarkTool, Swatch } from "edit-bar.slint";
 import { FindBar } from "find-bar.slint";
 import { NoteCard, Remark } from "note-card.slint";
+import { Choices, FieldKind, FieldSpot } from "form.slint";
 import { Sidebar, SidebarTab, MatchRow, OutlineRow, ThumbCell } from "sidebar.slint";
 
-export { Action, Answer, Area, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, RecentFile, Remark, SidebarTab, Swatch, Theme, ThumbCell }
+export { Action, Answer, Area, FieldKind, FieldSpot, MarkSet, MarkTool, MatchRow, OutlineRow, PointedAt, RecentFile, Remark, SidebarTab, Swatch, Theme, ThumbCell }
 
 export component MainWindow inherits Window {
     in property <string> version;
@@ -59,6 +60,28 @@ export component MainWindow inherits Window {
     in property <int> card-turn;
     // What is in its field.
     in-out property <string> card-draft;
+    // The fields of a form in view, and the one that the user is filling in.
+    in property <[FieldSpot]> field-spots <=> view.field-spots;
+    in property <bool> fills-field <=> view.fills-field;
+    in property <FieldSpot> active-field <=> view.active-field;
+    in property <bool> field-writes <=> view.field-writes;
+    in property <bool> field-multiline <=> view.field-multiline;
+    in property <bool> field-secret <=> view.field-secret;
+    in-out property <string> field-draft <=> view.field-draft;
+    in property <int> field-turn <=> view.field-turn;
+    in property <int> field-anchor <=> view.field-anchor;
+    in property <int> field-cursor <=> view.field-cursor;
+    in property <bool> shows-field-caret <=> view.shows-field-caret;
+    in property <Area> field-caret <=> view.field-caret;
+    in property <[Area]> field-selection <=> view.field-selection;
+    in property <bool> shows-field-picture <=> view.shows-field-picture;
+    in property <image> field-picture <=> view.field-picture;
+    in property <Area> field-picture-area <=> view.field-picture-area;
+    // The options of that field, and where it is, in device pixels of the view.
+    in property <bool> shows-choices;
+    in property <[string]> choices;
+    in property <int> current-choice: -1;
+    in property <Area> choices-subject;
     // Laid over selected text: with a tool in hand, in its color.
     out property <color> selection-tint: root.mark-tool == MarkTool.highlight ? root.highlight-color.with-alpha(0.5) : root.mark-tool == MarkTool.underline ? root.underline-color.with-alpha(0.3) : root.mark-tool == MarkTool.strike-out ? root.strike-out-color.with-alpha(0.3) : Theme.selection;
     in property <string> loading;
@@ -240,6 +263,13 @@ export component MainWindow inherits Window {
     callback write;
     callback finish-writing;
     callback close-card;
+    callback step-field <=> view.step-field;
+    callback use-field <=> view.use-field;
+    callback set-field <=> view.set-field;
+    callback field-typed <=> view.field-typed;
+    callback field-moved <=> view.field-moved;
+    callback field-key <=> view.field-key;
+    callback choose(nth: int);
     // Returns whether the key meant something.
     callback key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool;
 
@@ -249,7 +279,7 @@ export component MainWindow inherits Window {
         // A dialog keeps it until it closes, and then this is called again.
         if Modal.open { return; }
         // Without the keyboard in the field, letters would be shortcuts.
-        if root.card-writing { root.finish-writing(); }
+        if root.card-writing || root.fills-field { root.finish-writing(); }
         view.focus();
         // The list still exists for a moment after a document has opened.
         if !root.has-document { root.focus-calls += 1; }
@@ -304,6 +334,7 @@ export component MainWindow inherits Window {
     changed asks-question => { if !root.asks-question { root.focus-content(); } }
     // The field had the keyboard, and is gone.
     changed card-writing => { if !root.card-writing { root.focus-content(); } }
+    changed fills-field => { if !root.fills-field { root.focus-content(); } }
     changed view-width => { root.view-changed(); }
     changed view-height => { root.view-changed(); }
     changed device-scale => { root.view-changed(); }
@@ -467,6 +498,22 @@ export component MainWindow inherits Window {
                                 root.close-card();
                                 root.focus-content();
                             }
+                        }
+                    }
+                    if root.shows-choices: Rectangle {
+                        clip: true;
+                        Choices {
+                            property <length> left: root.choices-subject.x * 1phx;
+                            property <length> top: root.choices-subject.y * 1phx;
+                            property <length> bottom: self.top + root.choices-subject.height * 1phx;
+                            width: min(max(root.choices-subject.width * 1phx, 160px), parent.width - 24px);
+                            x: clamp(self.left, 4px, parent.width - self.width - 20px);
+                            // Above the field if there is more room.
+                            y: self.bottom + self.height + 8px <= parent.height || self.top < parent.height - self.bottom ? self.bottom + 4px : self.top - self.height - 4px;
+                            options: root.choices;
+                            current: root.current-choice;
+                            label: root.active-field.label;
+                            choose(nth) => { root.choose(nth); }
                         }
                     }
                     if root.notice != "": Notice { text: root.notice; }
